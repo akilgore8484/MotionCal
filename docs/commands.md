@@ -1,0 +1,129 @@
+# MotionCal console commands
+
+Everything the dashboard does goes through these commands, and each can be
+typed in the console of Mainsail or Fluidd. Options in `[brackets]` can be
+left out. The one-line description of every command is also in Klipper's own
+`HELP` list.
+
+Rules for all of them:
+
+* **A command that moves the printer needs `CONFIRM=1`** and homed axes, and
+  is refused during a print. Without `CONFIRM=1` it only asks you to clear
+  the bed and to repeat the command with `CONFIRM=1`.
+* **Every test accepts `TAG=`** (letters, digits, `_.-`), stored with the
+  run, for example `TAG=hot` and `TAG=cold` to compare a warm printer with a
+  cold one.
+* **Nothing is saved unless you ask.** The commands that set something take
+  `QUEUE=1` (put it on the waiting list for one later save) or `SAVE=1` (save
+  now with `SAVE_CONFIG`, which restarts Klipper). Without either, the
+  setting lasts until the next restart.
+
+More about each test (how it measures, what its rules are) is in
+[release-notes.md](release-notes.md).
+
+## Status and checks
+
+| Command | What it does and its options |
+| --- | --- |
+| `MOTIONCAL_STATUS` | What MotionCal found in printer.cfg: kinematics, motors and drivers, accelerometers, what is missing, the data folder. |
+| `MOTIONCAL_SENSOR_CHECK` | No movement, no homing needed: each accelerometer connected or not, sample rate, usable bandwidth, lost data, noise, gravity. `CHIP=` picks one. |
+| `MOTIONCAL_ACCEL_CHECK` | Sample rate, noise, gravity and a motion check. |
+| `MOTIONCAL_AXES_MAP` | Finds the accelerometer's `axes_map` from X, Y and Z moves. `CHIP=`. |
+| `MOTIONCAL_DRIVER_SNAPSHOT` | Records every TMC driver's settings. No motion. |
+
+## The main tests
+
+| Command | What it does and its options |
+| --- | --- |
+| `MOTIONCAL_COLLECT` | Every measurement in one run: drivers, accelerometer, axes map, shaper X and Y, belts, vibrations, motor survey. `PHASE=1` (the dashboard's default) also calibrates and verifies phase correction first; `HARMONICS=`, `REPEATS=`, `PHASE_CHIP=` belong to that part. `SKIP=accel,axes,shaper_x,shaper_y,belts,vibrations,motors,drivers` leaves tests out. |
+| `MOTIONCAL_PHASE_CALIBRATE` | Calibrates phase correction. `STEPPER=`, `CHIP=`, `SPEEDS=`, `MAX_SPEED=` (toolhead speed), `HARMONICS=1,2,4`, `ACCEL=`. |
+| `MOTIONCAL_PHASE_VERIFY` | Verifies phase correction, off and on interleaved in random order. `STEPPER=`, `CHIP=` (default: the sensor the table was calibrated with), `SPEEDS=`, `REPEATS=3`. |
+| `MOTIONCAL_PHASE` | Without options: the state of every motor. `ACTION=ON` or `OFF` switches the correction (`STEPPER=` for one motor); `ACTION=RESTORE STEPPER=` goes back to the previous profile; `ACTION=REBUILD` builds the table again from the calibration's stored readings; `ACTION=CLEAR STEPPER=` removes the profile. `ACTION=SET` and `ACTION=REF` are for testing. |
+| `MOTIONCAL_TEST_SHAPER` | Input shaper test. `AXIS=X`, `Y` or `XY`; `CHIP=`. |
+| `MOTIONCAL_TEST_BELTS` | CoreXY only: compares the two belt paths. `BELT_REPEATS=1`, `2` or `3` (default 2: each belt swept twice, in the order A, B, A, B). `MODE=`, `X=`, `Y=` override the mode and the place of the test. |
+| `MOTIONCAL_TEST_VIBRATIONS` | Vibration across speeds and directions. `VIB_MAX_SPEED=` (default: the lower of max_velocity and 300), `VIB_SPEED_STEP=10`, `VIB_ACCEL=3000`, `VIB_ANGLES=4`, `8`, `16` or `24` (default: the motor directions only), `PHASE_COMPARE=1` (measure with phase correction off and on). |
+| `MOTIONCAL_MOTOR_SURVEY` | Each motor's own vibration across speeds, phase correction off. `STEPPER=`, `SPEEDS=`, `MAX_SPEED=`, `ACCEL=`. |
+
+## Runs and reports
+
+| Command | What it does and its options |
+| --- | --- |
+| `MOTIONCAL_ANALYZE` | Runs the analysis of a stored run again. `RUN=` (default: the latest). |
+| `MOTIONCAL_COMPARE` | Reports one run against an earlier one. `BEFORE=`, `AFTER=` (default: the two latest analysed runs). |
+
+A run's zip can also be analysed on another computer:
+`python3 tools/motioncal_report.py MotionCal-<run>.zip --klipper ~/klipper`.
+
+## Input shaper: applying and the tower
+
+| Command | What it does and its options |
+| --- | --- |
+| `MOTIONCAL_SHAPER_APPLY` | Puts input shaper settings to use now. Per axis: `X_TYPE=`, `X_FREQ=`, `X_DAMPING=` (and the same with `Y_`). `QUEUE=1` or `SAVE=1`. |
+| `MOTIONCAL_TOWER_USE` | Uses the shapers of the tower bands that looked best: `X=` and `Y=`, each a band number 1 to 3. Goes onto the waiting list; `SAVE=1` saves now. |
+| `MOTIONCAL_TOWER_BEGIN`, `MOTIONCAL_TOWER_END` | Written into the shaper tower's print file by MotionCal. Not meant to be typed. BEGIN remembers the input shaper, pressure advance and limits and sets the test conditions; END puts them back (also when the print is cancelled or fails). |
+
+## Drivers
+
+| Command | What it does and its options |
+| --- | --- |
+| `MOTIONCAL_DRIVER_REPORT` | What each TMC driver can do, what it is set to, where that goes against Trinamic's rules and what MotionCal would set. `STEPPER=`. Reads only; allowed while printing. |
+| `MOTIONCAL_DRIVER_MOTOR` | Records the motor of `STEPPER=`: `MOTOR=<name from the list>`, or from the datasheet `RESISTANCE=` (ohm), `INDUCTANCE=` (H), `HOLDING_TORQUE=` (N·m), `MAX_CURRENT=` (A), `STEPS=200` or `400`; `[VOLTAGE=]`, `[COOLSTEP=0|1]`, `[SAVE=1]`. Always goes on the waiting list. |
+| `MOTIONCAL_DRIVER_SET` | Experimental. Sets the driver(s) of `STEPPER=` (one or several, comma separated) as MotionCal proposes. `[COOLSTEP=0|1]`, `[HYSTERESIS=0|1]` (TMC2660 only), `[QUEUE=1` or `SAVE=1]`, `[AUTOTUNE_OFF=1]`, `CONFIRM=1`. With TMC Autotune on that motor, saving needs `AUTOTUNE_OFF=1`. |
+| `MOTIONCAL_DRIVER_APPLY` | Sets chopper values for `STEPPER=` (one or several): `TOFF=`, `HSTRT=`, `HEND=`. `QUEUE=1` or `SAVE=1`. `AUTOTUNE_OFF=1` (with either) comments out `[autotune_tmc <stepper>]` at the save, after a dated backup in `MotionCal/backups`. |
+| `MOTIONCAL_STEALTH_APPLY` | Sets StealthChop starting values for `STEPPER=`: `PWM_OFS=`, `PWM_GRAD=`. `QUEUE=1` or `SAVE=1`. |
+| `MOTIONCAL_LIMITS_APPLY` | Sets `[printer] max_accel`: `ACCEL=`. `QUEUE=1` or `SAVE=1`. |
+
+`STEPPER=extruder` is accepted by the `MOTIONCAL_DRIVER_...` commands.
+
+## Sensorless homing
+
+| Command | What it does and its options |
+| --- | --- |
+| `MOTIONCAL_TUNE_HOMING` | Finds the stall sensitivity for `AXIS=X` or `Y` by limited homing moves into the end of travel. The axis must already home. Options below. `CONFIRM=1`. |
+| `MOTIONCAL_HOMING_APPLY` | Sets the value found: `AXIS=`, `VALUE=`. `QUEUE=1` or `SAVE=1`. |
+
+Options of `MOTIONCAL_TUNE_HOMING`:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `REPEATS` | 3 (1 to 8) | How often each edge and the recommended value must behave the same. |
+| `DIST` | 60 mm, or half the axis | Start this far from the end. |
+| `SPEED` | the axis' `homing_speed` | Speed of the trial moves: 0.5 to 2 times `homing_speed`, at most 150 mm/s. With another speed than `homing_speed` the result is shown but not offered for saving. |
+| `ACCEL` | Kalico's `homing_accel` if set, else `max_accel` | Acceleration of the trial moves. Shown, not offered, when it differs from what real homing uses. |
+| `CURRENT` | as it is (Kalico: `home_current` if set) | Motor current during the trials, at most the configured `run_current`; put back afterwards. Shown, not offered, as for `ACCEL`. |
+| `MARGIN` | 3 mm or 4 electrical periods (1 to 10) | How far past the true end a trial may push. |
+| `PAUSE` | 2 s (0.5 to 10) | Standstill before each trial. |
+
+## The waiting list
+
+| Command | What it does and its options |
+| --- | --- |
+| `MOTIONCAL_SAVE_PENDING` | Saves everything on the waiting list with one `SAVE_CONFIG` (one restart of Klipper). A value that an included file sets is written into that file: the first try shows the lines, `INCLUDES=1` then allows exactly those. |
+| `MOTIONCAL_DISCARD_PENDING` | Puts everything on the waiting list back as it was. Nothing is saved. |
+| `MOTIONCAL_INCLUDES_SEEN` | Stops showing the note about a line MotionCal wrote into an included file and that is gone. |
+
+`INCLUDES=1` is also accepted on every command with `SAVE=1`.
+
+## Live view
+
+| Command | What it does and its options |
+| --- | --- |
+| `MOTIONCAL_EXCITE` | Shakes the toolhead at one frequency for the live view. `AXIS=X` or `Y`, `FREQ=`, `ACCEL_PER_HZ=`, `SECONDS=` (at most 60), `SHAPING=0` or `1`. |
+
+## Experimental tests
+
+| Command | What it does and its options |
+| --- | --- |
+| `MOTIONCAL_TEST_RINGING` | Measures the ringing left after real stops, input shaper off and on. `AXIS=X`, `Y` or `XY`, `ACCEL=` (default max_accel), `SPEED=200`, `DIST=20`, `STROKES=10`, `ROUNDS=2`, `SHAPERS=type:freq,...` (default: the last recommendation), `FINE=1`. |
+| `MOTIONCAL_TEST_BEDMAP` | The input shaper test at 5 or 9 points of the bed. `POINTS=5` or `9`, `AXIS=XY`, and the sweep options of the shaper test. |
+| `MOTIONCAL_TUNE_DRIVER` | Tries driver chopper settings and measures the motor's vibration for each. `STEPPER=`, `QUICK=1`, `CANDIDATES=toff:hstrt:hend;...`, `SPEEDS=30,60,100,150`, `ROUNDS=2`. Your settings are put back; nothing is saved. |
+| `MOTIONCAL_TEST_LIMITS` | Raises acceleration until steps are lost, checked by homing again. `SPEEDS=`, `START_ACCEL=`, `MAX_ACCEL=` (at most 2 × max_accel), `STEP=0.25`, `STROKES=20`, `LENGTH=60`, `TOLERANCE=0.08`. |
+| `MOTIONCAL_TUNE_STEALTHCHOP` | Lets a StealthChop driver tune itself and reads the result back. `STEPPER=` (default: every motor in StealthChop), `ROUNDS=3` (1 to 6), `RPM=`, `X=`, `Y=`, `Z=`. |
+| `MOTIONCAL_TEST_EXTRUDER` | Turns the extruder motor alone, cold and without filament, across printing flow rates and measures how much it shakes the toolhead. `FLOW_MIN=`, `FLOW_MAX=`, `STEPS=`, `HOLD=`, `ACCEL=`, `LINE_WIDTH=`, `LAYER_HEIGHT=`; needs `NO_FILAMENT=1 CONFIRM=1`. |
+| `MOTIONCAL_TUNE_EXTRUDER` | Compares extruder driver settings (StealthChop or SpreadCycle, run current, chopper timing, interpolation) by measured vibration, without filament. `FLOWS=`, `STAGES=`, `QUICK=1`, `CANDIDATES=toff:hstrt:hend[:tbl];...`, `HOLD=`, `ACCEL=`; needs `NO_FILAMENT=1 CONFIRM=1`. |
+| `MOTIONCAL_EXTRUDER_APPLY` | Sets extruder driver settings found by the tune: any of `TOFF=`, `HSTRT=`, `HEND=`, `TBL=`, `MODE=spreadcycle` or `stealthchop`, `CURRENT=`, `INTERPOLATE=0` or `1`. `QUEUE=1` or `SAVE=1`; `AUTOTUNE_OFF=1` also switches TMC Autotune off for it. |
+
+## Options in printer.cfg
+
+`[motioncal]` and the optional `[motioncal_driver <stepper>]` sections are
+described in [config/motioncal.cfg](../config/motioncal.cfg).

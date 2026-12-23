@@ -1,0 +1,38 @@
+# Everything listed here is written while MotionCal is installed, running or
+# being tested. None of it belongs in the repository, and none of it may show
+# up in "git status": Moonraker's update manager refuses to update a folder
+# whose tracked files changed, and reports untracked .py and .c files.
+
+# Python's compiled files
+__pycache__/
+*.py[cod]
+
+# Test runs
+.pytest_cache/
+.coverage
+htmlcov/
+
+# The simulation tool (sim/run_sim.py) writes here
+sim_out/
+
+# Compiled helpers. MotionCal builds its own into the data folder
+# (~/printer_data/config/MotionCal/build), not here; this is a guard.
+*.so
+*.so.tmp
+*.o
+
+# Logs and leftovers of an interrupted write
+*.log
+*.tmp
+
+# Release archives made beside the sources
+MotionCal-*.zip
+
+# Editors and operating systems
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
+.vscode/
+.idea/

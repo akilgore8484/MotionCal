@@ -1,0 +1,201 @@
+"""Saved runs, read from the data folder: the run list, one run's data, a
+comparison of two runs. Plain functions with no Klipper object, so that both
+the Klipper part (as a fallback) and the MotionCal service can use them.
+
+This file may be distributed under the terms of the GNU GPLv3 license.
+"""
+import logging
+import os
+import threading
+
+from . import runs
+
+
+PORT_FILE = "service_port.json"   # where the MotionCal service notes its port
+
+def plain(o):
+    """Plain JSON types only (numpy scalars and arrays converted)."""
+    if isinstance(o, dict):
+        return {str(k): plain(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [plain(v) for v in o]
+    if isinstance(o, bool) or o is None or isinstance(o, str):
+        return o
+    if isinstance(o, int):
+        return int(o)
+    if isinstance(o, float):
+        return float(o) if o == o and abs(o) != float("inf") else None
+    try:
+        import numpy as np
+        if isinstance(o, np.ndarray):
+            return plain(o.tolist())
+        if isinstance(o, np.generic):
+            return plain(o.item())
+    except ImportError:
+        pass
+    return str(o)
+
+
+def fresh_results(meta, results):
+    """Stored results as the page should see them now. A sensorless homing
+    result worked out by an earlier version is worked out again from the
+    run's meta (exp_homing.refresh; pure, a few dozen trial moves), so that
+    the page and History show today's wording without MOTIONCAL_ANALYZE
+    having to be typed for every old run. Nothing is written to the run
+    folder; when it cannot be done the stored results are returned as they
+    are."""
+    try:
+        if isinstance(meta, dict) and meta.get("homing") \
+                and isinstance(results, dict):
+            from . import exp_homing
+            return exp_homing.refresh(meta, results) or results
+    except Exception:
+        logging.exception("motioncal: stored homing result left as it is")
+    return results
+
+
+class RunStore:
+    """data_dir: MotionCal's data folder; config_dir: the folder Moonraker
+    serves as "config" (for the file links the page uses)."""
+
+    def __init__(self, data_dir, config_dir=None):
+        self.data_dir = data_dir
+        self.config_dir = config_dir
+        self._cache = {}          # run id -> (file stamps, list entry)
+        self._lock = threading.Lock()
+
+    @property
+    def root(self):
+        return os.path.join(self.data_dir, "runs")
+
+    @property
+    def reports(self):
+        return os.path.join(self.data_dir, "reports")
+
+    def url(self, path):
+        """Moonraker file URL for a file under the config folder."""
+        root = self.config_dir
+        if not root or not path:
+            return None
+        rel = os.path.relpath(os.path.abspath(path), root)
+        if rel.startswith(".."):
+            return None
+        return "/server/files/config/" + rel.replace(os.sep, "/")
+
+    def _entry(self, rid):
+        d = os.path.join(self.root, rid)
+
+        def stamp(path):
+            try:
+                st = os.stat(path)
+                return (st.st_mtime_ns, st.st_size)
+            except OSError:
+                return None
+        rep = os.path.join(self.reports, "MotionCal-%s.html" % rid)
+        z = os.path.join(self.reports, "MotionCal-%s.zip" % rid)
+        sig = tuple(stamp(p) for p in (
+            os.path.join(d, "meta.json"), os.path.join(d, "phase.json"),
+            os.path.join(d, "results.json"), rep, z))
+        hit = self._cache.get(rid)
+        if hit is not None and hit[0] == sig:
+            return hit[1]
+        if sig[0] is None:
+            return None
+        try:
+            meta = runs.read_json(os.path.join(d, "meta.json"))
+        except Exception:
+            return None
+        kind = "measurement"
+        summary = []
+        if sig[1] is not None:
+            first = str((meta.get("tests") or [""])[0])
+            kind = "phase " + first.split("_", 1)[1] if "_" in first \
+                else "phase"
+        elif sig[2] is not None:
+            try:
+                summary = fresh_results(meta, runs.read_json(os.path.join(
+                    d, "results.json"))).get("summary") or []
+            except Exception:
+                pass
+        entry = {"id": rid, "created": meta.get("created"),
+                 "tests": meta.get("tests"), "done": meta.get("done"),
+                 "errors": meta.get("errors"), "kind": kind,
+                 "warnings": (meta.get("warnings") or [])[:20],
+                 "summary": summary[:12],
+                 "temps": meta.get("temps"),
+                 "tag": meta.get("tag"),
+                 "report": self.url(rep) if sig[3] is not None else None,
+                 "zip": self.url(z) if sig[4] is not None else None,
+                 # where the page can fetch the run's data itself, through
+                 # Moonraker's file server
+                 "files": {n: (self.url(os.path.join(d, n + ".json"))
+                               if sig[k] is not None else None)
+                           for k, n in ((0, "meta"), (1, "phase"),
+                                        (2, "results"))}}
+        self._cache[rid] = (sig, entry)
+        return entry
+
+    def list(self):
+        with self._lock:
+            try:
+                ids = sorted(os.listdir(self.root), reverse=True)[:200]
+            except OSError:
+                ids = []
+            out = []
+            for rid in ids:
+                try:
+                    entry = self._entry(rid)
+                except Exception:       # one odd folder must not hide the rest
+                    logging.exception("motioncal: run %s could not be listed",
+                                      rid)
+                    entry = None
+                if entry is not None:
+                    out.append(entry)
+            for rid in [r for r in self._cache if r not in ids]:
+                del self._cache[rid]
+            cmp_ = []
+            try:
+                for n in sorted(os.listdir(self.reports), reverse=True):
+                    if n.startswith("MotionCal-compare-") and n.endswith(".html"):
+                        cmp_.append({"name": n, "url": self.url(
+                            os.path.join(self.reports, n))})
+            except OSError:
+                pass
+            return {"runs": out, "comparisons": cmp_[:50]}
+
+    def size(self, rid):
+        d = os.path.join(self.root, rid)
+        n = 0
+        for name in ("meta", "results", "phase"):
+            try:
+                n += os.path.getsize(os.path.join(d, name + ".json"))
+            except OSError:
+                pass
+        return n
+
+    def read(self, rid):
+        d = os.path.join(self.root, rid)
+        out = {"id": rid}
+        for name in ("meta", "results", "phase"):
+            p = os.path.join(d, name + ".json")
+            if os.path.exists(p):
+                try:
+                    out[name] = runs.read_json(p)
+                except Exception as e:
+                    out[name + "_error"] = str(e)
+        if "meta" not in out:
+            return None
+        if "results" in out:        # before the driver snapshot is dropped
+            out["results"] = fresh_results(out["meta"], out["results"])
+        out["meta"].pop("discovery", None)
+        out["meta"].pop("drivers", None)
+        return plain(out)
+
+    def compare(self, before, after):
+        for r in (before, after):
+            if not os.path.exists(os.path.join(self.root, r, "results.json")):
+                raise ValueError("run %s has no measurement results (phase runs "
+                                 "are compared in their own reports)" % r)
+        path = runs.compare_runs(os.path.join(self.root, before),
+                                 os.path.join(self.root, after), self.reports)
+        return {"url": self.url(path), "path": path}

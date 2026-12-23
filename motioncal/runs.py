@@ -1,0 +1,785 @@
+"""Run folders: raw data on disk, analysis, report.
+
+Klipper only measures and saves raw data; everything below runs the same way
+inside a background process on the printer and offline on any computer
+(tools/motioncal_report.py), so a run can always be re-analysed.
+
+Layout of a run folder:
+  meta.json                     printer, drivers, settings, tests, warnings
+  raw/accel_<chip>.npz          stationary + motion accelerometer check
+  raw/shaper_<axis>_<chip>.npz  sweep recording (axis x, y, a, b)
+  raw/shaper_<axis>_<chip>_r<n>.npz  the same sweep again (belt test, run n)
+  raw/motor_<stepper>_<chip>.npz  survey recording + stroke table
+  results.json, report.html     written by analyze_run()
+"""
+
+import json
+import math
+import os
+import re
+import time
+import zipfile
+
+import numpy as np
+
+from . import __version__
+from . import shaper_pick
+from .analysis import axesmap, checks, orders, survey
+
+RAW = "raw"
+
+
+# A run id is a time stamp, with a counter when two start in one second.
+# Anything else handed in as a run id (a path, "..") is refused.
+RUN_ID = re.compile(r"^\d{8}-\d{6}(-\d{1,3})?$")
+
+
+def is_run_id(text):
+    return bool(text) and bool(RUN_ID.match(str(text)))
+
+
+def new_run_id(root=None):
+    rid = time.strftime("%Y%m%d-%H%M%S")
+    if root:
+        base, n = rid, 1
+        while os.path.exists(os.path.join(root, rid)):
+            n += 1
+            rid = "%s-%d" % (base, n)
+    return rid
+
+
+def save_npz(path, arrays, info):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    arrays = dict(arrays)
+    arrays["info_json"] = np.array(json.dumps(info, default=_json_default))
+    tmp = path + ".tmp.npz"
+    np.savez_compressed(tmp, **arrays)
+    os.replace(tmp, path)
+
+
+def load_npz(path):
+    with np.load(path, allow_pickle=False) as z:
+        data = {k: z[k] for k in z.files}
+    info = json.loads(str(data.pop("info_json")))
+    return data, info
+
+
+def _json_default(o):
+    if isinstance(o, (np.floating,)):
+        return float(o)
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    if isinstance(o, (set, tuple)):
+        return list(o)
+    return str(o)
+
+
+def clean(o):
+    """JSON-safe copy (NaN -> None)."""
+    if isinstance(o, dict):
+        return {str(k): clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [clean(v) for v in o]
+    if isinstance(o, np.ndarray):
+        return clean(o.tolist())
+    if isinstance(o, (np.floating, float)):
+        f = float(o)
+        return None if math.isnan(f) or math.isinf(f) else f
+    if isinstance(o, np.integer):
+        return int(o)
+    if isinstance(o, np.bool_):
+        return bool(o)
+    return o
+
+
+def write_json(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(clean(obj), f, indent=1, default=_json_default)
+    os.replace(tmp, path)
+
+
+def read_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+# -- analysis ------------------------------------------------------------------
+def _files(run_dir, prefix):
+    d = os.path.join(run_dir, RAW)
+    if not os.path.isdir(d):
+        return []
+    return sorted(os.path.join(d, f) for f in os.listdir(d)
+                  if f.startswith(prefix) and f.endswith(".npz"))
+
+
+def _shaper_source(klipper_path):
+    from .analysis import shapers
+    for p in [klipper_path, "~/klipper", "~/kalico"]:
+        if not p:
+            continue
+        try:
+            return shapers.ShaperSource(p), None
+        except (FileNotFoundError, Exception) as e:  # noqa: B014
+            err = str(e)
+    return None, "Klipper shaper definitions not found (%s)" % err
+
+
+def _spectrum_out(freqs, *series, fmax=200.0):
+    sel = freqs <= fmax
+    return [freqs[sel]] + [s[sel] for s in series]
+
+
+def analyze_accel(run_dir, meta):
+    out = {}
+    cur_maps = {a["name"]: a.get("axes_map") for a in
+                (meta.get("discovery") or {}).get("accelerometers", [])}
+    for path in _files(run_dir, "accel_"):
+        data, info = load_npz(path)
+        chip = info["chip"]
+        r = {"chip": chip}
+        r["stationary"] = checks.stationary(data["st_t"], data["st_xyz"])
+        r["health"] = axesmap.health(data["st_t"], data["st_xyz"], still=True)
+        if "mv_t" in data and len(data["mv_t"]) > 100:
+            r["motion"] = checks.motion(data["mv_t"], data["mv_xyz"],
+                                        info.get("moves", []),
+                                        cur_maps.get(chip) or "x,y,z")
+            r["motion_health"] = axesmap.health(data["mv_t"], data["mv_xyz"])
+        out[chip] = r
+    return out
+
+
+def analyze_axes(run_dir, meta):
+    out = {}
+    cur_maps = {a["name"]: a.get("axes_map") for a in
+                (meta.get("discovery") or {}).get("accelerometers", [])}
+    for path in _files(run_dir, "axes_"):
+        data, info = load_npz(path)
+        chip = info["chip"]
+        moves = {k: tuple(v) for k, v in info["moves"].items()}
+        r = axesmap.analyze(data["t"], data["xyz"], moves, info["accel"],
+                            cur_maps.get(chip) or "x,y,z")
+        r["health"] = axesmap.health(data["t"], data["xyz"])
+        out[chip] = r
+    return out
+
+
+def _current_shaper(meta, axis):
+    sh = (meta.get("discovery") or {}).get("input_shaper") or {}
+    name = sh.get("shaper_type_%s" % axis) or sh.get("shaper_type")
+    # Kalico's smooth shapers keep their frequency under smoother_freq_*
+    freq = sh.get("shaper_freq_%s" % axis) or sh.get("smoother_freq_%s" % axis)
+    if not name or not freq:
+        return None
+    return {"shaper": str(name).lower(), "freq": float(freq),
+            "damping": sh.get("damping_ratio_%s" % axis)}
+
+
+def slow_sweep(info):
+    """A sentence when the printer held the sweep's acceleration back (0.6.18
+    and later record this); None otherwise.
+
+    Runs made with 0.6.18 to 0.21.0 judged this by the total time alone,
+    counted from a toolhead clock read before the first move. On a real
+    printer that clock is a few hundredths of a second older than the first
+    move, so those versions called sweeps slow that were not (a Kalico printer,
+    2026-12-19: 0.06 s over on every sweep, while the recordings show the
+    frequency on plan to 0.1 Hz from 25 to 134.5 Hz). Such a run is only
+    reported when it was over by more than that clock can explain."""
+    plan = info.get("plan") or {}
+    if not plan.get("slow"):
+        return None
+    rng = "%g-%g Hz" % (info.get("fmin") or 0., info.get("fmax") or 0.)
+    advice = ("Lower the test's acceleration per Hz or its top frequency and "
+              "run it again")
+    if plan.get("tail_low"):
+        return ("the printer held the sweep's acceleration back (%.0f mm/s^2 "
+                "where the sweep asked for %.0f), so the top of the %s range "
+                "was not swept as planned and peaks there may be artifacts. %s"
+                % (plan["tail_low"], plan.get("tail_floor") or 0., rng, advice))
+    took, planned = plan.get("took_s") or 0., plan.get("duration_s") or 0.
+    if plan.get("check") is None and took - planned < OLD_SLOW_MARGIN:
+        return None
+    return ("the sweep ran slow (%.2f s, planned %.2f s): the printer held its "
+            "acceleration back, so the top of the %s range was not swept "
+            "as planned and peaks there may be artifacts. %s"
+            % (took, planned, rng, advice))
+
+
+OLD_SLOW_MARGIN = 0.13     # s: what the start-up clock gap can add at most
+
+
+def excitation(info):
+    """How a resonance test shook the machine. Runs from before 0.6.6 were
+    always pulse tests."""
+    plan = info.get("plan") or {}
+    carrier = bool(plan.get("carrier"))
+    return {"mode": plan.get("mode") or ("sweep" if carrier else "pulse"),
+            "carrier": carrier,
+            "hz_per_sec": info.get("hz_per_sec"),
+            "accel_per_hz": info.get("accel_per_hz"),
+            "sweeping_accel": plan.get("sweeping_accel") if carrier else None,
+            "sweeping_period": plan.get("sweeping_period") if carrier else None,
+            "move_speed": plan.get("move_speed"),
+            "fmin": info.get("fmin"), "fmax": info.get("fmax"),
+            "point": info.get("point")}
+
+
+def sweep_window(t, xyz, info):
+    """The part of a sweep recording made while the sweep ran. Recordings
+    from 0.23.0 on carry the sweep's start and end (Klipper's print time,
+    as the sample times); older ones are used whole. Klipper's own
+    TEST_RESONANCES records only while the test moves, and Wobblescope cuts
+    each recording to its sweep, so the quiet lead-in and settle are left
+    out here too: on 2026-12-20 they alone moved belt A's main peak from
+    69.0 to 67.5 Hz (two near-equal tops) in a Wobblescope recording."""
+    w = (info.get("plan") or {}).get("window")
+    t = np.asarray(t, float)
+    if not w or len(t) < 2:
+        return t, xyz
+    keep = (t >= float(w[0])) & (t <= float(w[1]))
+    if keep.sum() < 1000:
+        return t, xyz
+    return t[keep], np.asarray(xyz)[keep]
+
+
+def analyze_shapers(run_dir, meta, klipper_path):
+    from .analysis import shaper_fit
+    out = {"tests": [], "error": None}
+    try:
+        kfit = shaper_fit.KlipperFit(klipper_path or meta.get("klipper_path"))
+    except Exception as e:
+        kfit = None
+        out["error"] = "Klipper's shaper_calibrate not available: %s" % e
+    if kfit is None:
+        return _analyze_shapers(run_dir, meta, kfit, out)
+    with kfit.reuse(fit_cache_dir(run_dir)):
+        return _analyze_shapers(run_dir, meta, kfit, out)
+
+
+def fit_cache_dir(run_dir):
+    """<data folder>/cache, beside runs/ (see shaper_fit.FitCache)."""
+    return os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(run_dir.rstrip("/")))), "cache")
+
+
+def _analyze_shapers(run_dir, meta, kfit, out):
+    from .analysis import shaper_fit
+    scv = ((meta.get("discovery") or {}).get("limits") or {}).get(
+        "square_corner_velocity", 5.)
+    pacc = ((meta.get("discovery") or {}).get("limits") or {}).get("max_accel")
+    pacc = float(pacc) if pacc else None
+    recs = {}
+    for path in _files(run_dir, "shaper_"):
+        data, info = load_npz(path)
+        axis = info["axis"]
+        if axis not in ("x", "y"):
+            continue                      # belt paths: analyze_belts
+        t, xyz = sweep_window(data["t"], data["xyz"], info)
+        entry = {"axis": axis, "chip": info["chip"],
+                 "rate": checks.sample_rate_stats(t),
+                 "health": axesmap.health(t, xyz),
+                 "sweep": [info.get("fmin"), info.get("fmax")],
+                 "excitation": excitation(info)}
+        if kfit is None:
+            out["tests"].append(entry)
+            continue
+        # Klipper's data from all three axes (psd_sum), as SHAPER_CALIBRATE
+        cd = kfit.psd(t, xyz)
+        if cd is None:
+            entry["error"] = "recording too short"
+            out["tests"].append(entry)
+            continue
+        r = shaper_fit.fit(kfit, cd, sweep_max=float(info.get("fmax") or 135.),
+                           scv=scv, printer_accel=pacc)
+        for o in r["options"]:
+            o["response"] = shaper_fit.response(kfit, o["shaper"], o["freq"],
+                                                r["freqs"])
+        cur = _current_shaper(meta, axis)
+        if cur:
+            sc = shaper_fit.score_shaper(kfit, cd, cur["shaper"], cur["freq"],
+                                         cur.get("damping"), scv,
+                                         max_freq=r["max_freq"])
+            if sc:
+                sc.pop("response_freqs", None)
+                sc.pop("response", None)
+                cur.update(sc)
+                cur["response"] = shaper_fit.response(kfit, cur["shaper"],
+                                                      cur["freq"], r["freqs"])
+        rec = r["recommended"]
+        rec_resp = shaper_fit.response(kfit, rec["shaper"], rec["freq"],
+                                       r["freqs"])
+        entry.update(freqs=r["freqs"], psd=r["psd"], psd_xyz=r["psd_xyz"],
+                     peaks=r["peaks"], damping=r["damping"],
+                     design_damping=r["design_damping"], recommended=rec,
+                     recommended_response=rec_resp, shapers=r["shapers"],
+                     profiles=r["profiles"], excluded=r["excluded"],
+                     options=r["options"], recommend=r.get("recommend"),
+                     printer_accel=r["printer_accel"],
+                     warnings=list(r["warnings"]) + [w for w in [slow_sweep(info)] if w],
+                     curves=r["curves"],
+                     search_end=r["search_end"], max_freq=r["max_freq"],
+                     fitted_by=r.get("fitted_by"), current=cur)
+        # the config lines are for MotionCal's recommended row (0.40.2), not
+        # for the firmware's own pick when the two differ
+        entry["snippet"] = shaper_fit.snippet(
+            axis, shaper_fit.recommended_row(entry) or rec, r["design_damping"])
+        from .analysis import hints
+        entry["hints"] = [h for h in [hints.damping(r["damping"]),
+                                      hints.peak_level(max(r["psd"])
+                                                       if len(r["psd"]) else None)]
+                          if h] + hints.peaks(r["peaks"], axis)
+        recs.setdefault(axis, []).append(entry)
+        out["tests"].append(entry)
+    out["agreement"] = {}
+    for axis, es in recs.items():
+        mp = [e["peaks"][0]["freq"] for e in es if e.get("peaks")]
+        if len(mp) > 1:
+            out["agreement"][axis] = max(mp) - min(mp)
+    return out
+
+
+def analyze_belts(run_dir, meta, klipper_path=None):
+    from .analysis import belts, spectrum
+    kfit = None
+    try:
+        from .analysis import shaper_fit
+        kfit = shaper_fit.KlipperFit(klipper_path or meta.get("klipper_path"))
+    except Exception:
+        kfit = None
+    by = {}
+    for path in _files(run_dir, "shaper_"):
+        data, info = load_npz(path)
+        if info["axis"] in ("a", "b"):
+            by.setdefault(info["chip"], {}).setdefault(info["axis"], []).append(
+                (int(info.get("repeat") or 1), data, info))
+    out = {}
+    for chip, d in by.items():
+        if "a" not in d or "b" not in d:
+            continue
+        # Sweep file "a" is the +X+Y diagonal and "b" is +X-Y. Belt labels
+        # follow Wobblescope and Shake&Tune: belt A = +X-Y, belt B = +X+Y.
+        # A belt swept more than once has one recording per run.
+        spectra = {}
+        method = "klipper"
+        for k, recs in d.items():
+            u = np.array((1., 1., 0.) if k == "a" else (1., -1., 0.)) / math.sqrt(2)
+            for _, data, info in sorted(recs, key=lambda x: x[0]):
+                t, xyz = sweep_window(data["t"], data["xyz"], info)
+                xyz = np.asarray(xyz, float)
+                rate = (len(t) - 1) / (t[-1] - t[0])
+                cd = None
+                if kfit is not None:
+                    try:    # Klipper's own spectrum, as TEST_RESONANCES tools use
+                        cd = kfit.psd(t, xyz)
+                        nfft = 2 * (len(cd.freq_bins) - 1)
+                        f = np.asarray(cd.freq_bins, float)
+                        total = np.asarray(cd.psd_sum, float)
+                        along = np.asarray(kfit.cal._psd(xyz @ u, rate, nfft)[1],
+                                           float)
+                    except Exception:
+                        cd = None
+                if cd is None:
+                    method = "motioncal"
+                    f, along = spectrum.welch_psd(xyz @ u, rate, window_seconds=.6)
+                    total = sum(spectrum.welch_psd(xyz[:, i], rate,
+                                                   window_seconds=.6)[1]
+                                for i in range(3))
+                spectra.setdefault(k, []).append((f, total, along, info))
+        runs_a, runs_b = spectra["b"], spectra["a"]     # belt A, belt B
+        ia = runs_a[0][3]
+        fmin = float(ia.get("fmin") or 5.)
+        fmax = float(ia.get("fmax") or 135.)
+        r = belts.combine([(x[0], x[1]) for x in runs_a],
+                          [(x[0], x[1]) for x in runs_b], fmin=fmin, fmax=fmax)
+        r["labels"] = {"a": "+X-Y", "b": "+X+Y"}
+        from .analysis import hints
+        top = max(float(np.max(r["psd_a"])), float(np.max(r["psd_b"]))) \
+            if len(r.get("psd_a", [])) else None
+        r["hints"] = ([h for h in [hints.peak_level(top)] if h] +
+                      (hints.belt_peaks(r) if r.get("health") is not None
+                       else []))
+        slow = []
+        for name, recs in (("A", runs_a), ("B", runs_b)):
+            for n, x in enumerate(recs):
+                w = slow_sweep(x[3])
+                if w:
+                    slow.append("belt %s%s: %s" % (
+                        name, ", run %d" % (n + 1) if len(recs) > 1 else "", w))
+        r["notes"] = slow + list(r.get("notes") or [])
+        r["spectrum"] = method
+        r["sweep"] = excitation(ia)
+        if not r["sweep"].get("point"):     # recordings before 0.23.0
+            pt = meta.get("belt_center") or meta.get("center")
+            r["sweep"]["point"] = [round(float(c), 1) for c in pt] if pt else None
+        fa, _, la, _ = runs_a[0]
+        fb, _, lb, _ = runs_b[0]
+        n = min(len(fa), len(fb))
+        sel = (fa[:n] >= fmin) & (fa[:n] <= fmax)
+        r["directional"] = {"similarity": belts.similarity(la[:n][sel], lb[:n][sel]),
+                            "psd_a": la[:n][sel], "psd_b": lb[:n][sel]}
+        out[chip] = r
+    return out
+
+
+def analyze_vibrations(run_dir, meta):
+    from .analysis import vibrations
+    groups = {}
+    for path in _files(run_dir, "vib_"):
+        data, info = load_npz(path)
+        t = np.asarray(data["t"], float)
+        xyz = np.asarray(data["xyz"], float)
+        key = (info["chip"], info.get("arm") or "")
+        g = groups.setdefault(key, {"kin": info.get("kinematics"), "passes": []})
+        for seg in info.get("segs", []):
+            c0, c1 = seg["cruise"]
+            tt, xx = vibrations.segment(t, xyz, c0, c1)
+            if len(tt) > 64:
+                g["passes"].append({"angle": info["angle"], "speed": seg["speed"],
+                                    "t": tt, "xyz": xx})
+    out = {}
+    for (chip, arm), g in groups.items():
+        r = vibrations.analyze(g["kin"], g["passes"])
+        out.setdefault(chip, {})[arm or "single"] = r
+    return out
+
+
+def motor_file(path, min_um=survey.MIN_UM):
+    """Order analysis of one motor-survey recording (also used by driver
+    tuning, whose recordings have the same form)."""
+    data, info = load_npz(path)
+    offs = list(data["offsets"]) + [len(data["t"])]
+    strokes = []
+    for i, g in enumerate(info["groups"]):
+        a, b = int(offs[i]), int(offs[i + 1])
+        if g.get("skipped"):
+            for sgn in (1, -1):
+                strokes.append({"speed": g["speed"], "sign": sgn, "ok": False,
+                                "tag": g.get("tag", "grid"),
+                                "reason": g["skipped"]})
+            continue
+        for sgn in g["signs"]:
+            r = orders.analyze_stroke(
+                data["t"][a:b], data["xyz"][a:b], data["mcu"][a:b],
+                step_dist=info["step_dist"], period_steps=info["period_steps"],
+                u_xy=info["u"], speed=g["speed"], sign=sgn,
+                phase_offset=info.get("phase_offset") or 0)
+            r["tag"] = g.get("tag", "grid")
+            strokes.append(r)
+    summ = survey.summarize_motor(strokes, min_um=min_um)
+    summ.update(chip=info["chip"], stepper=info["stepper"], u=info["u"],
+                period_mm=info["period_steps"] * info["step_dist"],
+                accel=info.get("accel"), strokes=strokes,
+                phase_correction_active=info.get("phase_correction_active"))
+    return summ, info
+
+
+def analyze_motors(run_dir, meta, min_um=survey.MIN_UM):
+    out = {}
+    for path in _files(run_dir, "motor_"):
+        summ, info = motor_file(path, min_um)
+        out.setdefault(info["stepper"], {})[info["chip"]] = summ
+    # primary chip per motor: the one that sees the motor best
+    for stepper, by_chip in out.items():
+        def score(s):
+            vals = [r["snr"] for r in s["rows"] if r.get("snr")]
+            return float(np.median(vals)) if vals else 0.0
+        best = max(by_chip, key=lambda c: score(by_chip[c]))
+        for c, s in by_chip.items():
+            s["primary"] = (c == best)
+    return out
+
+
+def analyze_run(run_dir, klipper_path=None, write=True):
+    meta = read_json(os.path.join(run_dir, "meta.json"))
+    results = {"run_id": meta.get("run_id"), "analyzed": time.time(),
+               "analysis_version": __version__}
+    errors = []
+    for key, fn, args in (("accel", analyze_accel, ()),
+                          ("axes", analyze_axes, ()),
+                          ("shaper", analyze_shapers, (klipper_path,)),
+                          ("belts", analyze_belts, (klipper_path,)),
+                          ("vibrations", analyze_vibrations, ()),
+                          ("motors", analyze_motors, ())):
+        try:
+            results[key] = fn(run_dir, meta, *args)
+        except Exception as e:      # one failing part must not lose the rest
+            import traceback
+            errors.append("%s: %s" % (key, e))
+            results[key] = None
+            results.setdefault("tracebacks", {})[key] = traceback.format_exc()
+    results["errors"] = errors
+    try:        # several sensors on the same belt runs: do they agree?
+        from .analysis import belts as _belts
+        results["belts_sensors"] = _belts.sensors(results.get("belts") or {})
+    except Exception as e:
+        errors.append("belts_sensors: %s" % e)
+        results["belts_sensors"] = None
+    try:        # experimental analyses (0.30.0)
+        from .analysis import experimental
+        results["experimental"] = experimental.analyze(run_dir, meta, klipper_path)
+    except Exception as e:
+        errors.append("experimental: %s" % e)
+        results["experimental"] = None
+    results["previous"] = previous_results(run_dir, results)
+    results["summary"] = summary_lines(meta, results)
+    if write:
+        write_json(os.path.join(run_dir, "results.json"), results)
+        from . import report
+        html = report.render(meta, clean(results))
+        with open(os.path.join(run_dir, "report.html"), "w") as f:
+            f.write(html)
+    return results
+
+
+def previous_results(run_dir, results):
+    """For each test in this run, the newest earlier run that has it: what
+    the report compares against ("before")."""
+    root = os.path.dirname(os.path.abspath(run_dir.rstrip("/")))
+    me = os.path.basename(run_dir.rstrip("/"))
+    try:
+        names = sorted(n for n in os.listdir(root) if n < me)
+    except OSError:
+        return {}
+    want = [k for k in ("shaper", "belts", "vibrations", "motors", "axes")
+            if results.get(k) and (results[k].get("tests") if k == "shaper"
+                                   else True)]
+    out = {}
+    for n in reversed(names):
+        path = os.path.join(root, n, "results.json")
+        if not os.path.exists(path):
+            continue
+        try:
+            old = read_json(path)
+        except Exception:
+            continue
+        for k in want:
+            if k in out or not old.get(k):
+                continue
+            if k == "shaper" and not old[k].get("tests"):
+                continue
+            out[k] = {"run_id": old.get("run_id") or n, "data": old[k]}
+        if len(out) == len(want):
+            break
+    return out
+
+
+def experimental_lines(exp):
+    lines = []
+    for ax, by in ((exp or {}).get("ringing") or {}).items():
+        for chip, r in by.items():
+            parts = ["%s %.1f %%" % (row["config"]["name"], row["left_pct"])
+                     for row in r["rows"] if row["config"]["type"] and
+                     row.get("left_pct") is not None]
+            if parts:
+                lines.append("Ringing check %s (%s): ringing left vs shaper off: %s"
+                             % (ax.upper(), chip, ", ".join(parts)))
+    for ax, by in ((exp or {}).get("bedmap") or {}).get("axes", {}).items():
+        for chip, a in by.items():
+            if a.get("min"):
+                pk = a.get("pick") or {}
+                lines.append("Bed map %s (%s): %.1f-%.1f Hz across the bed "
+                             "(spread %.0f %%); copes best: %s %.1f Hz, worst spot "
+                             "%.1f %%" % (ax.upper(), chip, a["min"], a["max"],
+                                          a["spread_pct"], pk.get("shaper"),
+                                          pk.get("freq") or 0, pk.get("worst_pct") or 0))
+    for stepper, by in ((exp or {}).get("tune") or {}).items():
+        for chip, r in by.items():
+            b = r["best"]
+            lines.append("Driver tuning %s (%s): quietest toff %d hstrt %d hend %d"
+                         "%s" % (stepper, chip, b["toff"], b["hstrt"], b["hend"],
+                                 ", %.0f %% less motor vibration than now%s" % (
+                                     r["gain_pct"], "" if r["clear"] else
+                                     " (within the scatter: not a clear win)")
+                                 if r.get("gain_pct") is not None else ""))
+    if (exp or {}).get("stealth"):
+        from . import exp_stealth
+        lines.extend(exp_stealth.summary_lines(exp))
+    if (exp or {}).get("homing"):
+        from . import exp_homing
+        lines.extend(exp_homing.summary_lines(exp))
+    if (exp or {}).get("extruder") or (exp or {}).get("exttune"):
+        from . import exp_extruder
+        lines.extend(exp_extruder.summary_lines(exp))
+    lim = (exp or {}).get("limits")
+    if lim:
+        for b in lim["speeds"]:
+            lines.append("Limits at %g mm/s: no lost steps up to %s mm/s^2%s" % (
+                b["speed"], b["passed"] if b["passed"] else "(none passed)",
+                ", lost at %s" % b["failed"] if b["failed"] else ""))
+    return lines
+
+
+def summary_lines(meta, res):
+    lines = []
+    for name, d in sorted((meta.get("drivers") or {}).items()):
+        f = (d.get("registers") or {}).get("CHOPCONF", {}).get("fields", {})
+        st = d.get("status") or {}
+        chop = " ".join("%s=%s" % (k, f[k]) for k in ("toff", "hstrt", "hend", "tbl",
+                                                       "tpfd", "mres") if k in f)
+        lines.append("Driver %s (%s): run_current %s A%s" % (
+            name, d.get("section", "?").split()[0],
+            "%.2f" % st["run_current"] if st.get("run_current") else "?",
+            ", " + chop if chop else ""))
+    lines.extend(experimental_lines(res.get("experimental")))
+    for chip, a in (res.get("accel") or {}).items():
+        st = a["stationary"]
+        mv = a.get("motion")
+        s = "Accelerometer %s: %.0f samples/s, gravity %.2f g" % (
+            chip, st["rate"] or 0, st["gravity"] / checks.GRAVITY)
+        if mv is not None:
+            s += ", axes %s" % ("OK" if mv["ok"] else "WRONG - suggested axes_map: %s"
+                                % mv.get("suggested_axes_map", "?"))
+        lines.append(s)
+    for chip, a in (res.get("axes") or {}).items():
+        if a.get("result") != "ok":
+            lines.append("Axes map (%s): %s" % (chip, a.get("result")))
+        else:
+            lines.append("Axes map (%s): %s (confidence %.0f %%, noise %s)" % (
+                chip, ("change axes_map to %s" % a["suggested"])
+                if a.get("change_needed") else "current axes_map is right",
+                100 * a.get("mean_confidence", 0), a.get("noise_verdict")))
+    sh = res.get("shaper") or {}
+    for e in sh.get("tests", []):
+        if not e.get("recommended"):
+            continue
+        cur = e.get("current")
+        pa = e.get("printer_accel")
+        rr = e.get("recommend") or {}
+        new = bool(rr.get("id"))        # 0.40.2: MotionCal's own recommendation
+        rec = shaper_pick.recommended_row(e)
+        if new:
+            fp = shaper_pick.firmware_differs(e)
+            if fp:
+                lines.append(
+                    "Shaper %s: %s's own pick is %s %.1f Hz. MotionCal "
+                    "recommends the first of MZV, EI, 2HUMP_EI, 3HUMP_EI that "
+                    "leaves 5 %% vibration or less, and never ZV; every "
+                    "shaper is on the dashboard" % (
+                        e["axis"].upper(), fp.get("who") or "Klipper",
+                        str(fp["shaper"]).upper(), fp["freq"]))
+            if rr.get("text"):
+                lines.append("Shaper %s: %s" % (
+                    e["axis"].upper(),
+                    rr["text"].replace(u"mm/s\u00b2", "mm/s^2")))
+        elif pa and rec["max_accel"] < pa - 50:
+            # a result from before 0.40.2: name a fit that reaches max_accel,
+            # but never one of a type MotionCal does not recommend (ZV ...)
+            reach = [o for o in e.get("options") or []
+                     if o.get("target") == pa and o.get("meets", True)
+                     and shaper_pick.recommendable(o["shaper"])]
+            alt = min(reach, key=lambda o: (o["vibrations_pct"],
+                                            o["smoothing"])) if reach else None
+            if alt:
+                lines.append("Shaper %s: Klipper's choice allows only %d mm/s^2; the "
+                             "best recommended type that allows your max_accel %d "
+                             "is %s %.1f Hz (%.1f%% vibration, smoothing %.3f). "
+                             "More options on the dashboard" % (
+                                 e["axis"].upper(), rec["max_accel"], pa,
+                                 alt["shaper"].upper(), alt["freq"],
+                                 alt["vibrations_pct"], alt["smoothing"]))
+            else:
+                lines.append("Shaper %s: Klipper's choice allows only %d mm/s^2, "
+                             "below your max_accel %d; no fit of a recommended "
+                             "type (MZV, EI, 2HUMP_EI, 3HUMP_EI) reaches it. "
+                             "More options on the dashboard" % (
+                                 e["axis"].upper(), rec["max_accel"], pa))
+        lines.append("Shaper %s (%s): %s%s %.1f Hz, %.1f%% vibration, smoothing "
+                     "%.3f, max_accel %d; damping %s%s%s" % (
+                         e["axis"].upper(), e["chip"],
+                         "recommended " if new else "", rec["shaper"].upper(),
+                         rec["freq"], rec["vibrations_pct"], rec["smoothing"],
+                         rec["max_accel"],
+                         "%.3f" % e["damping"] if e.get("damping") else "-",
+                         "; now %s %.1f Hz: %.1f%%, smoothing %.3f" % (
+                             cur["shaper"].upper(), cur["freq"],
+                             cur.get("vibrations_pct", float("nan")),
+                             cur.get("smoothing", float("nan")))
+                         if cur and "vibrations_pct" in cur else "",
+                         "; " + "; ".join(e.get("warnings") or [])
+                         if e.get("warnings") else ""))
+    if sh.get("error"):
+        lines.append("Shaper fit skipped: %s" % sh["error"])
+    for chip, b in (res.get("belts") or {}).items():
+        if b.get("health") is None:       # the runs disagree: no rating
+            lines.append("Belts (%s): %s%s" % (
+                chip, b["verdict"],
+                "; " + "; ".join(b.get("notes", [])[:2]) if b.get("notes") else ""))
+            continue
+        lines.append("Belts (%s): %s, similarity %.0f %%%s%s" % (
+            chip, b["verdict"],
+            100 * (b.get("similarity") or 0),
+            " (mean of %d runs)" % b["repeats"] if (b.get("repeats") or 1) > 1
+            else "",
+            "; " + "; ".join(b.get("notes", [])[:2]) if b.get("notes") else ""))
+    bs = res.get("belts_sensors")
+    if bs and bs.get("note"):
+        lines.append("Belts: " + bs["note"])
+    for chip, arms in (res.get("vibrations") or {}).items():
+        for arm, v in arms.items():
+            if v.get("error"):
+                lines.append("Vibrations (%s): %s" % (chip, v["error"]))
+                continue
+            lines.append("Vibrations (%s%s): avoid %s mm/s; quiet %s mm/s; "
+                         "symmetry %s" % (
+                             chip, "" if arm == "single" else ", phase " + arm,
+                             ", ".join("%g" % a["speed"] for a in v["avoid"])
+                             or "none",
+                             ", ".join("%g-%g" % (r["from"], r["to"])
+                                       for r in v["speed_ranges"]) or "none",
+                             "%.0f %%" % v["symmetry_pct"]
+                             if v.get("symmetry_pct") is not None else "-"))
+    for stepper, by_chip in (res.get("motors") or {}).items():
+        for chip, s in by_chip.items():
+            if not s.get("primary"):
+                continue
+            c = s["ceiling"]
+            pk = s.get("peak") or {}
+            lines.append("Motor %s (%s): phase ceiling %s, largest %.2f um at "
+                         "%s mm/s%s%s" % (
+                             stepper, chip,
+                             "%g mm/s" % c["speed"] if c["speed"] else "none",
+                             pk.get("um") or 0, "%g" % (pk.get("speed") or 0),
+                             "; bumps at %s mm/s" % ", ".join(
+                                 "%g" % b["speed"] for b in s["bumps"])
+                             if s["bumps"] else "",
+                             "; drift %+.0f%%" % (100 * s["drift"]["change"])
+                             if s.get("drift") and s["drift"]["change"] is not None
+                             else ""))
+    for e in res.get("errors", []):
+        lines.append("Analysis error: %s" % e)
+    return lines
+
+
+def compare_runs(before_dir, after_dir, out_dir):
+    """Report of the 'after' run with every test compared against 'before'."""
+    meta = read_json(os.path.join(after_dir, "meta.json"))
+    res = read_json(os.path.join(after_dir, "results.json"))
+    old = read_json(os.path.join(before_dir, "results.json"))
+    bid = old.get("run_id") or os.path.basename(before_dir.rstrip("/"))
+    res["previous"] = {k: {"run_id": bid, "data": old[k]}
+                       for k in ("shaper", "belts", "vibrations", "motors", "axes")
+                       if old.get(k) and res.get(k)}
+    from . import report
+    html = report.render(meta, clean(res))
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, "MotionCal-compare-%s-vs-%s.html" % (
+        bid, res.get("run_id") or os.path.basename(after_dir.rstrip("/"))))
+    with open(path, "w") as f:
+        f.write(html)
+    return path
+
+
+def bundle(run_dir, out_dir):
+    """Zip the whole run (raw data included) for sharing."""
+    name = "MotionCal-%s.zip" % os.path.basename(run_dir.rstrip("/"))
+    path = os.path.join(out_dir, name)
+    with zipfile.ZipFile(path + ".tmp", "w", zipfile.ZIP_DEFLATED) as z:
+        for root, _, files in os.walk(run_dir):
+            for f in files:
+                full = os.path.join(root, f)
+                z.write(full, os.path.relpath(full, os.path.dirname(run_dir)))
+    os.replace(path + ".tmp", path)
+    return path

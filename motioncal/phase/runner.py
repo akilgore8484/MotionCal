@@ -1,0 +1,591 @@
+# MotionCal phase calibration and verification runs (Klipper side)
+#
+# Each pass is one back-and-forth stroke of one motor alone at constant
+# speed (on CoreXY a 45 deg diagonal), recorded with the accelerometer. The
+# correction under test is loaded as a constant per-direction profile before
+# the pass, at a standstill. The lock-in per direction gives the complex
+# amplitude of every harmonic; calibrate.Point decides what to try next.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+
+import math
+import os
+import time
+
+import numpy as np
+
+from . import calibrate as cal
+from . import coolstep
+from . import engine as eng
+from . import tables
+from . import verify as ver
+from ..analysis import orders
+
+SETTLE = 0.25
+CAL_RAMP = 3.0       # mm/s: full correction from here on during the passes
+
+
+POSITIONS_AT_ONCE = 4000
+
+
+class RunError(Exception):
+    pass
+
+
+class PhaseRunner:
+    def __init__(self, ml, control):
+        self.ml = ml                     # klippy_extras MotionCal instance
+        self.control = control           # phase.control.PhaseControl
+        self.printer = ml.printer
+        self.partial = {}                # results of motors already done
+        self.direct = True               # False inside the Everything sequence
+
+    # -- which sensor -----------------------------------------------------------
+    def _chip(self, gcmd, profile=None):
+        """(name, object, why) of the one accelerometer a phase test records.
+
+        PHASE_CHIP= names it outright. Otherwise CHIP= does when the command
+        is a phase command itself (inside the Everything sequence CHIP lists
+        the sensors of the other tests). A verification with neither uses the
+        sensor its table was calibrated with, so the check is like for like.
+        Last comes the printer's default: accel_chips, else the first
+        accelerometer found."""
+        def lookup(name):
+            obj = self.printer.lookup_object(name, None)
+            return obj if obj is not None and hasattr(
+                obj, "start_internal_client") else None
+        want = gcmd.get("PHASE_CHIP", None)
+        if want:
+            want = want.split(",")[0].strip()
+            obj = lookup(want)
+            if obj is None:
+                raise RunError("accelerometer [%s] unavailable" % want)
+            return want, obj, "chosen for the phase test"
+        listed = gcmd.get("CHIP", None)
+        if listed and self.direct:
+            name, obj = self.ml._chips(gcmd)[0]
+            more = len([n for n in listed.split(",") if n.strip()]) > 1
+            return name, obj, ("first of the sensors listed; a phase test "
+                               "records one" if more else "as asked")
+        made = ((profile.meta or {}).get("chip") if profile is not None
+                else None)
+        if made:
+            obj = lookup(made)
+            if obj is not None:
+                return made, obj, "the sensor this table was calibrated with"
+        name, obj = self.ml._chips(gcmd)[0]
+        if made:
+            return name, obj, ("the table was calibrated with [%s], which is "
+                               "not available now" % made)
+        return name, obj, "the printer's default"
+
+    # -- geometry -------------------------------------------------------------
+    def _motor_setup(self, gcmd, name, center):
+        th = self.ml._toolhead()
+        kin = th.get_kinematics()
+        steppers = {s.get_name(): s for s in kin.get_steppers()}
+        from .. import kinematics
+        grads = kinematics.gradients_from(list(steppers.values()), center)
+        u = kinematics.motor_direction(grads, name)
+        motor = self.control.engine.motors[name]
+        period = motor.period()
+        ref = motor.reference()
+        if not period or ref is None:
+            raise RunError("%s: electrical angle unknown (%s)"
+                           % (name, motor.mute_state() or "no TMC phase data"))
+        un = float(math.hypot(u[0], u[1]))
+        half = float("inf")
+        for i, ax in enumerate(("x", "y")):
+            if abs(u[i]) > 1e-9:
+                lim = self.ml.info["axes"][ax]
+                room = min(center[i] - lim["min"], lim["max"] - center[i]) - 10.
+                half = min(half, room / abs(u[i]))
+        return {"name": name, "stepper": steppers[name], "motor": motor,
+                "u": u, "un": un, "half": half, "period": period,
+                "turn0": ref[2]}
+
+    def _plan_speeds(self, gcmd, geo, default, accel, extend_to=None):
+        """(speeds, skipped, note). MAX_SPEED is a toolhead speed: below the
+        end of the standard list it shortens the list, above it the list is
+        continued up to it (0.40.0; before, it could only shorten).
+        extend_to: a motor speed the list should reach anyway (verification
+        follows the table it checks)."""
+        req = gcmd.get("SPEEDS", None)
+        speeds = sorted({float(v) for v in req.split(",")}) if req else default
+        vmax, _ = self.ml._cfg_limits()
+        asked = gcmd.get_float("MAX_SPEED", None, above=5.)
+        max_th = vmax if asked is None else asked
+        std_top = default[-1] if default else 0.
+        if not req and speeds:
+            top = extend_to or 0.
+            if asked is not None:
+                top = max(top, min(vmax, asked) / geo["un"])
+            if top > speeds[-1]:
+                speeds = cal.extend_speeds(speeds, top)
+        ok, skipped = [], []
+        for v in speeds:
+            if v * geo["un"] > min(vmax, max_th) + 1e-6:
+                skipped.append((v, "toolhead %.0f mm/s above the limit"
+                                % (v * geo["un"])))
+                continue
+            ramp = v * v / (accel / geo["un"])
+            cruise = self._cruise(v, geo)
+            if cruise + ramp > 2. * geo["half"] or cruise < 20. * geo["period"]:
+                skipped.append((v, "not enough travel for a clean cruise"))
+                continue
+            ok.append(v)
+        note = None
+        if asked is not None and not req and ok and \
+                asked / geo["un"] > std_top * 1.02:
+            want = min(vmax, asked) / geo["un"]
+            if ok[-1] > std_top * 1.02 and ok[-1] >= want * 0.93:
+                note = ("MAX_SPEED=%g: speeds added up to %g mm/s of motor "
+                        "speed (the standard list ends at %g)"
+                        % (asked, ok[-1], std_top))
+            elif ok[-1] > std_top * 1.02:
+                note = ("MAX_SPEED=%g asks for motor speeds up to %g mm/s; "
+                        "reached %g, the faster ones were skipped (see the "
+                        "skipped speeds)" % (asked, want, ok[-1]))
+            elif want > std_top * 1.02:
+                note = ("MAX_SPEED=%g changed nothing: every speed above "
+                        "the standard list's %g mm/s was skipped (see the "
+                        "skipped speeds)" % (asked, std_top))
+            else:
+                note = ("MAX_SPEED=%g changed nothing: the standard list "
+                        "already reaches the ceiling" % asked)
+            if asked > vmax:
+                note += ("; the printer's max_velocity of %g mm/s is the "
+                         "ceiling" % vmax)
+        return ok, skipped, note
+
+    def _pass_seconds(self, v, geo, accel):
+        a = accel / geo["un"]
+        L = self._cruise(v, geo) + v * v / a
+        stroke = L / v + v / a
+        return 2. * stroke + 3. * SETTLE + 0.1 + 1.5     # + travel back
+
+    def _cruise(self, v, geo):
+        want = max(self.ml.survey_cruise_s * v, 40. * geo["period"])
+        return want
+
+    # -- one pass ---------------------------------------------------------------
+    def _load_constant(self, geo, corr):
+        """corr: {"pos": {h: c}, "neg": {h: c}} in lock-in convention."""
+        series = {d: {} for d in tables.DIRS}
+        harm = set()
+        for d in tables.DIRS:
+            for h, c in corr.get(d, {}).items():
+                re, im = cal.to_table(c)
+                series[d][h] = [[10., re, im]]
+                harm.add(h)
+        motor = geo["motor"]
+        prof = tables.MotorProfile(
+            geo["name"], sorted(harm) or [1], geo["period"],
+            series if harm else {d: {1: [[10., 0., 0.]]} for d in tables.DIRS},
+            gain=(0.05, CAL_RAMP, 0., 0.),
+            fingerprint=eng.driver_fingerprint(motor.tmc),
+            source="calibration pass",
+            meta=dict(_cool_meta(motor), ramp_speed=CAL_RAMP))
+        self.control.engine.load(geo["name"], prof)
+        if not motor.attached:
+            self.control.engine.set_enabled([geo["name"]], True)
+        motor.sync()
+        if motor.mute_reason is not None:
+            raise RunError("%s: correction held back: %s"
+                           % (geo["name"], motor.mute_reason))
+
+    def _pass(self, geo, center, v, accel, chip):
+        th = self.ml._toolhead()
+        u, un = geo["u"], geo["un"]
+        ramp = v * v / (accel / un)
+        L = self._cruise(v, geo) + ramp
+        p0 = [center[0] - u[0] * L / 2., center[1] - u[1] * L / 2., center[2]]
+        p1 = [center[0] + u[0] * L / 2., center[1] + u[1] * L / 2., center[2]]
+        vmax, _ = self.ml._cfg_limits()
+        self.ml._set_limits(vmax, min(accel, 5000.))
+        self.ml._move(p0, self.ml.travel_speed)
+        th.dwell(SETTLE)
+        client = chip[1].start_internal_client()
+        th.dwell(.1)
+        self.ml._set_limits(vmax, accel)
+        self.ml._move(p1, v * un)
+        th.dwell(SETTLE)
+        self.ml._move(p0, v * un)
+        th.dwell(SETTLE)
+        client.finish_measurements()
+        th.flush_step_generation()
+
+        s = self._off(self._sample_array, client.get_samples())
+        if len(s) < 100:
+            raise RunError("no samples from [%s] at %g mm/s" % (chip[0], v))
+        # The stepper's past positions come from Klipper itself, so they are
+        # read here, on its loop: a few thousand at a time with a breath in
+        # between (a slow pass has some 40,000 samples).
+        st = geo["stepper"]
+        mcu = np.empty(len(s), dtype=np.int64)
+        times = s[:, 0]
+        for i in range(0, len(s), POSITIONS_AT_ONCE):
+            for j in range(i, min(i + POSITIONS_AT_ONCE, len(s))):
+                mcu[j] = st.get_past_mcu_position(times[j])
+            settle = getattr(self.ml, "settle", None)
+            if settle:
+                settle(0.05)
+        return s, mcu
+
+    @staticmethod
+    def _sample_array(raw):
+        """See samples_array in klippy_extras/motioncal.py (same reason)."""
+        import time
+        n = len(raw) if raw else 0
+        out = np.empty((n, 4), dtype=float)
+        for i in range(0, n, 5000):
+            part = raw[i:i + 5000]
+            out[i:i + len(part)] = [tuple(x)[:4] for x in part]
+            time.sleep(0)
+        return out
+
+    def _off(self, func, *args):
+        """Off Klipper's main loop where the host offers that."""
+        offload = getattr(self.ml, "offload", None)
+        return offload(func, *args) if offload else func(*args)
+
+    def _lockin(self, geo, s, mcu, v, harmonics):
+        """{dir: {h: (a, noise_acc)}} plus per-direction details."""
+        st = geo["stepper"]
+        period_steps = int(round(geo["period"] / st.get_step_dist()))
+        offset = geo["turn0"] * period_steps
+        out, info = {}, {}
+        for sign, d in ((1, "pos"), (-1, "neg")):
+            r = orders.analyze_stroke(
+                s[:, 0], s[:, 1:4], mcu, step_dist=st.get_step_dist(),
+                period_steps=period_steps, u_xy=geo["u"], speed=v, sign=sign,
+                phase_offset=offset, harmonics=harmonics)
+            info[d] = r
+            if not r.get("ok"):
+                out[d] = {}
+                continue
+            m = {}
+            for h in r["measured"]:
+                e = r["harmonics"][str(h)]["along"]
+                m[h] = (e["accel"] * complex(math.cos(e["phase"]),
+                                             math.sin(e["phase"])),
+                        r["noise_accel"]["along"])
+            out[d] = m
+        return out, info
+
+    # -- CoolStep (0.40.3) ------------------------------------------------------------
+    def _coolstep(self, gcmd, meta, name, speeds=None, warn=False):
+        """Note in the run's record what CoolStep is doing on this motor
+        (meta["phase"]["coolstep"][name], see coolstep.describe) and, for a
+        calibration, say so when it is acting: on the console before the
+        passes and as a warning in the report. A warning, not a refusal.
+        Never stops a run: what cannot be read is left out."""
+        try:
+            d = self.control.coolstep(name)
+        except Exception:
+            d = None
+        if d is None:
+            return None
+        if warn:
+            now, after = coolstep.warn(name, d, speeds)
+            if now:
+                self.ml._msg(gcmd, now)
+                # discovery's shorter line about the same motor is replaced
+                warnings = meta.setdefault("warnings", [])
+                warnings[:] = [w for w in warnings
+                               if not w.startswith("%s: CoolStep " % name)]
+                warnings.append(after)
+        meta.setdefault("phase", {}).setdefault("coolstep", {})[name] = d
+        return d
+
+    # -- calibration ----------------------------------------------------------------
+    def calibrate(self, gcmd, run_dir, meta, center):
+        engine = self.control.engine
+        names = self.ml._motor_names(gcmd)
+        harm_req = gcmd.get("HARMONICS", None)
+        harmonics = sorted({int(h) for h in harm_req.split(",")}) if harm_req \
+            else [1, 2, 4]
+        _, amax = self.ml._cfg_limits()
+        accel = min(gcmd.get_float("ACCEL", self.ml.survey_accel, above=100.),
+                    amax)
+        cname, cobj, cwhy = self._chip(gcmd)
+        chip = (cname, cobj)
+        self.ml._msg(gcmd, "sensor: %s (%s)" % (cname, cwhy))
+        results = self.partial = {}
+        for mi, name in enumerate(names):
+            self.ml.web.set_span(mi / float(len(names)),
+                                 (mi + 1) / float(len(names)))
+            if name not in engine.motors:
+                raise RunError("%s has no phase correction" % name)
+            geo = self._motor_setup(gcmd, name, center)
+            speeds, skipped, speed_note = self._plan_speeds(
+                gcmd, geo, cal.default_speeds(geo["period"]), accel)
+            if not speeds:
+                raise RunError("%s: no speed fits the bed and limits" % name)
+            self.ml._msg(gcmd, "%s calibration: %d speeds %g-%g mm/s, harmonics "
+                         "%s, accel %.0f" % (name, len(speeds), speeds[0],
+                                             speeds[-1], ",".join(
+                                                 "H%d" % h for h in harmonics),
+                                             accel))
+            for v, why in skipped:
+                self.ml._msg(gcmd, "%s %g mm/s skipped: %s" % (name, v, why))
+            if speed_note:
+                self.ml._msg(gcmd, "%s: %s" % (name, speed_note))
+            est = sum(6 * self._pass_seconds(v, geo, accel) for v in speeds)
+            self.ml._msg(gcmd, "%s: about %.0f min (4-7 passes per speed)"
+                         % (name, est / 60.))
+            cool = self._coolstep(gcmd, meta, name, speeds, warn=True)
+            prev = engine.motors[name].profile
+            was_on = engine.motors[name].attached
+            raw = {"t": [], "xyz": [], "mcu": [], "offsets": [], "passes": []}
+            points = {d: [] for d in tables.DIRS}
+            try:
+                for k, v in enumerate(speeds):
+                    self.ml.web.progress(k / float(len(speeds)),
+                                         "%s calibration %g mm/s (%d/%d)" % (
+                                             name, v, k + 1, len(speeds)))
+                    pts = {d: cal.Point(v, d, harmonics, geo["period"])
+                           for d in tables.DIRS}
+                    while True:
+                        self.ml._stop_point()
+                        corr = {d: pts[d].next_correction() for d in pts}
+                        if all(c is None for c in corr.values()):
+                            break
+                        apply = {d: (c if c is not None
+                                     else pts[d].applied_now())
+                                 for d, c in corr.items()}
+                        self._load_constant(geo, apply)
+                        s, mcu = self._pass(geo, center, v, accel, chip)
+                        meas, _ = self._off(self._lockin, geo, s, mcu, v,
+                                                  harmonics)
+                        raw["offsets"].append(sum(len(a) for a in raw["t"]))
+                        raw["t"].append(s[:, 0])
+                        raw["xyz"].append(s[:, 1:4].astype(np.float32))
+                        raw["mcu"].append(mcu)
+                        raw["passes"].append({"speed": v, "applied": {
+                            d: {str(h): cal.to_table(c) for h, c in apply[d].items()}
+                            for d in apply}})
+                        for d in pts:
+                            if corr[d] is not None:
+                                pts[d].add(apply[d], meas.get(d, {}))
+                    line = []
+                    for d in tables.DIRS:
+                        sm = pts[d].summary()
+                        points[d].append(sm)
+                        parts = []
+                        for h in harmonics:
+                            r = sm["harmonics"][str(h)]
+                            if "before_um" in r:
+                                parts.append("H%d %.2f->%.2f%s" % (
+                                    h, r["before_um"], r["after_um"],
+                                    "" if r["status"] == "accepted"
+                                    else "(%s)" % r["status"]))
+                            else:
+                                parts.append("H%d (%s)" % (h, r["status"]))
+                        line.append("%s %s" % ("+" if d == "pos" else "-",
+                                               ", ".join(parts)))
+                    gcmd.respond_info("MotionCal: %s [%d/%d] %g mm/s: %s um"
+                                      % (name, k + 1, len(speeds), v,
+                                         " | ".join(line)))
+            finally:
+                # back to what was there before the passes
+                engine.load(name, prev)
+                if not was_on or prev is None:
+                    engine.set_enabled([name], False)
+            # Building the table and writing every pass of this motor to disk
+            # took 10-13 s on a Pi 4. Until 0.22.1 that ran on Klipper's main
+            # loop, right before the next motor's first pass.
+            fingerprint = eng.driver_fingerprint(geo["motor"].tmc)
+            # what CoolStep is doing, kept with the table (see coolstep.py)
+            table_meta = dict(_cool_meta(geo["motor"]), chip=cname)
+            step_dist = geo["stepper"].get_step_dist()
+            prev_dict = prev.to_dict() if prev else None
+
+            def work_out():
+                from .. import runs
+                prof = cal.build_profile(
+                    name, geo["period"], harmonics, points,
+                    fingerprint=fingerprint,
+                    source="MotionCal calibration %s" % meta["run_id"],
+                    meta=table_meta)
+                pd = prof.to_dict() if prof else None
+                res = {"speeds": speeds, "skipped": skipped,
+                       "speed_note": speed_note,
+                       "u": list(geo["u"]), "chip": cname,
+                       "period_mm": geo["period"], "harmonics": harmonics,
+                       "points": points, "accel": accel,
+                       "expected": {d: cal.expected_reduction(points[d])
+                                    for d in tables.DIRS},
+                       "intervals": [x for d in tables.DIRS for h in harmonics
+                                     if h not in cal.single_value_harmonics(pd, d)
+                                     for x in [dict(i, dir=d) for i in
+                                               cal.interval_checks(points[d], h)]],
+                       "previous": prev_dict, "profile": pd,
+                       "coolstep": cool}
+                runs.save_npz(
+                    os.path.join(run_dir, runs.RAW, "phasecal_%s.npz" % name),
+                    {"t": np.concatenate(raw["t"]),
+                     "xyz": np.concatenate(raw["xyz"]),
+                     "mcu": np.concatenate(raw["mcu"]),
+                     "offsets": np.array(raw["offsets"], dtype=np.int64)},
+                    {"stepper": name, "u": list(geo["u"]),
+                     "step_dist": step_dist, "period_mm": geo["period"],
+                     "turn0": geo["turn0"], "passes": raw["passes"]})
+                return prof, res
+            prof, res = self._off(work_out)
+            if prof is None:
+                self.ml._msg(gcmd, "%s: no point accepted; the previous profile "
+                             "is kept" % name)
+            else:
+                self.control.store.save(prof)
+                engine.load(name, prof)
+                engine.set_enabled([name], True)
+                self.ml._msg(gcmd, "%s: profile saved (%d table points) and "
+                             "switched on" % (name, prof.point_count()))
+            results[name] = res
+        return results
+
+    # -- verification ------------------------------------------------------------------
+    def verify(self, gcmd, run_dir, meta, center):
+        engine = self.control.engine
+        names = self.ml._motor_names(gcmd)
+        repeats = gcmd.get_int("REPEATS", 3, minval=2, maxval=10)
+        _, amax = self.ml._cfg_limits()
+        accel = min(gcmd.get_float("ACCEL", self.ml.survey_accel, above=100.),
+                    amax)
+        results = self.partial = {}
+        told = None
+        for mi, name in enumerate(names):
+            self.ml.web.set_span(mi / float(len(names)),
+                                 (mi + 1) / float(len(names)))
+            motor = engine.motors.get(name)
+            if motor is None or motor.profile is None:
+                # one motor without a table must not stop the other's check
+                if not any(engine.motors.get(n) is not None
+                           and engine.motors[n].profile is not None
+                           for n in names):
+                    raise RunError("%s: no phase profile to verify" % name)
+                self.ml._msg(gcmd, "%s: no phase profile, not verified" % name)
+                continue
+            cname, cobj, cwhy = self._chip(gcmd, motor.profile)
+            chip = (cname, cobj)
+            if told != cname:
+                told = cname
+                self.ml._msg(gcmd, "sensor: %s (%s)" % (cname, cwhy))
+            geo = self._motor_setup(gcmd, name, center)
+            speeds, skipped, _note = self._plan_speeds(
+                gcmd, geo, ver.default_speeds(geo["period"]), accel,
+                extend_to=motor.profile.top_speed())
+            self._coolstep(gcmd, meta, name)
+            harmonics = list(motor.profile.harmonics)
+            sched = ver.schedule(speeds, repeats, seed=int(time.time()))
+            self.ml._msg(gcmd, "%s verification: %d speeds x %d repeats, OFF/ON "
+                         "interleaved (%d passes)" % (name, len(speeds), repeats,
+                                                     len(sched)))
+            est = sum(self._pass_seconds(v, geo, accel) for v, _, _ in sched)
+            self.ml._msg(gcmd, "%s: about %.0f min" % (name, est / 60.))
+            was_on = motor.attached
+            rows = []
+            raw = {"t": [], "xyz": [], "mcu": [], "offsets": [], "passes": []}
+            try:
+                for i, (v, rep, arm) in enumerate(sched):
+                    self.ml._stop_point()
+                    self.ml.web.progress(i / float(len(sched)),
+                                         "%s verification %g mm/s, %s (%d/%d)"
+                                         % (name, v, arm, i + 1, len(sched)))
+                    engine.set_enabled([name], arm == "on")
+                    s, mcu = self._pass(geo, center, v, accel, chip)
+                    raw["offsets"].append(sum(len(a) for a in raw["t"]))
+                    raw["t"].append(s[:, 0])
+                    raw["xyz"].append(s[:, 1:4].astype(np.float32))
+                    raw["mcu"].append(mcu)
+                    raw["passes"].append({"speed": v, "repeat": rep, "arm": arm})
+                    meas, info = self._off(self._lockin, geo, s, mcu, v,
+                                                 harmonics)
+                    row = {"speed": v, "repeat": rep, "arm": arm, "dirs": {}}
+                    for d, r in info.items():
+                        if not r.get("ok"):
+                            continue
+                        f = lambda h: h * v / geo["period"]
+                        hs = {str(h): cal.um(abs(meas[d][h][0]), f(h))
+                              for h in meas[d]}
+                        noise = {str(h): cal.um(meas[d][h][1], f(h))
+                                 for h in meas[d]}
+                        row["dirs"][d] = {
+                            "harm_um": math.sqrt(sum(x * x for x in hs.values())),
+                            "harm_noise_um": math.sqrt(sum(
+                                x * x for x in noise.values())),
+                            "per_h": hs, "noise_um": noise,
+                            "broad_um": self._off(
+                                self._broadband, geo, s, mcu, v,
+                                1 if d == "pos" else -1)}
+                    rows.append(row)
+                    if (i + 1) % 10 == 0 or i + 1 == len(sched):
+                        gcmd.respond_info("MotionCal: %s verification %d/%d"
+                                          % (name, i + 1, len(sched)))
+            finally:
+                engine.set_enabled([name], was_on)
+                if raw["t"]:
+                    step_dist = geo["stepper"].get_step_dist()
+
+                    def save():
+                        from .. import runs
+                        runs.save_npz(
+                            os.path.join(run_dir, runs.RAW,
+                                         "phasever_%s.npz" % name),
+                            {"t": np.concatenate(raw["t"]),
+                             "xyz": np.concatenate(raw["xyz"]),
+                             "mcu": np.concatenate(raw["mcu"]),
+                             "offsets": np.array(raw["offsets"],
+                                                 dtype=np.int64)},
+                            {"stepper": name, "u": list(geo["u"]),
+                             "step_dist": step_dist,
+                             "period_mm": geo["period"], "turn0": geo["turn0"],
+                             "passes": raw["passes"]})
+                    self._off(save)
+            made = (motor.profile.meta or {}).get("chip")
+            res = {"speeds": speeds, "skipped": skipped, "repeats": repeats,
+                   "harmonics": harmonics, "rows": rows, "chip": cname,
+                   "calibrated_with": made,
+                   "profile": motor.profile.to_dict(),
+                   "harm": ver.summarize(rows, "harm_um", "harm_noise_um"),
+                   "broad": ver.summarize(rows, "broad_um"),
+                   "per_h": {str(h): ver.summarize(
+                       [dict(r, dirs={d: {"x": x["per_h"].get(str(h)),
+                                          "n": x["noise_um"].get(str(h))}
+                                      for d, x in r["dirs"].items()})
+                        for r in rows], "x", "n") for h in harmonics}}
+            st_info = res["harm"]
+            self.ml._msg(gcmd, "%s: motor harmonics %s (log-speed area), "
+                         "all vibration %s" % (
+                             name, _pct(st_info["total"]),
+                             _pct(res["broad"]["total"])))
+            results[name] = res
+        return results
+
+    def _broadband(self, geo, s, mcu, v, sign):
+        st = geo["stepper"]
+        t = s[:, 0]
+        pos = mcu * st.get_step_dist()
+        idx = orders.cruise_indices(t, pos, v, sign, geo["period"])
+        if len(idx) < 64:
+            return None
+        u = np.asarray(geo["u"][:2], float)
+        e = u / np.linalg.norm(u)
+        along = s[idx, 1] * e[0] + s[idx, 2] * e[1]
+        fs = (len(t) - 1) / (t[-1] - t[0])
+        return ver.broadband_um(t[idx], along, 20., min(1400., .375 * fs))
+
+
+def _pct(x):
+    return "-" if x is None else "%+.0f %%" % (100. * x)
+
+
+def _cool_meta(motor):
+    """{"coolstep": record} for a table's meta ({} when the driver has no
+    semin or the motor object cannot say)."""
+    try:
+        rec = motor.coolstep()
+    except Exception:
+        rec = None
+    return {"coolstep": rec} if rec is not None else {}

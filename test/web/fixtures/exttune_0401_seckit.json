@@ -1,0 +1,728 @@
+{
+ "label": "not run on a real printer yet",
+ "note": "This shows how much the extruder motor shakes the toolhead with no filament in it. It cannot prove that this shaking is what you see on a print; only a print before and after a change can.",
+ "flows": [
+  4.0,
+  9.0,
+  18.0
+ ],
+ "flows_from": "MotionCal's defaults (no vibration test names any)",
+ "stages": [
+  "mode",
+  "current",
+  "chopper",
+  "toff",
+  "interpolate"
+ ],
+ "notes": [],
+ "section": "tmc2209 extruder",
+ "driver": "tmc2209",
+ "after": "every driver setting was put back: SpreadCycle \u00b7 0.70 A \u00b7 toff 4 hstrt 7 hend 6 tbl 0 \u00b7 interpolation off. Read back from the driver chip for the chopper settings and the mode switch (CHOPCONF, GCONF); the run current and the speed threshold from Klipper's record of what it sent, since the chip does not give them back. Standing still, the driver chip reports StealthChop and current scale 20",
+ "restored": true,
+ "baseline": {
+  "mode": "spread",
+  "current": 0.6960582377305076,
+  "intpol": 0,
+  "toff": 4,
+  "hstrt": 7,
+  "hend": 6,
+  "tbl": 0
+ },
+ "baseline_label": "SpreadCycle \u00b7 0.70 A \u00b7 toff 4 hstrt 7 hend 6 tbl 0 \u00b7 interpolation off",
+ "detect": {
+  "adxl345": 89.33130815720773
+ },
+ "long": true,
+ "rows": [
+  {
+   "key": "stealth|0.487|4/7/6/0|1",
+   "state": {
+    "mode": "stealth",
+    "intpol": 1,
+    "toff": 4,
+    "hstrt": 7,
+    "hend": 6,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "StealthChop \u00b7 0.50 A \u00b7 toff 4 hstrt 7 hend 6 tbl 0 \u00b7 interpolation on",
+   "stage": "interpolation",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 330.8192148857308,
+     "d": -1.2625213664817139,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "mode": "stealth",
+    "current": 0.4971844555217911,
+    "intpol": 1
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes.",
+    "StealthChop regulates the motor current more slowly than SpreadCycle. This test only measures vibration with no filament; it cannot tell whether StealthChop keeps up with the quick speed changes of retraction and pressure advance while printing."
+   ],
+   "d": -1.2625213664817139
+  },
+  {
+   "key": "stealth|0.487|4/7/6/0|0",
+   "state": {
+    "mode": "stealth",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 7,
+    "hend": 6,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "StealthChop \u00b7 0.50 A \u00b7 toff 4 hstrt 7 hend 6 tbl 0 \u00b7 interpolation off",
+   "stage": "mode and current",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 339.6099263045204,
+     "d": -1.2362957306451108,
+     "rounds": 4
+    }
+   },
+   "changes": {
+    "mode": "stealth",
+    "current": 0.4971844555217911
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes.",
+    "StealthChop regulates the motor current more slowly than SpreadCycle. This test only measures vibration with no filament; it cannot tell whether StealthChop keeps up with the quick speed changes of retraction and pressure advance while printing."
+   ],
+   "d": -1.2362957306451108,
+   "named": true
+  },
+  {
+   "key": "stealth|0.592|4/7/6/0|0",
+   "state": {
+    "mode": "stealth",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 7,
+    "hend": 6,
+    "tbl": 0,
+    "current": 0.5966213466261493
+   },
+   "label": "StealthChop \u00b7 0.60 A \u00b7 toff 4 hstrt 7 hend 6 tbl 0 \u00b7 interpolation off",
+   "stage": "mode and current",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 514.1042909614675,
+     "d": -0.8216672684791124,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "mode": "stealth",
+    "current": 0.5966213466261493
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes.",
+    "StealthChop regulates the motor current more slowly than SpreadCycle. This test only measures vibration with no filament; it cannot tell whether StealthChop keeps up with the quick speed changes of retraction and pressure advance while printing."
+   ],
+   "d": -0.8216672684791124
+  },
+  {
+   "key": "spread|0.487|4/7/6/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 7,
+    "hend": 6,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 4 hstrt 7 hend 6 tbl 0 \u00b7 interpolation off",
+   "stage": "mode and current",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 589.9036494356288,
+     "d": -0.6841341965333836,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.6841341965333836
+  },
+  {
+   "key": "spread|0.487|4/2/3/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 2,
+    "hend": 3,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 4 hstrt 2 hend 3 tbl 0 \u00b7 interpolation off",
+   "stage": "chopper timing",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 599.8263618219544,
+     "d": -0.6674531976866032,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "hstrt": 2,
+    "hend": 3
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.6674531976866032
+  },
+  {
+   "key": "spread|0.487|4/0/3/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 0,
+    "hend": 3,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 4 hstrt 0 hend 3 tbl 0 \u00b7 interpolation off",
+   "stage": "chopper timing",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 603.1624668849132,
+     "d": -0.6619068226321936,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "hstrt": 0,
+    "hend": 3
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.6619068226321936
+  },
+  {
+   "key": "spread|0.487|4/6/5/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 6,
+    "hend": 5,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 4 hstrt 6 hend 5 tbl 0 \u00b7 interpolation off",
+   "stage": "chopper timing",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 607.8934113511993,
+     "d": -0.6540938577360667,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "hstrt": 6,
+    "hend": 5
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.6540938577360667
+  },
+  {
+   "key": "spread|0.487|4/4/1/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 4,
+    "hend": 1,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 4 hstrt 4 hend 1 tbl 0 \u00b7 interpolation off",
+   "stage": "chopper timing",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 614.0572212140013,
+     "d": -0.6440052960915104,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "hstrt": 4,
+    "hend": 1
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.6440052960915104
+  },
+  {
+   "key": "spread|0.487|5/7/6/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 5,
+    "hstrt": 7,
+    "hend": 6,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 5 hstrt 7 hend 6 tbl 0 \u00b7 interpolation off",
+   "stage": "off time and blank time",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 615.3365074338891,
+     "d": -0.6419241293313096,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "toff": 5
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.6419241293313096
+  },
+  {
+   "key": "spread|0.487|4/0/5/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 0,
+    "hend": 5,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 4 hstrt 0 hend 5 tbl 0 \u00b7 interpolation off",
+   "stage": "chopper timing",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 615.4910584981734,
+     "d": -0.641672995753586,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "hstrt": 0,
+    "hend": 5
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.641672995753586
+  },
+  {
+   "key": "spread|0.487|4/2/1/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 2,
+    "hend": 1,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 4 hstrt 2 hend 1 tbl 0 \u00b7 interpolation off",
+   "stage": "chopper timing",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 619.7811489863893,
+     "d": -0.6347269838366927,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "hstrt": 2,
+    "hend": 1
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.6347269838366927
+  },
+  {
+   "key": "spread|0.487|4/4/3/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 4,
+    "hend": 3,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 4 hstrt 4 hend 3 tbl 0 \u00b7 interpolation off",
+   "stage": "chopper timing",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 629.3647139086318,
+     "d": -0.619382494059475,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "hstrt": 4,
+    "hend": 3
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.619382494059475
+  },
+  {
+   "key": "spread|0.487|3/7/6/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 3,
+    "hstrt": 7,
+    "hend": 6,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 3 hstrt 7 hend 6 tbl 0 \u00b7 interpolation off",
+   "stage": "off time and blank time",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 629.720928266846,
+     "d": -0.6188166638160251,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "toff": 3
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.6188166638160251
+  },
+  {
+   "key": "spread|0.487|4/6/1/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 6,
+    "hend": 1,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 4 hstrt 6 hend 1 tbl 0 \u00b7 interpolation off",
+   "stage": "chopper timing",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 635.147074137259,
+     "d": -0.6102368291667926,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "hstrt": 6,
+    "hend": 1
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.6102368291667926
+  },
+  {
+   "key": "spread|0.487|4/2/5/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 2,
+    "hend": 5,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 4 hstrt 2 hend 5 tbl 0 \u00b7 interpolation off",
+   "stage": "chopper timing",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 637.316217667863,
+     "d": -0.6068274645969725,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "hstrt": 2,
+    "hend": 5
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.6068274645969725
+  },
+  {
+   "key": "spread|0.487|4/6/3/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 6,
+    "hend": 3,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 4 hstrt 6 hend 3 tbl 0 \u00b7 interpolation off",
+   "stage": "chopper timing",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 638.406352096961,
+     "d": -0.6051184179432925,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "hstrt": 6,
+    "hend": 3
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.6051184179432925
+  },
+  {
+   "key": "spread|0.487|4/4/5/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 4,
+    "hend": 5,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 4 hstrt 4 hend 5 tbl 0 \u00b7 interpolation off",
+   "stage": "chopper timing",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 639.5747824082257,
+     "d": -0.6032898610025317,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "hstrt": 4,
+    "hend": 5
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.6032898610025317
+  },
+  {
+   "key": "spread|0.487|4/0/1/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 0,
+    "hend": 1,
+    "tbl": 0,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 4 hstrt 0 hend 1 tbl 0 \u00b7 interpolation off",
+   "stage": "chopper timing",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 642.4558830754082,
+     "d": -0.5987952641181691,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "hstrt": 0,
+    "hend": 1
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.5987952641181691
+  },
+  {
+   "key": "spread|0.487|4/7/6/1|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 7,
+    "hend": 6,
+    "tbl": 1,
+    "current": 0.4971844555217911
+   },
+   "label": "SpreadCycle \u00b7 0.50 A \u00b7 toff 4 hstrt 7 hend 6 tbl 1 \u00b7 interpolation off",
+   "stage": "off time and blank time",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 663.0010689523223,
+     "d": -0.5673168115752834,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.4971844555217911,
+    "tbl": 1
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.5673168115752834
+  },
+  {
+   "key": "spread|0.592|4/7/6/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 7,
+    "hend": 6,
+    "tbl": 0,
+    "current": 0.5966213466261493
+   },
+   "label": "SpreadCycle \u00b7 0.60 A \u00b7 toff 4 hstrt 7 hend 6 tbl 0 \u00b7 interpolation off",
+   "stage": "mode and current",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 792.0797104427822,
+     "d": -0.38943138280738765,
+     "rounds": 1
+    }
+   },
+   "changes": {
+    "current": 0.5966213466261493
+   },
+   "cautions": [
+    "A lower run current also means less pushing force. This test runs without filament, so it cannot tell whether the motor still feeds reliably at that current: check with a print, and go back if the extruder clicks or under-extrudes."
+   ],
+   "d": -0.38943138280738765
+  },
+  {
+   "key": "stealth|0.696|4/7/6/0|0",
+   "state": {
+    "mode": "stealth",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 7,
+    "hend": 6,
+    "tbl": 0,
+    "current": 0.6960582377305076
+   },
+   "label": "StealthChop \u00b7 0.70 A \u00b7 toff 4 hstrt 7 hend 6 tbl 0 \u00b7 interpolation off",
+   "stage": "mode and current",
+   "baseline": false,
+   "per": {
+    "adxl345": {
+     "level": 796.4389472885022,
+     "d": -0.38394293888225217,
+     "rounds": 4
+    }
+   },
+   "changes": {
+    "mode": "stealth"
+   },
+   "cautions": [
+    "StealthChop regulates the motor current more slowly than SpreadCycle. This test only measures vibration with no filament; it cannot tell whether StealthChop keeps up with the quick speed changes of retraction and pressure advance while printing."
+   ],
+   "d": -0.38394293888225217
+  },
+  {
+   "key": "spread|0.696|4/7/6/0|0",
+   "state": {
+    "mode": "spread",
+    "intpol": 0,
+    "toff": 4,
+    "hstrt": 7,
+    "hend": 6,
+    "tbl": 0,
+    "current": 0.6960582377305076
+   },
+   "label": "SpreadCycle \u00b7 0.70 A \u00b7 toff 4 hstrt 7 hend 6 tbl 0 \u00b7 interpolation off",
+   "stage": "baseline",
+   "baseline": true,
+   "per": {
+    "adxl345": {
+     "level": 1169.2214910509306,
+     "d": 0.0,
+     "rounds": 9
+    }
+   },
+   "changes": {},
+   "cautions": [],
+   "d": 0.0
+  }
+ ],
+ "chips": {
+  "adxl345": {
+   "measurable": true,
+   "scatter": 0.05,
+   "best": "stealth|0.487|4/7/6/0|0",
+   "clear": true,
+   "gain_pct": 68.23180265471402,
+   "why": "",
+   "lines": 3
+  }
+ },
+ "best": "stealth|0.487|4/7/6/0|0",
+ "clear": true,
+ "agree": true,
+ "why": "",
+ "gain_pct": 68.23180265471402,
+ "unmeasurable": false,
+ "leader": "stealth|0.487|4/7/6/0|0",
+ "twin": "stealth|0.696|4/7/6/0|0",
+ "closing_rounds": 3,
+ "headline": "StealthChop \u00b7 0.50 A \u00b7 toff 4 hstrt 7 hend 6 tbl 0 \u00b7 interpolation off was 68 % quieter in the closing rounds; read the cautions on the result before using it"
+}

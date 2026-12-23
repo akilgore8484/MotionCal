@@ -1,0 +1,1119 @@
+{
+ "note": "Voron 0.2, TMC2209 Y, CURRENT=0.55. Real run 2026-12-22 under 0.40.2. Works 114..146 (33 values), recommended 125; the upper edge was lowered three times during the run.",
+ "run_id": "20261222-184646",
+ "command": "MOTIONCAL_TUNE_HOMING AXIS=Y CURRENT=0.55 CONFIRM=1",
+ "temps": {
+  "raspberry_pi": 42.4,
+  "heater_bed": 24.3,
+  "bay_fan": 42.4,
+  "extruder": 26.1
+ },
+ "driver_section": "tmc2209 stepper_y",
+ "driver_fields": {
+  "semin": 2,
+  "seimin": 1,
+  "tcoolthrs": 156,
+  "tpwmthrs": 1048575,
+  "en_spreadcycle": 1,
+  "sgthrs": 130,
+  "toff": 1,
+  "hstrt": 7,
+  "hend": 7,
+  "tbl": 1,
+  "mres": 3,
+  "irun": 22
+ },
+ "meta_homing": {
+  "y": {
+   "axis": "y",
+   "stepper": "stepper_y",
+   "section": "tmc2209 stepper_y",
+   "driver": "tmc2209",
+   "driver_stepper": "stepper_y",
+   "field": "sgthrs",
+   "field_name": "SGTHRS",
+   "option": "driver_sgthrs",
+   "lo": 0,
+   "hi": 255,
+   "more": 1,
+   "engine": "StallGuard4, measured in StealthChop (Klipper switches the driver to it for the homing move)",
+   "autotune": true,
+   "autotune_section": "autotune_tmc stepper_y",
+   "autotune_option": "sg4_thrs",
+   "corexy": true,
+   "original": 130,
+   "speed": 55.0,
+   "accel": 10000.0,
+   "distance": 60.0,
+   "margin": 3.0,
+   "repeats": 3,
+   "pause": 2.0,
+   "period_mm": 0.4,
+   "label": "",
+   "configured_speed": 55.0,
+   "speed_differs": false,
+   "not_offered": [],
+   "run_current": 0.7037072293539198,
+   "trials": [
+    {
+     "n": 1,
+     "value": 255,
+     "kind": "early",
+     "delta_mm": -58.8563,
+     "why": "most sensitive value",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 2,
+     "value": 240,
+     "kind": "early",
+     "delta_mm": -58.8563,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 3,
+     "value": 225,
+     "kind": "early",
+     "delta_mm": -58.8563,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 4,
+     "value": 210,
+     "kind": "early",
+     "delta_mm": -58.8563,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 5,
+     "value": 195,
+     "kind": "early",
+     "delta_mm": -58.8563,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 6,
+     "value": 180,
+     "kind": "early",
+     "delta_mm": -58.8563,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 7,
+     "value": 165,
+     "kind": "early",
+     "delta_mm": -58.6906,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 8,
+     "value": 150,
+     "kind": "early",
+     "delta_mm": -57.1937,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 9,
+     "value": 135,
+     "kind": "wall",
+     "delta_mm": 1.1969,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 10,
+     "value": 142,
+     "kind": "wall",
+     "delta_mm": 0.4,
+     "why": "upper edge",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 11,
+     "value": 146,
+     "kind": "wall",
+     "delta_mm": 0.0,
+     "why": "upper edge",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 12,
+     "value": 148,
+     "kind": "wall",
+     "delta_mm": 0.0,
+     "why": "upper edge",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 13,
+     "value": 149,
+     "kind": "wall",
+     "delta_mm": -0.0031,
+     "why": "upper edge",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 14,
+     "value": 149,
+     "kind": "end",
+     "delta_mm": -0.0031,
+     "why": "upper edge, repeat",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 15,
+     "value": 149,
+     "kind": "end",
+     "delta_mm": -0.0031,
+     "why": "upper edge, repeat",
+     "rel_mm": -0.0031,
+     "reference": false
+    },
+    {
+     "n": 16,
+     "value": 149,
+     "kind": "end",
+     "delta_mm": 0.0,
+     "why": "upper edge, repeat",
+     "rel_mm": -0.0031,
+     "reference": false
+    },
+    {
+     "n": 17,
+     "value": 148,
+     "kind": "end",
+     "delta_mm": -0.0062,
+     "why": "lower edge, coarse",
+     "rel_mm": -0.0094,
+     "reference": false
+    },
+    {
+     "n": 18,
+     "value": 149,
+     "kind": "end",
+     "delta_mm": 0.0,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 19,
+     "value": 146,
+     "kind": "end",
+     "delta_mm": -0.0031,
+     "why": "lower edge, coarse",
+     "rel_mm": -0.0031,
+     "reference": false
+    },
+    {
+     "n": 20,
+     "value": 142,
+     "kind": "end",
+     "delta_mm": -0.0031,
+     "why": "lower edge, coarse",
+     "rel_mm": -0.0062,
+     "reference": false
+    },
+    {
+     "n": 21,
+     "value": 134,
+     "kind": "end",
+     "delta_mm": 0.0938,
+     "why": "lower edge, coarse",
+     "rel_mm": 0.0875,
+     "reference": false
+    },
+    {
+     "n": 22,
+     "value": 149,
+     "kind": "end",
+     "delta_mm": -0.1,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 23,
+     "value": 118,
+     "kind": "end",
+     "delta_mm": 0.1875,
+     "why": "lower edge, coarse",
+     "rel_mm": 0.1875,
+     "reference": false
+    },
+    {
+     "n": 24,
+     "value": 86,
+     "kind": "late",
+     "delta_mm": 2.3656,
+     "why": "lower edge, coarse",
+     "rel_mm": 2.5531,
+     "reference": false
+    },
+    {
+     "n": 25,
+     "value": 149,
+     "kind": "end",
+     "delta_mm": 0.2375,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 26,
+     "value": 102,
+     "kind": "late",
+     "delta_mm": 0.3813,
+     "why": "lower edge",
+     "rel_mm": 0.3813,
+     "reference": false
+    },
+    {
+     "n": 27,
+     "value": 149,
+     "kind": "early",
+     "delta_mm": -56.6844,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 28,
+     "value": 149,
+     "kind": "early",
+     "delta_mm": -57.1813,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 29,
+     "value": 148,
+     "kind": "early",
+     "delta_mm": -57.9844,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 30,
+     "value": 148,
+     "kind": "end",
+     "delta_mm": 0.8156,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 31,
+     "value": 110,
+     "kind": "late",
+     "delta_mm": 0.3844,
+     "why": "lower edge",
+     "rel_mm": 0.3844,
+     "reference": false
+    },
+    {
+     "n": 32,
+     "value": 148,
+     "kind": "early",
+     "delta_mm": -57.3844,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 33,
+     "value": 148,
+     "kind": "end",
+     "delta_mm": 0.8125,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 34,
+     "value": 114,
+     "kind": "end",
+     "delta_mm": 0.1875,
+     "why": "lower edge",
+     "rel_mm": 0.1875,
+     "reference": false
+    },
+    {
+     "n": 35,
+     "value": 112,
+     "kind": "late",
+     "delta_mm": 0.1938,
+     "why": "lower edge",
+     "rel_mm": 0.3813,
+     "reference": false
+    },
+    {
+     "n": 36,
+     "value": 148,
+     "kind": "end",
+     "delta_mm": 0.8125,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 37,
+     "value": 113,
+     "kind": "end",
+     "delta_mm": 0.1875,
+     "why": "lower edge",
+     "rel_mm": 0.1875,
+     "reference": false
+    },
+    {
+     "n": 38,
+     "value": 113,
+     "kind": "late",
+     "delta_mm": 0.1906,
+     "why": "lower edge, repeat",
+     "rel_mm": 0.3781,
+     "reference": false
+    },
+    {
+     "n": 39,
+     "value": 148,
+     "kind": "end",
+     "delta_mm": 0.8125,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 40,
+     "value": 114,
+     "kind": "end",
+     "delta_mm": 0.1875,
+     "why": "lower edge, repeat",
+     "rel_mm": 0.1875,
+     "reference": false
+    },
+    {
+     "n": 41,
+     "value": 114,
+     "kind": "end",
+     "delta_mm": -0.0031,
+     "why": "lower edge, repeat",
+     "rel_mm": 0.1844,
+     "reference": false
+    },
+    {
+     "n": 42,
+     "value": 114,
+     "kind": "end",
+     "delta_mm": 0.0,
+     "why": "lower edge, repeat",
+     "rel_mm": 0.1844,
+     "reference": false
+    },
+    {
+     "n": 43,
+     "value": 148,
+     "kind": "early",
+     "delta_mm": -57.3906,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 44,
+     "value": 148,
+     "kind": "early",
+     "delta_mm": -57.3875,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 45,
+     "value": 147,
+     "kind": "early",
+     "delta_mm": -57.2906,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 46,
+     "value": 147,
+     "kind": "early",
+     "delta_mm": -57.2875,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 47,
+     "value": 146,
+     "kind": "end",
+     "delta_mm": -0.1875,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 48,
+     "value": 125,
+     "kind": "end",
+     "delta_mm": 0.1844,
+     "why": "recommended value, repeat",
+     "rel_mm": 0.1844,
+     "reference": false
+    },
+    {
+     "n": 49,
+     "value": 125,
+     "kind": "end",
+     "delta_mm": -0.0062,
+     "why": "recommended value, repeat",
+     "rel_mm": 0.1781,
+     "reference": false
+    },
+    {
+     "n": 50,
+     "value": 125,
+     "kind": "end",
+     "delta_mm": 0.0,
+     "why": "recommended value, repeat",
+     "rel_mm": 0.1781,
+     "reference": false
+    }
+   ],
+   "notes": [
+    "The upper edge was lowered to SGTHRS 148 during the search: the value above it triggered falsely again.",
+    "The upper edge was lowered to SGTHRS 147 during the search: the value above it triggered falsely again.",
+    "The upper edge was lowered to SGTHRS 146 during the search: the value above it triggered falsely again."
+   ],
+   "findings": [
+    {
+     "level": "ok",
+     "text": "[stepper_y] homing_retract_dist is 0, as it should be.",
+     "source": "Klipper documentation, TMC drivers, \"Sensorless Homing\""
+    },
+    {
+     "level": "ok",
+     "text": "The homing speed (55 mm/s) is 2.8 times Klipper's starting point of 20 mm/s (rotation_distance / 2); faster than the starting point usually widens the working window.",
+     "source": "Klipper documentation, TMC drivers, \"Sensorless Homing\""
+    },
+    {
+     "level": "note",
+     "text": "TMC autotune is set up for stepper_y. It sets the homing sensitivity again every time Klipper starts, from sg4_thrs in [autotune_tmc stepper_y]; a value in [tmc2209 stepper_y] alone would be lost. Use\u2026 writes both.",
+     "source": "TMC autotune's own README"
+    },
+    {
+     "level": "warn",
+     "text": "The homing macro changes the motor current (SET_TMC_CURRENT in homing_override). Give the test that current (CURRENT=): a result measured at another current is shown but not offered for use.",
+     "source": "printer.cfg"
+    },
+    {
+     "level": "note",
+     "text": "CoreXY: both motors move the toolhead on either axis, so X and Y are tuned one at a time with the other axis parked mid-travel, and a change of current or speed on one motor means tuning both axes again.",
+     "source": "Klipper documentation, TMC drivers, \"Sensorless Homing\""
+    }
+   ],
+   "current": "0.55 A (CURRENT=)",
+   "upper": 146,
+   "lower": 114,
+   "recommended": 125,
+   "width": 32,
+   "values": 33,
+   "status": "ok",
+   "repeat_mm": 0.0036,
+   "counts": {
+    "early": 16,
+    "wall": 5,
+    "end": 24,
+    "late": 5,
+    "none": 0
+   },
+   "rehomed": "Y and X"
+  }
+ },
+ "result": {
+  "y": {
+   "axis": "y",
+   "stepper": "stepper_y",
+   "section": "tmc2209 stepper_y",
+   "driver": "tmc2209",
+   "driver_stepper": "stepper_y",
+   "field": "sgthrs",
+   "field_name": "SGTHRS",
+   "option": "driver_sgthrs",
+   "lo": 0,
+   "hi": 255,
+   "more": 1,
+   "engine": "StallGuard4, measured in StealthChop (Klipper switches the driver to it for the homing move)",
+   "autotune": true,
+   "autotune_section": "autotune_tmc stepper_y",
+   "autotune_option": "sg4_thrs",
+   "corexy": true,
+   "original": 130,
+   "speed": 55.0,
+   "accel": 10000.0,
+   "distance": 60.0,
+   "margin": 3.0,
+   "repeats": 3,
+   "pause": 2.0,
+   "period_mm": 0.4,
+   "label": "",
+   "configured_speed": 55.0,
+   "speed_differs": false,
+   "not_offered": [],
+   "run_current": 0.7037072293539198,
+   "trials": [
+    {
+     "n": 1,
+     "value": 255,
+     "kind": "early",
+     "delta_mm": -58.8563,
+     "why": "most sensitive value",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 2,
+     "value": 240,
+     "kind": "early",
+     "delta_mm": -58.8563,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 3,
+     "value": 225,
+     "kind": "early",
+     "delta_mm": -58.8563,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 4,
+     "value": 210,
+     "kind": "early",
+     "delta_mm": -58.8563,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 5,
+     "value": 195,
+     "kind": "early",
+     "delta_mm": -58.8563,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 6,
+     "value": 180,
+     "kind": "early",
+     "delta_mm": -58.8563,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 7,
+     "value": 165,
+     "kind": "early",
+     "delta_mm": -58.6906,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 8,
+     "value": 150,
+     "kind": "early",
+     "delta_mm": -57.1937,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 9,
+     "value": 135,
+     "kind": "wall",
+     "delta_mm": 1.1969,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 10,
+     "value": 142,
+     "kind": "wall",
+     "delta_mm": 0.4,
+     "why": "upper edge",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 11,
+     "value": 146,
+     "kind": "wall",
+     "delta_mm": 0.0,
+     "why": "upper edge",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 12,
+     "value": 148,
+     "kind": "wall",
+     "delta_mm": 0.0,
+     "why": "upper edge",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 13,
+     "value": 149,
+     "kind": "wall",
+     "delta_mm": -0.0031,
+     "why": "upper edge",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 14,
+     "value": 149,
+     "kind": "end",
+     "delta_mm": -0.0031,
+     "why": "upper edge, repeat",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 15,
+     "value": 149,
+     "kind": "end",
+     "delta_mm": -0.0031,
+     "why": "upper edge, repeat",
+     "rel_mm": -0.0031,
+     "reference": false
+    },
+    {
+     "n": 16,
+     "value": 149,
+     "kind": "end",
+     "delta_mm": 0.0,
+     "why": "upper edge, repeat",
+     "rel_mm": -0.0031,
+     "reference": false
+    },
+    {
+     "n": 17,
+     "value": 148,
+     "kind": "end",
+     "delta_mm": -0.0062,
+     "why": "lower edge, coarse",
+     "rel_mm": -0.0094,
+     "reference": false
+    },
+    {
+     "n": 18,
+     "value": 149,
+     "kind": "end",
+     "delta_mm": 0.0,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 19,
+     "value": 146,
+     "kind": "end",
+     "delta_mm": -0.0031,
+     "why": "lower edge, coarse",
+     "rel_mm": -0.0031,
+     "reference": false
+    },
+    {
+     "n": 20,
+     "value": 142,
+     "kind": "end",
+     "delta_mm": -0.0031,
+     "why": "lower edge, coarse",
+     "rel_mm": -0.0062,
+     "reference": false
+    },
+    {
+     "n": 21,
+     "value": 134,
+     "kind": "end",
+     "delta_mm": 0.0938,
+     "why": "lower edge, coarse",
+     "rel_mm": 0.0875,
+     "reference": false
+    },
+    {
+     "n": 22,
+     "value": 149,
+     "kind": "end",
+     "delta_mm": -0.1,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 23,
+     "value": 118,
+     "kind": "end",
+     "delta_mm": 0.1875,
+     "why": "lower edge, coarse",
+     "rel_mm": 0.1875,
+     "reference": false
+    },
+    {
+     "n": 24,
+     "value": 86,
+     "kind": "late",
+     "delta_mm": 2.3656,
+     "why": "lower edge, coarse",
+     "rel_mm": 2.5531,
+     "reference": false
+    },
+    {
+     "n": 25,
+     "value": 149,
+     "kind": "end",
+     "delta_mm": 0.2375,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 26,
+     "value": 102,
+     "kind": "late",
+     "delta_mm": 0.3813,
+     "why": "lower edge",
+     "rel_mm": 0.3813,
+     "reference": false
+    },
+    {
+     "n": 27,
+     "value": 149,
+     "kind": "early",
+     "delta_mm": -56.6844,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 28,
+     "value": 149,
+     "kind": "early",
+     "delta_mm": -57.1813,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 29,
+     "value": 148,
+     "kind": "early",
+     "delta_mm": -57.9844,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 30,
+     "value": 148,
+     "kind": "end",
+     "delta_mm": 0.8156,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 31,
+     "value": 110,
+     "kind": "late",
+     "delta_mm": 0.3844,
+     "why": "lower edge",
+     "rel_mm": 0.3844,
+     "reference": false
+    },
+    {
+     "n": 32,
+     "value": 148,
+     "kind": "early",
+     "delta_mm": -57.3844,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 33,
+     "value": 148,
+     "kind": "end",
+     "delta_mm": 0.8125,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 34,
+     "value": 114,
+     "kind": "end",
+     "delta_mm": 0.1875,
+     "why": "lower edge",
+     "rel_mm": 0.1875,
+     "reference": false
+    },
+    {
+     "n": 35,
+     "value": 112,
+     "kind": "late",
+     "delta_mm": 0.1938,
+     "why": "lower edge",
+     "rel_mm": 0.3813,
+     "reference": false
+    },
+    {
+     "n": 36,
+     "value": 148,
+     "kind": "end",
+     "delta_mm": 0.8125,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 37,
+     "value": 113,
+     "kind": "end",
+     "delta_mm": 0.1875,
+     "why": "lower edge",
+     "rel_mm": 0.1875,
+     "reference": false
+    },
+    {
+     "n": 38,
+     "value": 113,
+     "kind": "late",
+     "delta_mm": 0.1906,
+     "why": "lower edge, repeat",
+     "rel_mm": 0.3781,
+     "reference": false
+    },
+    {
+     "n": 39,
+     "value": 148,
+     "kind": "end",
+     "delta_mm": 0.8125,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 40,
+     "value": 114,
+     "kind": "end",
+     "delta_mm": 0.1875,
+     "why": "lower edge, repeat",
+     "rel_mm": 0.1875,
+     "reference": false
+    },
+    {
+     "n": 41,
+     "value": 114,
+     "kind": "end",
+     "delta_mm": -0.0031,
+     "why": "lower edge, repeat",
+     "rel_mm": 0.1844,
+     "reference": false
+    },
+    {
+     "n": 42,
+     "value": 114,
+     "kind": "end",
+     "delta_mm": 0.0,
+     "why": "lower edge, repeat",
+     "rel_mm": 0.1844,
+     "reference": false
+    },
+    {
+     "n": 43,
+     "value": 148,
+     "kind": "early",
+     "delta_mm": -57.3906,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 44,
+     "value": 148,
+     "kind": "early",
+     "delta_mm": -57.3875,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 45,
+     "value": 147,
+     "kind": "early",
+     "delta_mm": -57.2906,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 46,
+     "value": 147,
+     "kind": "early",
+     "delta_mm": -57.2875,
+     "why": "reference",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 47,
+     "value": 146,
+     "kind": "end",
+     "delta_mm": -0.1875,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 48,
+     "value": 125,
+     "kind": "end",
+     "delta_mm": 0.1844,
+     "why": "recommended value, repeat",
+     "rel_mm": 0.1844,
+     "reference": false
+    },
+    {
+     "n": 49,
+     "value": 125,
+     "kind": "end",
+     "delta_mm": -0.0062,
+     "why": "recommended value, repeat",
+     "rel_mm": 0.1781,
+     "reference": false
+    },
+    {
+     "n": 50,
+     "value": 125,
+     "kind": "end",
+     "delta_mm": 0.0,
+     "why": "recommended value, repeat",
+     "rel_mm": 0.1781,
+     "reference": false
+    }
+   ],
+   "notes": [
+    "The upper edge was lowered to SGTHRS 148 during the search: the value above it triggered falsely again.",
+    "The upper edge was lowered to SGTHRS 147 during the search: the value above it triggered falsely again.",
+    "The upper edge was lowered to SGTHRS 146 during the search: the value above it triggered falsely again."
+   ],
+   "findings": [
+    {
+     "level": "ok",
+     "text": "[stepper_y] homing_retract_dist is 0, as it should be.",
+     "source": "Klipper documentation, TMC drivers, \"Sensorless Homing\""
+    },
+    {
+     "level": "ok",
+     "text": "The homing speed (55 mm/s) is 2.8 times Klipper's starting point of 20 mm/s (rotation_distance / 2); faster than the starting point usually widens the working window.",
+     "source": "Klipper documentation, TMC drivers, \"Sensorless Homing\""
+    },
+    {
+     "level": "note",
+     "text": "TMC autotune is set up for stepper_y. It sets the homing sensitivity again every time Klipper starts, from sg4_thrs in [autotune_tmc stepper_y]; a value in [tmc2209 stepper_y] alone would be lost. Use\u2026 writes both.",
+     "source": "TMC autotune's own README"
+    },
+    {
+     "level": "warn",
+     "text": "The homing macro changes the motor current (SET_TMC_CURRENT in homing_override). Give the test that current (CURRENT=): a result measured at another current is shown but not offered for use.",
+     "source": "printer.cfg"
+    },
+    {
+     "level": "note",
+     "text": "CoreXY: both motors move the toolhead on either axis, so X and Y are tuned one at a time with the other axis parked mid-travel, and a change of current or speed on one motor means tuning both axes again.",
+     "source": "Klipper documentation, TMC drivers, \"Sensorless Homing\""
+    }
+   ],
+   "current": "0.55 A (CURRENT=)",
+   "upper": 146,
+   "lower": 114,
+   "recommended": 125,
+   "width": 32,
+   "values": 33,
+   "status": "ok",
+   "repeat_mm": 0.0036,
+   "counts": {
+    "early": 16,
+    "wall": 5,
+    "end": 24,
+    "late": 5,
+    "none": 0
+   },
+   "rehomed": "Y and X",
+   "grade": "comfortable",
+   "verdict": "33 values work; the recommended one sits a third of the way up from the least sensitive of them, as Klipper's documentation advises.",
+   "bar": {
+    "n": 255,
+    "segments": [
+     {
+      "kind": "none",
+      "from": 0,
+      "to": 114
+     },
+     {
+      "kind": "end",
+      "from": 114,
+      "to": 146
+     },
+     {
+      "kind": "early",
+      "from": 146,
+      "to": 255
+     }
+    ],
+    "least": 0,
+    "most": 255,
+    "recommended": 125,
+    "original": 130
+   },
+   "headline": "Y: SGTHRS 125 recommended (works from 114 to 146, comfortable)"
+  }
+ }
+}

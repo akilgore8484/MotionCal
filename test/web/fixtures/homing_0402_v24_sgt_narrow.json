@@ -1,0 +1,570 @@
+{
+ "note": "Voron 2.4, TMC5160 X, 50 mm/s, 10000 mm/s2, CoolStep acting (TMC autotune). Real run 2026-12-22 under 0.40.2. Only SGT -1 works; the configured 0 triggered one step period late.",
+ "run_id": "20261222-192400",
+ "command": "MOTIONCAL_TUNE_HOMING AXIS=X CONFIRM=1",
+ "temps": {
+  "beacon_coil": 24.8,
+  "raspberry_pi": 38.6,
+  "heater_bed": 24.1,
+  "extruder": 25.5
+ },
+ "driver_section": "tmc5160 stepper_x",
+ "driver_fields": {
+  "semin": 2,
+  "seimin": 1,
+  "tcoolthrs": 156,
+  "tpwmthrs": 1048575,
+  "thigh": 7,
+  "en_pwm_mode": 0,
+  "sgt": 0,
+  "toff": 4,
+  "hstrt": 7,
+  "hend": 9,
+  "tbl": 1,
+  "mres": 4,
+  "irun": 31
+ },
+ "meta_homing": {
+  "x": {
+   "axis": "x",
+   "stepper": "stepper_x",
+   "section": "tmc5160 stepper_x",
+   "driver": "tmc5160",
+   "driver_stepper": "stepper_x",
+   "field": "sgt",
+   "field_name": "SGT",
+   "option": "driver_sgt",
+   "lo": -64,
+   "hi": 63,
+   "more": -1,
+   "engine": "StallGuard2, measured in SpreadCycle",
+   "autotune": true,
+   "autotune_section": "autotune_tmc stepper_x",
+   "autotune_option": "sgt",
+   "corexy": true,
+   "original": 0,
+   "speed": 50.0,
+   "accel": 10000.0,
+   "distance": 60.0,
+   "margin": 3.0,
+   "repeats": 3,
+   "pause": 2.0,
+   "period_mm": 0.4006,
+   "label": "not run on a real printer yet",
+   "configured_speed": 50.0,
+   "speed_differs": false,
+   "not_offered": [],
+   "run_current": 0.8976941558032342,
+   "trials": [
+    {
+     "n": 1,
+     "value": -64,
+     "kind": "early",
+     "delta_mm": -58.7985,
+     "why": "most sensitive value",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 2,
+     "value": -57,
+     "kind": "early",
+     "delta_mm": -58.398,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 3,
+     "value": -50,
+     "kind": "early",
+     "delta_mm": -58.7954,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 4,
+     "value": -43,
+     "kind": "early",
+     "delta_mm": -58.398,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 5,
+     "value": -36,
+     "kind": "early",
+     "delta_mm": -58.398,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 6,
+     "value": -29,
+     "kind": "early",
+     "delta_mm": -58.7922,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 7,
+     "value": -22,
+     "kind": "early",
+     "delta_mm": -58.398,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 8,
+     "value": -15,
+     "kind": "early",
+     "delta_mm": -58.7922,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 9,
+     "value": -8,
+     "kind": "early",
+     "delta_mm": -58.398,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 10,
+     "value": -1,
+     "kind": "wall",
+     "delta_mm": -0.41,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 11,
+     "value": -4,
+     "kind": "early",
+     "delta_mm": -58.7891,
+     "why": "upper edge",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 12,
+     "value": -2,
+     "kind": "early",
+     "delta_mm": -58.3917,
+     "why": "upper edge",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 13,
+     "value": -1,
+     "kind": "end",
+     "delta_mm": -0.0032,
+     "why": "upper edge, repeat",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 14,
+     "value": -1,
+     "kind": "end",
+     "delta_mm": -0.0032,
+     "why": "upper edge, repeat",
+     "rel_mm": -0.0032,
+     "reference": false
+    },
+    {
+     "n": 15,
+     "value": -1,
+     "kind": "end",
+     "delta_mm": 0.003,
+     "why": "upper edge, repeat",
+     "rel_mm": -0.0002,
+     "reference": false
+    },
+    {
+     "n": 16,
+     "value": 0,
+     "kind": "late",
+     "delta_mm": 0.3973,
+     "why": "lower edge, coarse",
+     "rel_mm": 0.3971,
+     "reference": false
+    },
+    {
+     "n": 17,
+     "value": -1,
+     "kind": "end",
+     "delta_mm": -0.4037,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 18,
+     "value": -1,
+     "kind": "end",
+     "delta_mm": -0.0001,
+     "why": "lower edge, repeat",
+     "rel_mm": -0.0001,
+     "reference": false
+    },
+    {
+     "n": 19,
+     "value": -1,
+     "kind": "end",
+     "delta_mm": -0.0032,
+     "why": "lower edge, repeat",
+     "rel_mm": -0.0033,
+     "reference": false
+    },
+    {
+     "n": 20,
+     "value": -1,
+     "kind": "end",
+     "delta_mm": 0.003,
+     "why": "lower edge, repeat",
+     "rel_mm": -0.0003,
+     "reference": false
+    }
+   ],
+   "notes": [],
+   "findings": [
+    {
+     "level": "ok",
+     "text": "[stepper_x] homing_retract_dist is 0, as it should be.",
+     "source": "Klipper documentation, TMC drivers, \"Sensorless Homing\""
+    },
+    {
+     "level": "ok",
+     "text": "The homing speed (50 mm/s) is 2.5 times Klipper's starting point of 20.03 mm/s (rotation_distance / 2); faster than the starting point usually widens the working window.",
+     "source": "Klipper documentation, TMC drivers, \"Sensorless Homing\""
+    },
+    {
+     "level": "note",
+     "text": "TMC autotune is set up for stepper_x. It sets the homing sensitivity again every time Klipper starts, from sgt in [autotune_tmc stepper_x]; a value in [tmc5160 stepper_x] alone would be lost. Use\u2026 writes both.",
+     "source": "TMC autotune's own README"
+    },
+    {
+     "level": "note",
+     "text": "On this driver SGT is not only the homing sensitivity: CoolStep, which TMC autotune switches on, reads the motor load through the same value. Saving a homing value can therefore change how far the current is lowered while printing.",
+     "source": "Trinamic application note AN-002: CoolStep scales the current from the StallGuard2 load reading, which depends on SGT"
+    },
+    {
+     "level": "note",
+     "text": "CoreXY: both motors move the toolhead on either axis, so X and Y are tuned one at a time with the other axis parked mid-travel, and a change of current or speed on one motor means tuning both axes again.",
+     "source": "Klipper documentation, TMC drivers, \"Sensorless Homing\""
+    }
+   ],
+   "current": "0.90 A (run current)",
+   "upper": -1,
+   "lower": -1,
+   "recommended": -1,
+   "width": 0,
+   "values": 1,
+   "status": "narrow",
+   "counts": {
+    "early": 11,
+    "wall": 1,
+    "end": 7,
+    "late": 1,
+    "none": 0
+   },
+   "rehomed": "X and Y"
+  }
+ },
+ "result": {
+  "x": {
+   "axis": "x",
+   "stepper": "stepper_x",
+   "section": "tmc5160 stepper_x",
+   "driver": "tmc5160",
+   "driver_stepper": "stepper_x",
+   "field": "sgt",
+   "field_name": "SGT",
+   "option": "driver_sgt",
+   "lo": -64,
+   "hi": 63,
+   "more": -1,
+   "engine": "StallGuard2, measured in SpreadCycle",
+   "autotune": true,
+   "autotune_section": "autotune_tmc stepper_x",
+   "autotune_option": "sgt",
+   "corexy": true,
+   "original": 0,
+   "speed": 50.0,
+   "accel": 10000.0,
+   "distance": 60.0,
+   "margin": 3.0,
+   "repeats": 3,
+   "pause": 2.0,
+   "period_mm": 0.4006,
+   "label": "not run on a real printer yet",
+   "configured_speed": 50.0,
+   "speed_differs": false,
+   "not_offered": [],
+   "run_current": 0.8976941558032342,
+   "trials": [
+    {
+     "n": 1,
+     "value": -64,
+     "kind": "early",
+     "delta_mm": -58.7985,
+     "why": "most sensitive value",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 2,
+     "value": -57,
+     "kind": "early",
+     "delta_mm": -58.398,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 3,
+     "value": -50,
+     "kind": "early",
+     "delta_mm": -58.7954,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 4,
+     "value": -43,
+     "kind": "early",
+     "delta_mm": -58.398,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 5,
+     "value": -36,
+     "kind": "early",
+     "delta_mm": -58.398,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 6,
+     "value": -29,
+     "kind": "early",
+     "delta_mm": -58.7922,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 7,
+     "value": -22,
+     "kind": "early",
+     "delta_mm": -58.398,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 8,
+     "value": -15,
+     "kind": "early",
+     "delta_mm": -58.7922,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 9,
+     "value": -8,
+     "kind": "early",
+     "delta_mm": -58.398,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 10,
+     "value": -1,
+     "kind": "wall",
+     "delta_mm": -0.41,
+     "why": "upper edge, coarse",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 11,
+     "value": -4,
+     "kind": "early",
+     "delta_mm": -58.7891,
+     "why": "upper edge",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 12,
+     "value": -2,
+     "kind": "early",
+     "delta_mm": -58.3917,
+     "why": "upper edge",
+     "rel_mm": null,
+     "reference": false
+    },
+    {
+     "n": 13,
+     "value": -1,
+     "kind": "end",
+     "delta_mm": -0.0032,
+     "why": "upper edge, repeat",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 14,
+     "value": -1,
+     "kind": "end",
+     "delta_mm": -0.0032,
+     "why": "upper edge, repeat",
+     "rel_mm": -0.0032,
+     "reference": false
+    },
+    {
+     "n": 15,
+     "value": -1,
+     "kind": "end",
+     "delta_mm": 0.003,
+     "why": "upper edge, repeat",
+     "rel_mm": -0.0002,
+     "reference": false
+    },
+    {
+     "n": 16,
+     "value": 0,
+     "kind": "late",
+     "delta_mm": 0.3973,
+     "why": "lower edge, coarse",
+     "rel_mm": 0.3971,
+     "reference": false
+    },
+    {
+     "n": 17,
+     "value": -1,
+     "kind": "end",
+     "delta_mm": -0.4037,
+     "why": "reference",
+     "rel_mm": 0.0,
+     "reference": true
+    },
+    {
+     "n": 18,
+     "value": -1,
+     "kind": "end",
+     "delta_mm": -0.0001,
+     "why": "lower edge, repeat",
+     "rel_mm": -0.0001,
+     "reference": false
+    },
+    {
+     "n": 19,
+     "value": -1,
+     "kind": "end",
+     "delta_mm": -0.0032,
+     "why": "lower edge, repeat",
+     "rel_mm": -0.0033,
+     "reference": false
+    },
+    {
+     "n": 20,
+     "value": -1,
+     "kind": "end",
+     "delta_mm": 0.003,
+     "why": "lower edge, repeat",
+     "rel_mm": -0.0003,
+     "reference": false
+    }
+   ],
+   "notes": [],
+   "findings": [
+    {
+     "level": "ok",
+     "text": "[stepper_x] homing_retract_dist is 0, as it should be.",
+     "source": "Klipper documentation, TMC drivers, \"Sensorless Homing\""
+    },
+    {
+     "level": "ok",
+     "text": "The homing speed (50 mm/s) is 2.5 times Klipper's starting point of 20.03 mm/s (rotation_distance / 2); faster than the starting point usually widens the working window.",
+     "source": "Klipper documentation, TMC drivers, \"Sensorless Homing\""
+    },
+    {
+     "level": "note",
+     "text": "TMC autotune is set up for stepper_x. It sets the homing sensitivity again every time Klipper starts, from sgt in [autotune_tmc stepper_x]; a value in [tmc5160 stepper_x] alone would be lost. Use\u2026 writes both.",
+     "source": "TMC autotune's own README"
+    },
+    {
+     "level": "note",
+     "text": "On this driver SGT is not only the homing sensitivity: CoolStep, which TMC autotune switches on, reads the motor load through the same value. Saving a homing value can therefore change how far the current is lowered while printing.",
+     "source": "Trinamic application note AN-002: CoolStep scales the current from the StallGuard2 load reading, which depends on SGT"
+    },
+    {
+     "level": "note",
+     "text": "CoreXY: both motors move the toolhead on either axis, so X and Y are tuned one at a time with the other axis parked mid-travel, and a change of current or speed on one motor means tuning both axes again.",
+     "source": "Klipper documentation, TMC drivers, \"Sensorless Homing\""
+    }
+   ],
+   "current": "0.90 A (run current)",
+   "upper": -1,
+   "lower": -1,
+   "recommended": -1,
+   "width": 0,
+   "values": 1,
+   "status": "narrow",
+   "counts": {
+    "early": 11,
+    "wall": 1,
+    "end": 7,
+    "late": 1,
+    "none": 0
+   },
+   "rehomed": "X and Y",
+   "grade": "narrow",
+   "verdict": "Only one value works. Klipper's documentation calls a range under about 5 unstable: expect trouble when the temperature, the current or the speed changes. A faster homing speed may widen it.",
+   "bar": {
+    "n": 127,
+    "segments": [
+     {
+      "kind": "none",
+      "from": 0,
+      "to": 64
+     },
+     {
+      "kind": "end",
+      "from": 64,
+      "to": 64
+     },
+     {
+      "kind": "early",
+      "from": 64,
+      "to": 127
+     }
+    ],
+    "least": 63,
+    "most": -64,
+    "recommended": 64,
+    "original": 63
+   },
+   "headline": "X: SGT -1 is the only value that works (narrow)"
+  }
+ }
+}

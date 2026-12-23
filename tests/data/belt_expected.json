@@ -1,0 +1,385 @@
+{
+ "seckit_ws_0549_beacon": {
+  "what": "SecKit, Wobblescope 20 Dec 05:49, Beacon",
+  "similarity": 96.074,
+  "score": 45.754,
+  "verdict": "Acceptable",
+  "pairs": [
+   [
+    67.1,
+    67.1
+   ],
+   [
+    92.7,
+    95.9
+   ]
+  ],
+  "unpaired_a": [],
+  "unpaired_b": [],
+  "level": {
+   "state": "found",
+   "figure": 0.381,
+   "stronger": "A",
+   "from_hz": 105.0,
+   "to_hz": 135.0
+  }
+ },
+ "seckit_ws_0633_beacon": {
+  "what": "SecKit, Wobblescope 20 Dec 06:33, Beacon",
+  "similarity": 81.682,
+  "score": 0.0,
+  "verdict": "Issue detected",
+  "pairs": [
+   [
+    67.1,
+    68.7
+   ]
+  ],
+  "unpaired_a": [
+   92.7
+  ],
+  "unpaired_b": [
+   110.3
+  ],
+  "level": {
+   "state": "found",
+   "figure": 0.3965,
+   "stronger": "B",
+   "from_hz": 95.0,
+   "to_hz": 125.0
+  }
+ },
+ "seckit_ws_0715_beacon": {
+  "what": "SecKit, Wobblescope 20 Dec 07:15, Beacon (back to back, first)",
+  "similarity": 95.564,
+  "score": 95.564,
+  "verdict": "Excellent",
+  "pairs": [
+   [
+    68.7,
+    68.7
+   ],
+   [
+    92.7,
+    89.5
+   ]
+  ],
+  "unpaired_a": [],
+  "unpaired_b": [],
+  "level": {
+   "state": "found",
+   "figure": 0.8849,
+   "stronger": "A",
+   "from_hz": 15.0,
+   "to_hz": 45.0
+  }
+ },
+ "seckit_ws_0722_beacon": {
+  "what": "SecKit, Wobblescope 20 Dec 07:22, Beacon (back to back, second)",
+  "similarity": 82.25,
+  "score": 0.0,
+  "verdict": "Issue detected",
+  "pairs": [
+   [
+    68.7,
+    68.7
+   ]
+  ],
+  "unpaired_a": [
+   92.7
+  ],
+  "unpaired_b": [
+   110.2
+  ],
+  "level": {
+   "state": "found",
+   "figure": 0.34,
+   "stronger": "B",
+   "from_hz": 105.0,
+   "to_hz": 135.0
+  }
+ },
+ "seckit_ws_0732_adxl": {
+  "what": "SecKit, Wobblescope 20 Dec 07:32, ADXL",
+  "similarity": 94.011,
+  "score": 74.151,
+  "verdict": "Excellent",
+  "pairs": [
+   [
+    72.3,
+    69.3
+   ],
+   [
+    109.9,
+    109.9
+   ]
+  ],
+  "unpaired_a": [
+   93.3
+  ],
+  "unpaired_b": [],
+  "level": {
+   "state": "found",
+   "figure": 0.8691,
+   "stronger": "B",
+   "from_hz": 85.0,
+   "to_hz": 115.0
+  }
+ },
+ "seckit_ws_0732_beacon": {
+  "what": "SecKit, Wobblescope 20 Dec 07:32, Beacon",
+  "similarity": 97.054,
+  "score": 97.054,
+  "verdict": "Excellent",
+  "pairs": [
+   [
+    68.7,
+    68.7
+   ],
+   [
+    92.7,
+    92.7
+   ]
+  ],
+  "unpaired_a": [],
+  "unpaired_b": [],
+  "level": {
+   "state": "found",
+   "figure": 0.9212,
+   "stronger": "A",
+   "from_hz": 5.0,
+   "to_hz": 35.0
+  }
+ },
+ "seckit_ws_0738_adxl": {
+  "what": "SecKit, Wobblescope 20 Dec 07:38, ADXL",
+  "similarity": 93.639,
+  "score": 74.724,
+  "verdict": "Excellent",
+  "pairs": [
+   [
+    72.3,
+    73.8
+   ],
+   [
+    109.9,
+    109.9
+   ]
+  ],
+  "unpaired_a": [
+   93.3
+  ],
+  "unpaired_b": [],
+  "level": {
+   "state": "found",
+   "figure": 0.8187,
+   "stronger": "A",
+   "from_hz": 25.0,
+   "to_hz": 55.0
+  }
+ },
+ "seckit_ws_0738_beacon": {
+  "what": "SecKit, Wobblescope 20 Dec 07:38, Beacon",
+  "similarity": 96.924,
+  "score": 96.924,
+  "verdict": "Excellent",
+  "pairs": [
+   [
+    68.7,
+    68.7
+   ],
+   [
+    92.7,
+    92.7
+   ]
+  ],
+  "unpaired_a": [],
+  "unpaired_b": [],
+  "level": {
+   "state": "found",
+   "figure": 0.873,
+   "stronger": "A",
+   "from_hz": 15.0,
+   "to_hz": 45.0
+  }
+ },
+ "mercury_ws_1218_adxl": {
+  "what": "Mercury, Wobblescope 18 Dec, ADXL",
+  "similarity": 98.687,
+  "score": 91.795,
+  "verdict": "Excellent",
+  "pairs": [
+   [
+    64.7,
+    66.3
+   ]
+  ],
+  "unpaired_a": [],
+  "unpaired_b": [],
+  "level": {
+   "state": "found",
+   "figure": 0.7441,
+   "stronger": "A",
+   "from_hz": 55.0,
+   "to_hz": 85.0
+  }
+ },
+ "seckit_ws_1707_adxl": {
+  "what": "SecKit, Wobblescope 20 Dec 17:07, ADXL, Sweep mode",
+  "similarity": 97.175,
+  "score": 64.783,
+  "verdict": "Good",
+  "pairs": [
+   [
+    43.5,
+    45.0
+   ],
+   [
+    69.0,
+    69.0
+   ],
+   [
+    105.0,
+    105.0
+   ]
+  ],
+  "unpaired_a": [],
+  "unpaired_b": [],
+  "level": {
+   "state": "found",
+   "figure": 0.9027,
+   "stronger": "B",
+   "from_hz": 65.0,
+   "to_hz": 95.0
+  }
+ },
+ "seckit_mc_2044_adxl": {
+  "what": "SecKit, MotionCal 20 Dec 20:44, ADXL, Sweep mode",
+  "similarity": 98.122,
+  "score": 65.415,
+  "verdict": "Good",
+  "pairs": [
+   [
+    45.0,
+    45.0
+   ],
+   [
+    69.0,
+    69.0
+   ],
+   [
+    105.0,
+    105.1
+   ]
+  ],
+  "unpaired_a": [],
+  "unpaired_b": [],
+  "level": {
+   "state": "found",
+   "figure": 0.9077,
+   "stronger": "A",
+   "from_hz": 95.0,
+   "to_hz": 125.0
+  }
+ },
+ "seckit_mc_0017_adxl": {
+  "what": "SecKit, MotionCal 20 Dec 00:17, ADXL",
+  "similarity": 90.417,
+  "score": 52.098,
+  "verdict": "Acceptable",
+  "pairs": [
+   [
+    70.8,
+    72.3
+   ],
+   [
+    93.3,
+    88.8
+   ]
+  ],
+  "unpaired_a": [],
+  "unpaired_b": [
+   128.0
+  ],
+  "level": {
+   "state": "found",
+   "figure": 0.5435,
+   "stronger": "A",
+   "from_hz": 55.0,
+   "to_hz": 85.0
+  }
+ },
+ "seckit_mc_0017_beacon": {
+  "what": "SecKit, MotionCal 20 Dec 00:17, Beacon",
+  "similarity": 92.805,
+  "score": 43.011,
+  "verdict": "Potential issue",
+  "pairs": [
+   [
+    70.3,
+    71.9
+   ],
+   [
+    92.7,
+    87.9
+   ],
+   [
+    132.6,
+    129.4
+   ]
+  ],
+  "unpaired_a": [],
+  "unpaired_b": [],
+  "level": {
+   "state": "found",
+   "figure": 0.5561,
+   "stronger": "A",
+   "from_hz": 55.0,
+   "to_hz": 85.0
+  }
+ },
+ "mercury_mc_1907_adxl": {
+  "what": "Mercury, MotionCal 19 Dec 19:07, ADXL",
+  "similarity": 99.568,
+  "score": 77.142,
+  "verdict": "Excellent",
+  "pairs": [
+   [
+    66.2,
+    66.2
+   ]
+  ],
+  "unpaired_a": [],
+  "unpaired_b": [],
+  "level": {
+   "state": "found",
+   "figure": 0.6198,
+   "stronger": "B",
+   "from_hz": 85.0,
+   "to_hz": 115.0
+  }
+ },
+ "mercury_mc_1907_beacon": {
+  "what": "Mercury, MotionCal 19 Dec 19:07, Beacon",
+  "similarity": 99.237,
+  "score": 59.987,
+  "verdict": "Good",
+  "pairs": [
+   [
+    66.0,
+    66.0
+   ]
+  ],
+  "unpaired_a": [],
+  "unpaired_b": [
+   125.6
+  ],
+  "level": {
+   "state": "found",
+   "figure": 0.5132,
+   "stronger": "B",
+   "from_hz": 105.0,
+   "to_hz": 135.0
+  }
+ }
+}

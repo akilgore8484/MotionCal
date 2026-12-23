@@ -1,0 +1,36 @@
+# Line endings. The printer runs Linux: a shell script or a Python file with
+# Windows line endings (CRLF) does not run there. These rules keep LF in the
+# repository and in every checkout, also when a file is edited or committed
+# on Windows.
+* text=auto eol=lf
+
+*.sh     text eol=lf
+*.py     text eol=lf
+*.c      text eol=lf
+*.cfg    text eol=lf
+*.conf   text eol=lf
+*.gcode  text eol=lf
+*.test   text eol=lf
+*.json   text eol=lf
+*.md     text eol=lf
+*.txt    text eol=lf
+*.html   text eol=lf
+*.svg    text eol=lf
+LICENSE  text eol=lf
+.gitignore     text eol=lf
+.gitattributes text eol=lf
+
+# Binary files: never converted, never merged line by line
+*.npz    binary
+*.npy    binary
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.gif    binary
+*.ico    binary
+*.woff   binary
+*.woff2  binary
+*.ttf    binary
+*.zip    binary
+*.gz     binary
+*.so     binary
