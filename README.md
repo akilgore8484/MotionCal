@@ -11,7 +11,7 @@ Contents: [What MotionCal is](#what-motioncal-is) ·
 [Installation](#installation) · [Using it](#using-it) ·
 [Updating](#updating) · [Uninstalling](#uninstalling) ·
 [Documentation](#documentation) · [Support MotionCal](#support-motioncal) ·
-[Credits](#credits) · [Licence](#licence)
+[Credits](#credits) · [License](#license)
 
 ## What MotionCal is
 
