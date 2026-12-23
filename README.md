@@ -119,7 +119,9 @@ the release notes:
   TMC2209/2226, TMC2240, TMC2660, TMC5160/2160 and TMC5262, and shows per
   chip what it cannot do). Sensorless homing tuning needs an axis that
   already homes on a TMC driver's virtual endstop: TMC2209 (SGTHRS), TMC5160,
-  TMC2130 or TMC2240 (SGT).
+  TMC2130 or TMC2240 (SGT). Run on real printers with TMC2209, TMC2240 and
+  TMC5160 drivers; the other chips are supported from their datasheets but
+  have not run on a real printer yet.
 * **Other plugins:** `[phase_correction]` (klipper-phase-correction) must be
   removed, because two step-timing corrections cannot run together.
   Wobblescope and TMC Autotune can stay installed.

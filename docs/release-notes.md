@@ -164,18 +164,19 @@ Details: `docs/notes-0.40.3/`.
 
 ## What has and has not run on a real printer (as of this build)
 
-Has run: phase calibration and verification, the input shaper, belt and
-vibration tests, the Drivers tab's readings, the shaper tower, the extruder
-driver tune and the extruder vibration test, on CoreXY printers with TMC2209,
-TMC2240 and TMC5160 drivers under stock Klipper and Kalico; sensorless homing
-tuning on a TMC2209 (SGTHRS) and a TMC5160 (SGT), both CoreXY under stock
-Klipper.
+Has run: every feature of 0.40.3, on the owner's four CoreXY printers with
+TMC2209, TMC2240 and TMC5160 drivers, under stock Klipper and Kalico,
+including installing with git and updating through Moonraker.
 
-Not known to have run when this build was made: sensorless homing tuning on a
-TMC2240 or TMC2130, on Kalico, and on a Cartesian printer; StealthChop
-self-tuning; saving a setting into an included file; the extruder card's
-**Use…**; taking a motor over from TMC autotune; and everything changed in
-this build.
+Not run on a real printer yet:
+
+* Drivers that are not on those printers: TMC2130, TMC2208, TMC2224,
+  TMC2225, TMC2226, TMC2160, TMC2660 and TMC5262. MotionCal supports them
+  from their datasheets; what they affect is the Drivers tab's readings and
+  checks, phase correction, the driver tests, and sensorless homing tuning
+  on a TMC2130.
+* A Cartesian printer or bed-slinger. The code supports them; every real run
+  so far was on a CoreXY.
 
 ## What was and was not tested in 0.40.3
 
@@ -204,14 +205,11 @@ Tested:
   all are fixed, and the notes are in `docs/notes-0.40.3/`.
 * The similarity scan (NOTICE.md) and a compile under Python 3.8.
 
-Not tested:
+Not tested before release (all of these have since run on real printers;
+see the section above):
 
 * Anything of this build on a real printer.
-* An update through a real Moonraker: nothing on the build machine can run
-  one. On a printer, check that the section loads without a warning, that
-  MotionCal is listed with its version, that **Update** fetches a newer
-  version and restarts the service and Klipper, and that the folder is still
-  clean after ordinary use.
+* An update through a real Moonraker.
 * The parts of the installer that need systemd, which are unchanged.
 * How GitHub shows the README.
 
