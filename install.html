@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How to install · MotionCal</title>
+<meta name="claude:search" content="The MotionCal website: a dark, instrument-style product site for a free Klipper and Kalico 3D printer calibration plugin. Visitors read what it measures, see real test charts and dashboard screenshots, follow install steps and find ways to support it. Resembles an open-source project landing page with documentation.">
+<meta name="description" content="Install MotionCal on a Klipper or Kalico printer step by step: SSH, git clone, the installer, one line in printer.cfg, and updates through Moonraker.">
+<meta name="theme-color" content="#1D2026">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="assets/fonts/instrument-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2577C9"/><stop offset="1" stop-color="#17539A"/></linearGradient></defs><rect width="28" height="28" rx="7" fill="url(#bg)"/><path d="M4 14h3.5l2.3-7 3.5 14 3.5-10.5 2.3 3.5H24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>MotionCal</a>
+<button class="menu" aria-expanded="false" aria-controls="nav">Menu</button>
+<nav class="nav" id="nav" aria-label="Main"><a href="index.html">Overview</a><a href="features.html">Main features</a><a href="experimental.html">Experimental</a><a href="install.html" aria-current="page">How to install</a><a href="guide.html">Instructions for use</a><a href="support.html" class="sup">Support MotionCal</a><a class="gh" href="https://github.com/akilgore8484/MotionCal">GitHub</a></nav>
+</div></header>
+<main id="main">
+<div class="pagehead"><div class="wrap">
+  <h1>How to install</h1>
+  <p class="lede">One step at a time, for someone who has never used SSH. Each step says where it is typed: <span class="where">SSH window</span> a text window connected to the printer&rsquo;s computer, <span class="where">Browser</span> Mainsail or Fluidd, <span class="where">Console</span> the command line inside Mainsail or Fluidd.</p>
+</div></div>
+
+<div class="wrap side" style="padding-bottom:88px">
+<article class="prose">
+
+<h2 id="need">What you need</h2>
+<ul>
+  <li>A printer running Klipper v0.14 or newer, or Kalico 2026.11 or newer, with Moonraker and Mainsail or Fluidd.</li>
+  <li>An accelerometer that already works in Klipper (the one you use for input shaping).</li>
+  <li>The printer&rsquo;s network address: what you type into the browser to open Mainsail or Fluidd, such as <code>voron.local</code> or <code>10.0.0.25</code>. Below it is written <code>&lt;printer address&gt;</code>.</li>
+  <li>The user name and password of the printer&rsquo;s computer. On many installations the user is <code>pi</code>; use your own if it differs.</li>
+</ul>
+<p>Install while the printer is idle.</p>
+
+<h2 id="steps">Installing</h2>
+<ol class="steplist">
+  <li><b>Open an SSH window</b>
+    <p><b>Windows 10 or 11:</b> open the Start menu, type <code>PowerShell</code>, press Enter, and type:</p>
+    <pre>ssh pi@&lt;printer address&gt;</pre>
+    <p>The first time it asks whether you trust this computer: type <code>yes</code>. Then type the password. Nothing appears while you type a password; that is normal. If PowerShell does not know <code>ssh</code>, use PuTTY: put the address in <b>Host Name</b>, click <b>Open</b>, log in as <code>pi</code>.</p>
+    <p><b>macOS or Linux:</b> open Terminal and type the same line. You are connected when the line ends in something like <code>pi@voron:~ $</code>.</p>
+  </li>
+  <li><b>Get MotionCal</b>
+    <p><span class="where">SSH window</span></p>
+    <pre>cd ~
+git clone https://github.com/akilgore8484/MotionCal.git</pre>
+    <p>This makes the folder <code>MotionCal</code> in your home folder. If it says <code>git: command not found</code>, run <code>sudo apt install git</code> and repeat the step.</p>
+  </li>
+  <li><b>Run the installer</b>
+    <p><span class="where">SSH window</span></p>
+    <pre>~/MotionCal/install.sh</pre>
+    <p>It checks for Klipper, gcc and numpy, links MotionCal&rsquo;s two modules into Klipper, and installs the MotionCal service (it asks for your password once, for <code>sudo</code>). Then it asks whether to add the update section to <code>moonraker.conf</code>: type <code>y</code> so Moonraker can update MotionCal from now on. A dated backup is made first.</p>
+    <p>It does not edit <code>printer.cfg</code> and does not restart Klipper. If the answer is &ldquo;Permission denied&rdquo;, run <code>bash ~/MotionCal/install.sh</code> instead.</p>
+  </li>
+  <li><b>Add MotionCal to printer.cfg</b>
+    <p><span class="where">Browser</span> Open <code>printer.cfg</code> in the configuration files (in Mainsail on the <b>Machine</b> page) and add this on a line of its own, above the <code>#*# SAVE_CONFIG</code> block if your file has one:</p>
+    <pre>[motioncal]</pre>
+    <p>The defaults are fine to start with. If <code>printer.cfg</code> has a <code>[phase_correction]</code> section (klipper-phase-correction), remove it: two step-timing corrections cannot run together. Wobblescope and TMC Autotune can stay.</p>
+  </li>
+  <li><b>Restart Klipper and check</b>
+    <p><span class="where">Browser</span> Save and restart Klipper. The first start takes a little longer while MotionCal compiles a small helper for your Klipper version.</p>
+    <p><span class="where">Console</span></p>
+    <pre>MOTIONCAL_STATUS</pre>
+    <p>It lists the kinematics, each motor with its driver, the accelerometers, and anything that is missing.</p>
+  </li>
+  <li><b>Open the dashboard</b>
+    <p><span class="where">Browser</span> In Mainsail, <b>MotionCal</b> is now in the side menu (reload the page if it is not). In Fluidd, or directly, open <code>http://&lt;printer address&gt;/motioncal/</code>.</p>
+  </li>
+</ol>
+
+<h2 id="updates">Updates</h2>
+<p>With the section the installer added to <code>moonraker.conf</code>, MotionCal appears in the update list of Mainsail (<b>Machine</b> page, <b>Update Manager</b>) or Fluidd. <b>Update</b> fetches the new version and restarts the MotionCal service and Klipper. It does not change <code>printer.cfg</code> or touch your data, and Moonraker refuses to update during a print.</p>
+<p>If you answered no during the install, add the section later:</p>
+<pre>~/MotionCal/install.sh --moonraker</pre>
+<p>then restart Moonraker. Or paste it into <code>moonraker.conf</code> yourself:</p>
+<pre>[update_manager motioncal]
+type: git_repo
+channel: dev
+path: ~/MotionCal
+origin: https://github.com/akilgore8484/MotionCal.git
+primary_branch: main
+managed_services: motioncal klipper</pre>
+<p>Some updates change what the installer sets up. MotionCal then says so in the console and on the dashboard&rsquo;s Status card: run <code>~/MotionCal/install.sh</code> once and restart Klipper.</p>
+<p>Do not change files inside <code>~/MotionCal</code>: Moonraker will not update a folder whose files differ from the published ones. Your data and settings are not in that folder.</p>
+
+<h2 id="zip">Moving from a zip install</h2>
+<p>A folder unpacked from a zip file cannot be updated by Moonraker. Move to git once; your measurements in <code>~/printer_data/config/MotionCal</code> are not touched.</p>
+<p><span class="where">SSH window</span> with the printer idle:</p>
+<pre>cd ~
+mv MotionCal MotionCal-zip
+git clone https://github.com/akilgore8484/MotionCal.git
+~/MotionCal/install.sh</pre>
+<p>Answer <code>y</code> about <code>moonraker.conf</code>, restart Klipper and Moonraker, check with <code>MOTIONCAL_STATUS</code>, then delete the old folder: <code>rm -r ~/MotionCal-zip</code>.</p>
+
+<h2 id="uninstall">Uninstalling</h2>
+<p><span class="where">SSH window</span></p>
+<pre>~/MotionCal/install.sh --uninstall</pre>
+<p>It removes the links in Klipper, the service, and the block it added to <code>moonraker.conf</code> (after a dated backup). Then remove <code>[motioncal]</code> and any <code>[motioncal_driver ...]</code> sections from <code>printer.cfg</code> and restart Klipper and Moonraker. Your measurements stay in <code>~/printer_data/config/MotionCal</code> until you delete them. Settings MotionCal saved at your request (an input shaper, driver values, a homing sensitivity) are ordinary Klipper settings and keep working; a phase correction needs MotionCal and goes with it.</p>
+
+<h2 id="trouble">If something goes wrong</h2>
+<table>
+  <tr><th>What you see</th><th>What to do</th></tr>
+  <tr><td>&ldquo;Klipper not found&rdquo;</td><td>Give the installer Klipper&rsquo;s folder: <code>~/MotionCal/install.sh /home/pi/my-klipper</code>.</td></tr>
+  <tr><td>&ldquo;gcc is missing&rdquo;</td><td><code>sudo apt install gcc</code>, then run the installer again.</td></tr>
+  <tr><td>&ldquo;numpy is missing&rdquo;</td><td>Run the line the installer prints (<code>~/klippy-env/bin/pip install numpy</code>), then the installer again.</td></tr>
+  <tr><td>Klipper: &ldquo;Section &lsquo;motioncal&rsquo; is not a valid config section&rdquo;</td><td>The installer has not run, or Klipper is in another folder. Run it again, with the path if needed.</td></tr>
+  <tr><td>Dashboard: &ldquo;MotionCal is not loaded in Klipper&rdquo;</td><td><code>[motioncal]</code> is missing from <code>printer.cfg</code>, or Klipper was not restarted.</td></tr>
+  <tr><td>Service pill says not reachable</td><td><code>sudo systemctl status motioncal</code> and <code>sudo journalctl -u motioncal</code> show why.</td></tr>
+  <tr><td>Moonraker shows MotionCal as dirty</td><td>A file in <code>~/MotionCal</code> was changed. <code>git -C ~/MotionCal status</code> shows which; <code>git -C ~/MotionCal checkout -- .</code> puts them back.</td></tr>
+</table>
+<p>The complete guide, with every installer option, is <a href="https://github.com/akilgore8484/MotionCal/blob/main/docs/install.md">docs/install.md</a> on GitHub.</p>
+
+</article>
+<nav class="local" aria-label="On this page"><b>On this page</b>
+  <a href="#need">What you need</a><a href="#steps">Installing</a><a href="#updates">Updates</a><a href="#zip">Moving from a zip install</a><a href="#uninstall">Uninstalling</a><a href="#trouble">If something goes wrong</a>
+</nav>
+</div>
+
+</main>
+<footer><div class="wrap">
+<div><a class="brand" href="index.html" style="font-size:1.05rem"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2577C9"/><stop offset="1" stop-color="#17539A"/></linearGradient></defs><rect width="28" height="28" rx="7" fill="url(#bg)"/><path d="M4 14h3.5l2.3-7 3.5 14 3.5-10.5 2.3 3.5H24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>MotionCal</a>
+<p style="margin-top:12px;max-width:44ch">Motion calibration for Klipper and Kalico printers. Free software under the GNU GPL v3.</p>
+<p><a class="btn kofi" href="support.html" style="margin-top:6px">&#10084;&#65039; Support MotionCal</a></p></div>
+<div><h4>Site</h4><ul><li><a href="index.html">Overview</a></li><li><a href="features.html">Main features</a></li><li><a href="experimental.html">Experimental</a></li><li><a href="install.html">How to install</a></li><li><a href="guide.html">Instructions for use</a></li><li><a href="support.html">Support MotionCal</a></li></ul></div>
+<div><h4>Project</h4><ul><li><a href="https://github.com/akilgore8484/MotionCal">Source code</a></li><li><a href="https://github.com/akilgore8484/MotionCal/releases">Releases</a></li>
+<li><a href="https://github.com/akilgore8484/MotionCal/issues">Report a problem</a></li><li><a href="https://github.com/akilgore8484/MotionCal/blob/main/docs/release-notes.md">Release notes</a></li></ul></div>
+</div></footer>
+<script src="assets/site.js" defer></script>
+</body>
+</html>

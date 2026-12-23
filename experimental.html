@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Experimental features · MotionCal</title>
+<meta name="claude:search" content="The MotionCal website: a dark, instrument-style product site for a free Klipper and Kalico 3D printer calibration plugin. Visitors read what it measures, see real test charts and dashboard screenshots, follow install steps and find ways to support it. Resembles an open-source project landing page with documentation.">
+<meta name="description" content="MotionCal&#x27;s experimental tests: ringing check, extruder vibration and extruder driver tuning, chopper tuning, bed map, speed and acceleration limits, StealthChop self-tuning and cross-axis coupling.">
+<meta name="theme-color" content="#1D2026">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="assets/fonts/instrument-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2577C9"/><stop offset="1" stop-color="#17539A"/></linearGradient></defs><rect width="28" height="28" rx="7" fill="url(#bg)"/><path d="M4 14h3.5l2.3-7 3.5 14 3.5-10.5 2.3 3.5H24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>MotionCal</a>
+<button class="menu" aria-expanded="false" aria-controls="nav">Menu</button>
+<nav class="nav" id="nav" aria-label="Main"><a href="index.html">Overview</a><a href="features.html">Main features</a><a href="experimental.html" aria-current="page">Experimental</a><a href="install.html">How to install</a><a href="guide.html">Instructions for use</a><a href="support.html" class="sup">Support MotionCal</a><a class="gh" href="https://github.com/akilgore8484/MotionCal">GitHub</a></nav>
+</div></header>
+<main id="main">
+<div class="pagehead"><div class="wrap">
+  <h1>Experimental features</h1>
+  <p class="lede">Tests that go further than the main tabs. Each one works and keeps its data like any other run, but its method is newer, its results need more judgement, or it has run on fewer printers. Every card says on the page what it can and cannot show.</p>
+  <ul class="toc">
+    <li><a href="#extruder">Extruder vibration</a></li><li><a href="#exttune">Extruder driver tuning</a></li><li><a href="#ringing">Ringing check</a></li>
+    <li><a href="#tune">Driver tuning</a></li><li><a href="#coupling">Cross-axis coupling</a></li><li><a href="#bedmap">Bed map</a></li>
+    <li><a href="#limits">Speed and acceleration limits</a></li><li><a href="#stealth">StealthChop tuning</a></li><li><a href="#more">Trends and sources</a></li>
+  </ul>
+</div></div>
+
+<div class="wrap">
+
+<div class="feat">
+  <div>
+    <h2>The Experimental tab</h2>
+    <p>Laid out like the Overview: the status of the running test and your camera at the top, the tests below, and the latest report of each kind. Click a report to open it.</p>
+    <p>Settings an experimental test finds go on the same waiting list as everything else and are saved with the same <b>Save</b>.</p>
+  </div>
+  <figure class="shot"><div class="frame"><img src="assets/img/dashboard-exp.webp" width="1800" height="1173" alt="The Experimental tab: status, camera, test buttons and reports." loading="lazy"></div>
+  <figcaption>The camera picture is a real frame from a printer camera.</figcaption></figure>
+</div>
+
+<div class="feat" id="extruder">
+  <div>
+    <h2>Extruder vibration</h2>
+    <p>A fine, regular pattern on outer walls that does not move with the frame&rsquo;s resonances is often the extruder motor. This test turns the extruder alone, cold and without filament, out and back at a series of flow rates, and measures how much it shakes the toolhead in time with its electrical cycle.</p>
+    <ul>
+      <li>The flow rates, and the wall speeds for your line width and layer height, where the shaking is worst and where it is quietest.</li>
+      <li>Which multiple of the motor&rsquo;s electrical frequency carries it, and whether the same frequency band shows up at different speeds, which points at a part of the toolhead resonating there.</li>
+      <li>How far apart a pattern at that rate would be on a wall, so you can hold a ruler to your print.</li>
+    </ul>
+    <p class="cmd"><code>MOTIONCAL_TEST_EXTRUDER CONFIRM=1</code></p>
+  </div>
+  <figure class="shot"><div class="frame"><img src="assets/img/extruder-chart.webp" width="1600" height="745" alt="Toolhead shaking against flow rate: a sharp peak near 12 cubic millimetres per second." loading="lazy"></div>
+  <figcaption><span class="tag">Real run</span>Worst at about 12 mm&sup3;/s, 6574 mm/s&sup2; at 222 Hz, which predicts a pattern every 0.68 mm on a 0.45 &times; 0.2 mm wall. The pattern measured on that printer&rsquo;s prints: about 0.7 mm.</figcaption></figure>
+</div>
+
+<div class="feat" id="exttune">
+  <div>
+    <h2>Extruder driver tuning</h2>
+    <p>The companion test. It compares extruder driver settings by measured vibration, again without filament: StealthChop or SpreadCycle, run current, chopper timing and interpolation, stage by stage.</p>
+    <ul>
+      <li>Every setting tried is listed with its reading against the settings at test time.</li>
+      <li>Your settings are put back afterwards. <b>Use</b> sets a row and puts it on the waiting list.</li>
+      <li>Quieter here means the motor shakes the toolhead less, not that a print looks better: print before and after to judge.</li>
+    </ul>
+    <p class="cmd"><code>MOTIONCAL_TUNE_EXTRUDER CONFIRM=1</code></p>
+  </div>
+  <figure class="shot"><div class="frame"><img src="assets/img/extruder-tune.webp" width="1400" height="697" alt="Extruder driver tuning: a table of modes, currents and chopper settings with measured vibration." loading="lazy"></div>
+  <figcaption><span class="tag">Real run</span>21 extruder driver settings measured on a TMC2209.</figcaption></figure>
+</div>
+
+<div class="feat" id="ringing">
+  <div>
+    <h2>Ringing check</h2>
+    <p>The input shaper test sweeps frequencies; real printing is full of hard stops. This test makes real stops at your acceleration and measures the ringing left after each one, with input shaping off and with each candidate shaper, and compares that with what the shaper test predicted.</p>
+    <ul>
+      <li>Ringing left as a share of shaping off, the spread between rounds, and its size in micrometres.</li>
+      <li>An optional fine-tune of the frequency around the shaper you use.</li>
+    </ul>
+    <p class="cmd"><code>MOTIONCAL_TEST_RINGING AXIS=X CONFIRM=1</code></p>
+  </div>
+  <figure class="shot"><div class="frame"><img src="assets/img/ringing.webp" width="1400" height="949" alt="Ringing check table: configurations with ringing left, spread and size, measured with two sensors." loading="lazy"></div>
+  <figcaption><span class="tag">Real run</span>X axis, two sensors: smooth_ei at 60.8 Hz left no measurable ringing on either.</figcaption></figure>
+</div>
+
+<div class="feat" id="tune">
+  <div>
+    <h2>Driver tuning</h2>
+    <p>Chopper settings (toff, hstrt, hend) change how quietly a motor runs, and the datasheet only gives a starting point. This test tries a set of candidates in interleaved rounds and ranks them by the motor&rsquo;s own measured vibration.</p>
+    <ul>
+      <li>Says plainly when the winner is within the scatter between rounds, and so not a clear win.</li>
+      <li>Your settings are put back. Nothing is saved unless you press <b>Use</b>.</li>
+      <li>A phase correction belongs to the driver settings it was measured with: calibrate it again after a change.</li>
+    </ul>
+    <p class="cmd"><code>MOTIONCAL_TUNE_DRIVER STEPPER=stepper_x CONFIRM=1</code></p>
+  </div>
+  <figure class="shot"><div class="frame"><img src="assets/img/driver-tune.webp" width="1400" height="1047" alt="Driver tuning results for two motors with candidate chopper settings and measured vibration." loading="lazy"></div>
+  <figcaption><span class="tag">Real run</span>The settings at test time were as quiet as any tried on X; on Y the best was 5 % quieter, within the scatter.</figcaption></figure>
+</div>
+
+<div class="feat" id="coupling">
+  <div>
+    <h2>Cross-axis coupling</h2>
+    <p>No extra test: worked out from the input shaper recordings. When the toolhead is shaken along X, how much of it is felt along Y and Z? Strong coupling into Z at one frequency is worth a look at the gantry, the toolhead and the sensor mount.</p>
+    <ul>
+      <li>The ratio felt to driven across frequencies, where it is strongest, and a verdict.</li>
+      <li>The sensor&rsquo;s tilt, measured from gravity, is taken into account.</li>
+    </ul>
+  </div>
+  <figure class="shot"><div class="frame"><img src="assets/img/coupling.webp" width="1400" height="1155" alt="Cross-axis coupling charts for the X and Y sweeps." loading="lazy"></div>
+  <figcaption><span class="tag">Real run</span>Strong coupling from Y into Z, 2.69 times at 90 Hz.</figcaption></figure>
+</div>
+
+<div class="minis">
+<div id="bedmap">
+    <h3>Bed map</h3>
+    <p>The input shaper test at 5 or 9 points of the bed instead of one, and the shaper that keeps the worst point lowest. Useful when the resonance changes from one part of the bed to another.</p>
+    <p class="cmd"><code>MOTIONCAL_TEST_BEDMAP POINTS=5 CONFIRM=1</code></p>
+  </div>
+<div id="limits">
+    <h3>Speed and acceleration limits</h3>
+    <p>Raises the acceleration stage by stage until the motors lose steps, found by homing again after every stage. A <code>max_accel</code> from the result can be put to use like any other setting. It pushes the printer to its mechanical limit on purpose: read its explanation on the page before you start it.</p>
+    <p class="cmd"><code>MOTIONCAL_TEST_LIMITS CONFIRM=1</code></p>
+  </div>
+<div id="stealth">
+    <h3>StealthChop tuning</h3>
+    <p>A Trinamic driver in StealthChop tunes itself after every power-up, from two starting values in <code>printer.cfg</code>, which is why a StealthChop motor can be rough on its first moves. This test lets the driver tune under the conditions its datasheet states, reads back what it settled on, repeats that, and offers the result as new starting values, so the driver starts tuned.</p>
+    <p class="cmd"><code>MOTIONCAL_TUNE_STEALTHCHOP CONFIRM=1</code></p>
+  </div>
+<div id="more">
+    <h3>Trends and where vibration comes from</h3>
+    <p><b>Trends over time</b> follow a result across runs, and tagged runs (<code>TAG=hot</code>, <code>TAG=cold</code>) compare a warm printer with a cold one. Every run records the temperatures.</p>
+    <p><b>Where the vibration comes from</b> reads the vibration recordings by the spacing along the belt at which a vibration repeats. No extra test needed.</p>
+  </div>
+</div>
+
+</div>
+
+</main>
+<footer><div class="wrap">
+<div><a class="brand" href="index.html" style="font-size:1.05rem"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2577C9"/><stop offset="1" stop-color="#17539A"/></linearGradient></defs><rect width="28" height="28" rx="7" fill="url(#bg)"/><path d="M4 14h3.5l2.3-7 3.5 14 3.5-10.5 2.3 3.5H24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>MotionCal</a>
+<p style="margin-top:12px;max-width:44ch">Motion calibration for Klipper and Kalico printers. Free software under the GNU GPL v3.</p>
+<p><a class="btn kofi" href="support.html" style="margin-top:6px">&#10084;&#65039; Support MotionCal</a></p></div>
+<div><h4>Site</h4><ul><li><a href="index.html">Overview</a></li><li><a href="features.html">Main features</a></li><li><a href="experimental.html">Experimental</a></li><li><a href="install.html">How to install</a></li><li><a href="guide.html">Instructions for use</a></li><li><a href="support.html">Support MotionCal</a></li></ul></div>
+<div><h4>Project</h4><ul><li><a href="https://github.com/akilgore8484/MotionCal">Source code</a></li><li><a href="https://github.com/akilgore8484/MotionCal/releases">Releases</a></li>
+<li><a href="https://github.com/akilgore8484/MotionCal/issues">Report a problem</a></li><li><a href="https://github.com/akilgore8484/MotionCal/blob/main/docs/release-notes.md">Release notes</a></li></ul></div>
+</div></footer>
+<script src="assets/site.js" defer></script>
+</body>
+</html>

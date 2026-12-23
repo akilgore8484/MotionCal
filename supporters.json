@@ -1,0 +1,5 @@
+{
+  "_how_to_edit": "Add one line per supporter who agreed to be listed, inside the brackets below, separated by commas. Example: {\"name\": \"Jane D.\", \"since\": \"January 2027\"}. \"since\" may be left out.",
+  "supporters": [
+  ]
+}

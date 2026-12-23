@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Instructions for use · MotionCal</title>
+<meta name="claude:search" content="The MotionCal website: a dark, instrument-style product site for a free Klipper and Kalico 3D printer calibration plugin. Visitors read what it measures, see real test charts and dashboard screenshots, follow install steps and find ways to support it. Resembles an open-source project landing page with documentation.">
+<meta name="description" content="How to use MotionCal: safety, a first calibration in the right order, choosing and saving results, reports and history, and the console commands.">
+<meta name="theme-color" content="#1D2026">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="assets/fonts/instrument-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2577C9"/><stop offset="1" stop-color="#17539A"/></linearGradient></defs><rect width="28" height="28" rx="7" fill="url(#bg)"/><path d="M4 14h3.5l2.3-7 3.5 14 3.5-10.5 2.3 3.5H24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>MotionCal</a>
+<button class="menu" aria-expanded="false" aria-controls="nav">Menu</button>
+<nav class="nav" id="nav" aria-label="Main"><a href="index.html">Overview</a><a href="features.html">Main features</a><a href="experimental.html">Experimental</a><a href="install.html">How to install</a><a href="guide.html" aria-current="page">Instructions for use</a><a href="support.html" class="sup">Support MotionCal</a><a class="gh" href="https://github.com/akilgore8484/MotionCal">GitHub</a></nav>
+</div></header>
+<main id="main">
+<div class="pagehead"><div class="wrap">
+  <h1>Instructions for use</h1>
+  <p class="lede">How to get from a fresh install to a tuned printer, and how to read what MotionCal tells you along the way. Every card and option on the dashboard also has an info icon with the same kind of explanation.</p>
+</div></div>
+
+<div class="wrap side" style="padding-bottom:88px">
+<article class="prose">
+
+<h2 id="open">Opening the dashboard</h2>
+<p>In Mainsail, click <b>MotionCal</b> in the side menu. In Fluidd, or directly, open <code>http://&lt;printer address&gt;/motioncal/</code>. If Moonraker asks for an API key, the page asks for it once and keeps it in that browser. <b>Theme</b> at the top switches between the three looks; Bench Instrument is the default.</p>
+
+<h2 id="info">The &#9432; buttons</h2>
+<p>You do not need this page to use MotionCal. Every tab has <b>About this tab</b> at the top, every card and section heading has an <b class="ib">&#9432;</b>, and so do the options in a test&rsquo;s setup dialog. Press one and the explanation opens in place: what the test does, how it measures, how to read the result and what to do next. Press it again, or the &times;, to close it. Open panels stay open while the page updates.</p>
+<h2 id="safety">Safety first</h2>
+<ul>
+  <li><b>The tests move the printer by themselves</b>, some of them fast. Clear the bed and stay at the printer while a test runs.</li>
+  <li><b>EMERGENCY STOP</b> at the top of every page is Klipper&rsquo;s emergency stop (M112): all motors and heaters off at once. <b>Stop after this pass</b> on the Status card ends a test in an orderly way.</li>
+  <li>Every moving test asks first, refuses during a print and before homing, stays inside the axis limits with a margin, and never exceeds <code>max_velocity</code>.</li>
+  <li>Settings a test changes for its own run (input shaping, limits, driver settings) are put back when it ends, also when it stops with an error.</li>
+  <li>Sensorless homing tuning and the limits test push the printer to its mechanical limits on purpose. Read their explanations before starting them.</li>
+</ul>
+
+<h2 id="first">A first calibration</h2>
+<p>Phase correction comes before input shaping, because it changes the vibration the shaper is fitted on. The order:</p>
+<ol class="steplist">
+  <li><b>Home and check the sensors</b><p>On the Overview, press <b>Home</b>, then <b>Sensor check</b>. Every accelerometer should answer.</p></li>
+  <li><b>Axes map</b><p>If it says the sensor&rsquo;s <code>axes_map</code> is wrong, correct that line in <code>printer.cfg</code> first.</p></li>
+  <li><b>Set the drivers the way you print</b><p>The Drivers tab shows how they are set. A phase correction is tied to the driver setup it was calibrated with and is held back when that setup changes.</p></li>
+  <li><b>Phase: calibrate, then Phase: verify</b><p>Calibration takes about 8 to 10 minutes per motor. The verification runs the correction off and on in random order and reports what it removed.</p></li>
+  <li><b>Input shaper</b><p>Choose from the recommended rows and save. If two candidates are close, print the shaper tower and let the print decide.</p></li>
+  <li><b>Belts</b><p>CoreXY only. Look at the similarity and the peak table; a clear difference between the two can point at unequal belt tension.</p></li>
+  <li><b>Vibrations</b><p>For the speeds to avoid and the quiet ranges, worth knowing when you set print speeds in the slicer.</p></li>
+</ol>
+<p><b>Everything</b> on the Overview runs steps 2 and 4 to 7 in one go (70 to 85 minutes). Choosing and saving a shaper is still yours to do.</p>
+
+<h2 id="use">Use, the waiting list and Save</h2>
+<p>A test only measures. When a result offers a change, its <b>Use&hellip;</b> button shows exactly what will be set and asks first.</p>
+<ol>
+  <li><b>Use</b> puts the setting to work at once and adds it to the waiting list at the top of the page.</li>
+  <li>Try it: print something, run another test.</li>
+  <li><b>Save all and restart Klipper</b> writes the whole list with Klipper&rsquo;s own <code>SAVE_CONFIG</code>, in one restart. <b>Put everything back</b> discards the list.</li>
+</ol>
+<p>A setting that lives in an included file is written there only after you have seen the exact lines, and after a dated backup. A phase correction is not a line in the configuration: its table is stored in MotionCal&rsquo;s data folder and switched on and off on the Phase correction tab.</p>
+
+<h2 id="results">Reading results</h2>
+<ul>
+  <li>Each result says what was measured, with what, and how sure it is. Amber text is something to check before you rely on the result; green is a check that passed.</li>
+  <li><b>Compare with (before)</b> above a chart puts an earlier run of the same test on the same axes. Compare only runs made the same way.</li>
+  <li>The <b>History</b> tab lists every run with its one-line result. Each has an HTML report and a zip with the raw data, also stored in <code>~/printer_data/config/MotionCal/reports</code>.</li>
+  <li>A zip is the best thing to attach when you ask for help or report a problem.</li>
+</ul>
+
+<h2 id="homing">Tuning sensorless homing</h2>
+<ol>
+  <li>The axis must already home sensorlessly. Open the <b>Sensorless homing</b> tab; <b>Your axes</b> shows what MotionCal read for each one.</li>
+  <li>Start the test at your normal homing speed and current. A result measured at another speed or current is shown but not offered for saving, because the working value changes with both.</li>
+  <li>Read the grade. A comfortable window is fine as it is; a narrow or moderate one is worth testing again with the printer hot.</li>
+  <li><b>Use</b> writes the value, including into <code>[autotune_tmc]</code> when TMC Autotune sets it at every start.</li>
+</ol>
+
+<h2 id="console">From the console</h2>
+<p>Every test is also a command. A command that moves the printer needs <code>CONFIRM=1</code> and homed axes. Every test accepts <code>TAG=</code>, for example <code>TAG=hot</code>.</p>
+<table>
+  <tr><th>Command</th><th>What it does</th></tr>
+  <tr><td><code>MOTIONCAL_STATUS</code></td><td>What MotionCal found: kinematics, motors, drivers, accelerometers.</td></tr>
+  <tr><td><code>MOTIONCAL_SENSOR_CHECK</code></td><td>Each accelerometer connected or not, sample rate, noise. No movement.</td></tr>
+  <tr><td><code>MOTIONCAL_COLLECT</code></td><td>Every measurement in one run (the dashboard&rsquo;s Everything).</td></tr>
+  <tr><td><code>MOTIONCAL_PHASE_CALIBRATE</code></td><td>Calibrates phase correction.</td></tr>
+  <tr><td><code>MOTIONCAL_PHASE_VERIFY</code></td><td>Verifies it, off and on interleaved.</td></tr>
+  <tr><td><code>MOTIONCAL_PHASE</code></td><td>The correction&rsquo;s state; <code>ACTION=ON</code> or <code>OFF</code>.</td></tr>
+  <tr><td><code>MOTIONCAL_TEST_SHAPER</code></td><td>Input shaper test, <code>AXIS=X</code>, <code>Y</code> or <code>XY</code>.</td></tr>
+  <tr><td><code>MOTIONCAL_TEST_BELTS</code></td><td>CoreXY belt comparison.</td></tr>
+  <tr><td><code>MOTIONCAL_TEST_VIBRATIONS</code></td><td>Vibration across speeds and directions.</td></tr>
+  <tr><td><code>MOTIONCAL_TUNE_HOMING</code></td><td>Sensorless homing sensitivity, <code>AXIS=X</code> or <code>Y</code>.</td></tr>
+  <tr><td><code>MOTIONCAL_DRIVER_REPORT</code></td><td>The TMC driver report. Reads only.</td></tr>
+  <tr><td><code>MOTIONCAL_SAVE_PENDING</code></td><td>Saves the waiting list with one <code>SAVE_CONFIG</code>.</td></tr>
+  <tr><td><code>MOTIONCAL_DISCARD_PENDING</code></td><td>Puts the waiting list back.</td></tr>
+</table>
+<p>Every command and option: <a href="https://github.com/akilgore8484/MotionCal/blob/main/docs/commands.md">docs/commands.md</a> on GitHub.</p>
+
+</article>
+<nav class="local" aria-label="On this page"><b>On this page</b>
+  <a href="#open">Opening the dashboard</a><a href="#info">The &#9432; buttons</a><a href="#safety">Safety first</a><a href="#first">A first calibration</a><a href="#use">Use, the waiting list and Save</a><a href="#results">Reading results</a><a href="#homing">Tuning sensorless homing</a><a href="#console">From the console</a>
+</nav>
+</div>
+
+</main>
+<footer><div class="wrap">
+<div><a class="brand" href="index.html" style="font-size:1.05rem"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2577C9"/><stop offset="1" stop-color="#17539A"/></linearGradient></defs><rect width="28" height="28" rx="7" fill="url(#bg)"/><path d="M4 14h3.5l2.3-7 3.5 14 3.5-10.5 2.3 3.5H24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>MotionCal</a>
+<p style="margin-top:12px;max-width:44ch">Motion calibration for Klipper and Kalico printers. Free software under the GNU GPL v3.</p>
+<p><a class="btn kofi" href="support.html" style="margin-top:6px">&#10084;&#65039; Support MotionCal</a></p></div>
+<div><h4>Site</h4><ul><li><a href="index.html">Overview</a></li><li><a href="features.html">Main features</a></li><li><a href="experimental.html">Experimental</a></li><li><a href="install.html">How to install</a></li><li><a href="guide.html">Instructions for use</a></li><li><a href="support.html">Support MotionCal</a></li></ul></div>
+<div><h4>Project</h4><ul><li><a href="https://github.com/akilgore8484/MotionCal">Source code</a></li><li><a href="https://github.com/akilgore8484/MotionCal/releases">Releases</a></li>
+<li><a href="https://github.com/akilgore8484/MotionCal/issues">Report a problem</a></li><li><a href="https://github.com/akilgore8484/MotionCal/blob/main/docs/release-notes.md">Release notes</a></li></ul></div>
+</div></footer>
+<script src="assets/site.js" defer></script>
+</body>
+</html>

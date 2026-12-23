@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MotionCal</title>
+<meta name="claude:search" content="The MotionCal website: a dark, instrument-style product site for a free Klipper and Kalico 3D printer calibration plugin. Visitors read what it measures, see real test charts and dashboard screenshots, follow install steps and find ways to support it. Resembles an open-source project landing page with documentation.">
+<meta name="description" content="MotionCal is a free Klipper and Kalico plugin that measures your printer&#x27;s motion and turns it into settings: phase correction, input shaper, belts, vibrations, driver settings and sensorless homing, on one dashboard.">
+<meta name="theme-color" content="#1D2026">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="assets/fonts/instrument-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2577C9"/><stop offset="1" stop-color="#17539A"/></linearGradient></defs><rect width="28" height="28" rx="7" fill="url(#bg)"/><path d="M4 14h3.5l2.3-7 3.5 14 3.5-10.5 2.3 3.5H24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>MotionCal</a>
+<button class="menu" aria-expanded="false" aria-controls="nav">Menu</button>
+<nav class="nav" id="nav" aria-label="Main"><a href="index.html" aria-current="page">Overview</a><a href="features.html">Main features</a><a href="experimental.html">Experimental</a><a href="install.html">How to install</a><a href="guide.html">Instructions for use</a><a href="support.html" class="sup">Support MotionCal</a><a class="gh" href="https://github.com/akilgore8484/MotionCal">GitHub</a></nav>
+</div></header>
+<main id="main">
+<div class="hero"><div class="wrap">
+  <h1>Every motion test your printer needs, in one plugin.</h1>
+  <p class="lede">MotionCal measures how your Klipper or Kalico printer moves, with the accelerometer you already use for input shaping. Phase correction, input shaper, belts, vibrations, driver settings and sensorless homing all run from one dashboard inside Mainsail or Fluidd. Nothing in your configuration changes until you press <b>Use</b>.</p>
+  <div class="acts"><a class="btn primary" href="install.html">Install MotionCal</a><a class="btn" href="features.html">See what it measures</a></div>
+  <p class="meta">Free and open source (GPL v3). Version 0.40.3. Klipper v0.14 or newer, Kalico 2026.11 or newer.</p>
+  <figure class="scope"><div class="legend"><span><i style="border-color:#56D4F5"></i>measured, Y axis</span><span><i style="border-color:#5FE0B0"></i>with EI 79.4 Hz, Klipper&rsquo;s choice for this run</span></div><svg viewBox="0 0 1200 344" role="img" aria-label="Measured resonance of the Y axis with peaks at 46.5, 66.6 and 93.0 Hz; with the EI shaper at 79.4 Hz its highest point is under a tenth of the measured peak."><line x1="64" x2="1182" y1="292.0" y2="292.0" stroke="#24303B"/><text class="lbl" x="54" y="296.0" text-anchor="end">0</text><line x1="64" x2="1182" y1="216.0" y2="216.0" stroke="#24303B"/><text class="lbl" x="54" y="220.0" text-anchor="end">10,000</text><line x1="64" x2="1182" y1="140.0" y2="140.0" stroke="#24303B"/><text class="lbl" x="54" y="144.0" text-anchor="end">20,000</text><line x1="64" x2="1182" y1="64.0" y2="64.0" stroke="#24303B"/><text class="lbl" x="54" y="68.0" text-anchor="end">30,000</text><line x1="223.7" x2="223.7" y1="292" y2="298" stroke="#5A6675"/><text class="lbl" x="223.7" y="314" text-anchor="middle">20</text><line x1="383.4" x2="383.4" y1="292" y2="298" stroke="#5A6675"/><text class="lbl" x="383.4" y="314" text-anchor="middle">40</text><line x1="543.1" x2="543.1" y1="292" y2="298" stroke="#5A6675"/><text class="lbl" x="543.1" y="314" text-anchor="middle">60</text><line x1="702.9" x2="702.9" y1="292" y2="298" stroke="#5A6675"/><text class="lbl" x="702.9" y="314" text-anchor="middle">80</text><line x1="862.6" x2="862.6" y1="292" y2="298" stroke="#5A6675"/><text class="lbl" x="862.6" y="314" text-anchor="middle">100</text><line x1="1022.3" x2="1022.3" y1="292" y2="298" stroke="#5A6675"/><text class="lbl" x="1022.3" y="314" text-anchor="middle">120</text><line x1="1182.0" x2="1182.0" y1="292" y2="298" stroke="#5A6675"/><text class="lbl" x="1182.0" y="314" text-anchor="middle">140</text><text class="lbl" x="623" y="338" text-anchor="middle">frequency (Hz)</text><line x1="64" x2="1182" y1="292" y2="292" stroke="#5A6675"/><line x1="435.2" x2="435.2" y1="210.5" y2="292" stroke="#8E99A8" stroke-dasharray="3 4"/><text class="pk" x="443.2" y="208.5">46.5 Hz</text><line x1="596.0" x2="596.0" y1="150.4" y2="292" stroke="#8E99A8" stroke-dasharray="3 4"/><text class="pk" x="604.0" y="148.4">66.6 Hz</text><line x1="806.3" x2="806.3" y1="41.5" y2="292" stroke="#8E99A8" stroke-dasharray="3 4"/><text class="pk" x="814.3" y="39.5">93.0 Hz</text><path d="M113.5,291.7 L125.9,290.9 L138.2,289.9 L150.6,289.2 L163.0,288.6 L175.3,288.0 L187.7,287.4 L200.1,286.9 L212.5,286.7 L224.8,287.5 L237.2,288.3 L249.6,288.1 L262.0,287.8 L274.3,287.5 L286.7,287.0 L299.1,286.9 L311.4,287.1 L323.8,286.5 L336.2,285.5 L348.6,284.6 L360.9,283.6 L373.3,282.3 L385.7,280.8 L398.0,280.1 L410.4,277.5 L422.8,272.2 L435.2,270.4 L447.5,273.8 L459.9,278.1 L472.3,281.8 L484.7,284.3 L497.0,286.0 L509.4,287.0 L521.8,287.7 L534.1,288.0 L546.5,288.2 L558.9,288.7 L571.3,288.8 L583.6,288.8 L596.0,288.8 L608.4,288.6 L620.7,288.3 L633.1,287.8 L645.5,287.5 L657.9,287.5 L670.2,287.4 L682.6,287.4 L695.0,287.3 L707.3,287.2 L719.7,287.1 L732.1,287.3 L744.5,287.1 L756.8,286.8 L769.2,286.5 L781.6,285.7 L794.0,285.1 L806.3,284.9 L818.7,284.6 L831.1,284.1 L843.4,283.1 L855.8,282.2 L868.2,281.7 L880.6,281.8 L892.9,281.9 L905.3,281.7 L917.7,281.8 L930.0,282.1 L942.4,282.3 L954.8,282.5 L967.2,282.7 L979.5,283.0 L991.9,283.3 L1004.3,283.5 L1016.6,283.8 L1029.0,284.1 L1041.4,284.3 L1053.8,284.4 L1066.1,285.0 L1078.5,285.4 L1090.9,285.7 L1103.3,285.8 L1115.6,285.7 L1128.0,285.7 L1140.4,289.0 L1152.7,291.7 L1165.1,291.9 L1177.5,291.9" fill="none" stroke="#5FE0B0" stroke-width="2" stroke-linejoin="round"/><path d="M113.5,291.7 L125.9,290.9 L138.2,289.8 L150.6,288.9 L163.0,288.3 L175.3,287.4 L187.7,286.7 L200.1,285.9 L212.5,285.4 L224.8,286.2 L237.2,287.1 L249.6,286.7 L262.0,286.0 L274.3,285.3 L286.7,284.3 L299.1,283.7 L311.4,283.7 L323.8,282.0 L336.2,279.6 L348.6,277.0 L360.9,273.6 L373.3,269.3 L385.7,263.8 L398.0,259.5 L410.4,249.1 L422.8,227.8 L435.2,214.5 L447.5,219.4 L459.9,230.0 L472.3,240.0 L484.7,247.3 L497.0,251.5 L509.4,252.1 L521.8,250.3 L534.1,243.3 L546.5,232.2 L558.9,219.4 L571.3,197.1 L583.6,168.9 L596.0,154.4 L608.4,157.7 L620.7,165.9 L633.1,176.2 L645.5,187.5 L657.9,199.3 L670.2,205.2 L682.6,208.5 L695.0,208.0 L707.3,204.6 L719.7,199.7 L732.1,197.0 L744.5,183.8 L756.8,159.9 L769.2,124.8 L781.6,80.9 L794.0,46.7 L806.3,45.5 L818.7,67.0 L831.1,93.0 L843.4,117.5 L855.8,143.2 L868.2,167.5 L880.6,190.6 L892.9,206.9 L905.3,217.5 L917.7,227.4 L930.0,236.3 L942.4,243.0 L954.8,248.5 L967.2,253.4 L979.5,257.7 L991.9,261.3 L1004.3,264.2 L1016.6,266.6 L1029.0,269.1 L1041.4,270.9 L1053.8,272.4 L1066.1,274.8 L1078.5,276.6 L1090.9,277.8 L1103.3,278.6 L1115.6,278.8 L1128.0,279.3 L1140.4,286.1 L1152.7,291.5 L1165.1,291.8 L1177.5,291.8" fill="none" stroke="#56D4F5" stroke-width="2.4" stroke-linejoin="round"/></svg><figcaption>A real input shaper test from a CoreXY printer (run 20261221-192748, ADXL345), drawn from its stored data. Klipper&rsquo;s own shaper fit picks the shaper; MotionCal shows the spectrum, the choices and what each one leaves behind.</figcaption></figure>
+</div></div>
+
+<section id="one-stop"><div class="wrap split">
+  <div>
+    <h2>One plugin instead of a drawer full of scripts.</h2>
+    <p class="intro">Tuning a printer used to mean one tool for input shaping, another for belts, a spreadsheet for sensorless homing and a lot of guessing about driver settings. MotionCal puts every motion test behind the same buttons, keeps the raw data of every run, and compares each result with the last time you ran it.</p>
+    <p class="intro" style="margin-top:14px">Every tab and card explains itself with an <b class="ib">&#9432;</b> button: <a href="#help">see how</a>.</p>
+  </div>
+  <ul class="tabs" aria-label="What the dashboard does">
+    <li><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12c2-6 4-6 6 0s4 6 6 0 4-6 6 0"/></svg><b>Phase correction</b><span>Measures and corrects each X/Y motor&rsquo;s step-timing error, then checks the result on its own.</span></li>
+    <li><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h3l2-6 3 12 3-9 2 3h7"/></svg><b>Input shaper</b><span>The resonance test, the spectrum, a short list of shapers, and a printable tuning tower.</span></li>
+    <li><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 17h16M4 7a5 5 0 0 0 0 10M20 7a5 5 0 0 1 0 10"/></svg><b>Belts</b><span>Compares the two belt paths of a CoreXY: similarity, imbalance, a health rating.</span></li>
+    <li><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20V10M8 20V4M13 20v-8M18 20V7M21 20H2"/></svg><b>Vibrations</b><span>Speeds to avoid and quiet speed ranges, across directions.</span></li>
+    <li><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4v16M20 12H8M12 8l-4 4 4 4"/></svg><b>Sensorless homing</b><span>Finds the range of stall sensitivity values that home reliably, and picks the safest.</span></li>
+    <li><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></svg><b>Drivers</b><span>Reads each TMC chip, checks it against Trinamic&rsquo;s documents, suggests settings for your motor.</span></li>
+    <li><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h3l3-8 4 16 3-10 2 2h5"/></svg><b>Live view</b><span>Live spectrum, shaking at one frequency to find rattles, and belt tension by its note.</span></li>
+    <li><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7v5l3 3M3 12a9 9 0 1 0 3-6.7M3 4v4h4"/></svg><b>History</b><span>Every run with its report, and any two runs side by side.</span></li>
+    <li><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3"/></svg><b>Experimental</b><span>Ringing check, extruder vibration and tuning, chopper tuning, limits, and more.</span></li>
+  </ul>
+</div></section>
+
+<section id="dashboard"><div class="wrap">
+  <h2>It lives where you already work.</h2>
+  <p class="intro">The dashboard is one page that MotionCal places in Mainsail&rsquo;s side menu (and in Fluidd&rsquo;s folder). It shows the printer&rsquo;s status, your camera, the tests and the latest results, with the emergency stop always at the top.</p>
+  <figure class="shot" style="margin-top:36px">
+    <div class="frame"><img src="assets/img/dashboard-overview.webp" width="1800" height="1173" alt="The MotionCal dashboard's Overview tab: status, camera view of the printer bed, the phase correction table and the test buttons." loading="lazy"></div>
+    <figcaption>The Overview tab in the default Bench Instrument theme. The camera picture is a real frame from a printer camera.</figcaption>
+  </figure>
+</div></section>
+
+<section id="help"><div class="wrap">
+  <div class="hl" style="padding-top:0">
+    <div>
+      <h2>Every card explains itself.</h2>
+      <p>Press the <b class="ib">&#9432;</b> beside any tab, card or heading and an explanation opens right there: what the test does, how it measures, how to read the result and what to do with it. The options in a test&rsquo;s setup have one too. More than a hundred explanations in plain words, so you never have to leave the page to understand a result.</p>
+      <ul class="facts">
+        <li><b>About this tab</b> at the top of every tab: what the tab is for and how to use it.</li>
+        <li>An <b class="ib">&#9432;</b> on every card and section heading: how to read that chart or table.</li>
+        <li>An <b class="ib">&#9432;</b> beside the options in a test&rsquo;s setup dialog: what each does and when to change it.</li>
+        <li>Rules of thumb are marked as rules of thumb, and the sources are named, so you can tell what was measured from what is experience.</li>
+      </ul>
+    </div>
+    <figure class="shot">
+      <div class="frame"><img src="assets/img/help-shaper.webp" width="1400" height="1447" alt="The input shaper card with its info panel open, explaining the graph, the table, why these rows are offered and peak shapes worth knowing, above the real spectrum chart." loading="lazy"></div>
+      <figcaption>The <b class="ib">&#9432;</b> on the input shaper card, opened above a real test result.</figcaption>
+    </figure>
+    <figure class="shot wide">
+      <div class="frame"><img src="assets/img/help-homing-tab.webp" width="1800" height="784" alt="The Sensorless homing tab with About this tab open, and the test card's About this test explanation." loading="lazy"></div>
+      <figcaption><b>About this tab</b> on the Sensorless homing tab, and the test card&rsquo;s own explanation below it.</figcaption>
+    </figure>
+  </div>
+</div></section>
+
+<section id="highlights"><div class="wrap">
+  <h2>What sets it apart</h2>
+  <p class="intro">Four more things worth a closer look. Every chart below comes from a real test run unless it says otherwise.</p>
+
+  <div class="hl">
+    <div>
+      <h3>Sensorless homing, calibrated instead of guessed</h3>
+      <p>Most people pick a StallGuard value by trial and error and hope it holds when the printer is warm. MotionCal makes repeated short homing moves at your homing speed and current, records where every one of them stopped, and shows the whole range of values that work.</p>
+      <ul class="facts">
+        <li>Recommends the value with the most room on both sides, and says how much room that is.</li>
+        <li>Grades the window narrow, moderate or comfortable, and warns when only one value works.</li>
+        <li>Reads TMC Autotune, homing macros and CoolStep, and writes the value where it will stick.</li>
+      </ul>
+      <a class="more" href="features.html#homing">More about sensorless homing</a>
+    </div>
+    <figure class="shot">
+      <div class="frame"><img src="assets/img/homing-result.webp" width="1400" height="450" alt="Sensorless homing result: SGTHRS 127 recommended, values 124 to 134 work, graded moderate, with a bar showing false triggers, the working window and late stops." loading="lazy"></div>
+      <figcaption><span class="tag">Real run</span>TMC2209 X axis of a CoreXY printer, 84 trial moves in under 8 minutes: values 124 to 134 home cleanly, 127 recommended.</figcaption>
+    </figure>
+  </div>
+
+  <div class="hl flip">
+    <div>
+      <h3>An input shaper tuning tower you can hold up to the light</h3>
+      <p>The accelerometer says which shaper should be best. A print shows which one is. MotionCal writes a tower that prints three different input shapers, one per band, plus a reference band with no shaper at the bottom. It is the standard ringing tower from Klipper&rsquo;s documentation.</p>
+      <ul class="facts">
+        <li>Each band carries one, two or three ticks, so you can tell them apart on the finished print.</li>
+        <li>Pick the best band for each face; MotionCal sends that shaper to the printer.</li>
+        <li>Reads your nozzle, filament, bed size and start macro from the config; you check them before the file is written.</li>
+      </ul>
+      <a class="more" href="features.html#tower">More about the tuning tower</a>
+    </div>
+    <div class="pair">
+      <figure class="shot">
+        <div class="frame"><img src="assets/img/tower-photo.webp" width="1200" height="917" alt="A printed shaper tower in dark grey filament, with notches whose ripples differ from band to band." loading="lazy"></div>
+        <figcaption><span class="tag">Real print</span>A shaper tower printed from MotionCal&rsquo;s file.</figcaption>
+      </figure>
+      <figure class="shot">
+        <div class="frame"><img src="assets/img/tower-card.webp" width="1140" height="292" alt="The tower card listing three bands with their shapers for X and Y, and a choice of the best band per face." loading="lazy"></div>
+        <figcaption><span class="tag ex">Example data</span>The card where you pick a band for X and for Y.</figcaption>
+      </figure>
+    </div>
+    <figure class="shot wide">
+        <div class="frame"><img src="assets/img/tower-diagram.webp" width="2000" height="1147" alt="Drawing of the ringing tower from the front and back: a reference band from 0 to 6 mm with no shaper, then bands I (6 to 24 mm), II (24 to 42 mm) and III (42 to 60 mm), each printed with a different input shaper and marked with one, two or three ticks on the back faces." loading="lazy"></div>
+        <figcaption>Drawn from Klipper&rsquo;s ringing tower model; band heights as MotionCal prints them.</figcaption>
+      </figure>
+  </div>
+
+  <div class="hl">
+    <div>
+      <h3>Extruder vibration, measured without filament</h3>
+      <p>A fine, regular pattern on outer walls is often the extruder motor, not the frame. MotionCal turns the extruder alone, out and back at a series of flow rates, and measures how much it shakes the toolhead in time with the motor.</p>
+      <ul class="facts">
+        <li>Shows the flow rates, and the wall speeds for your line, where the shaking is worst.</li>
+        <li>Works out how far apart the pattern would be on a wall, so you can compare it with your print.</li>
+        <li>A companion test tunes the extruder driver the same way.</li>
+      </ul>
+      <a class="more" href="experimental.html#extruder">More about the extruder tests</a>
+    </div>
+    <figure class="shot">
+      <div class="frame"><img src="assets/img/extruder-chart.webp" width="1600" height="745" alt="Chart of toolhead shaking against flow rate: a sharp peak at about 12 cubic millimetres per second in the line for four times the electrical frequency." loading="lazy"></div>
+      <figcaption><span class="tag">Real run</span><span class="tag ex">Experimental</span>Worst at about 12 mm&sup3;/s (a 152 mm/s wall with a 0.45 &times; 0.2 mm line), predicting a pattern every 0.68 mm. The pattern on that printer&rsquo;s walls measured about 0.7 mm.</figcaption>
+    </figure>
+  </div>
+
+  <div class="hl flip">
+    <div>
+      <h3>Phase correction that proves itself</h3>
+      <p>Stepper motors do not place every microstep exactly where it should be, and the error repeats with every turn. MotionCal measures that error per motor, stores a correction, and then runs a separate check with the correction off and on, so you see what it removed.</p>
+      <ul class="facts">
+        <li>Changes when steps happen, never how many.</li>
+        <li>Switches itself off when the driver setup no longer matches the calibration.</li>
+        <li>Replaces klipper-phase-correction; the two cannot run together.</li>
+      </ul>
+      <a class="more" href="features.html#phase">More about phase correction</a>
+    </div>
+    <figure class="shot">
+      <div class="frame"><img src="assets/img/phase-shake.webp" width="1060" height="640" alt="Bar chart of how much the X motor shakes the toolhead, without and with correction, from 5 to 140 mm/s; the corrected bars are far shorter." loading="lazy"></div>
+      <figcaption><span class="tag">Real run</span>Verification on a CoreXY X motor: motor vibration cut by 86 % across the tested speeds, 93 % at its best.</figcaption>
+    </figure>
+  </div>
+</div></section>
+
+<section id="compat"><div class="wrap">
+  <h2>What it works with</h2>
+  <p class="intro">If your printer runs Klipper or Kalico and has an accelerometer for input shaping, MotionCal can measure it. The details:</p>
+  <dl class="compat">
+    <dt>Firmware</dt><dd>Stock Klipper v0.14 or newer, Kalico 2026.11 or newer.</dd>
+    <dt>Web interface</dt><dd>Moonraker with Mainsail or Fluidd. Without them the console commands still work.</dd>
+    <dt>Host computer</dt><dd>The computer Klipper runs on. A Raspberry Pi 3B or newer is the intended minimum.</dd>
+    <dt>Accelerometer</dt><dd>Any that Klipper has loaded: ADXL345, LIS2DW, LIS3DH, MPU-9250, MPU-6050, ICM-20948, BMI160, and the accelerometers of Beacon and Cartographer probes.</dd>
+    <dt>Kinematics</dt><dd>CoreXY is where everything has run. Cartesian printers and bed-slingers are supported by the code but not yet run on a real printer. Delta printers are not supported.</dd>
+    <dt>Drivers</dt><dd>The input shaper, belt and vibration tests need no particular driver. Phase correction, the Drivers tab and sensorless homing tuning need Trinamic TMC drivers. Every feature has run on real printers with TMC2209, TMC2240 and TMC5160; the other supported chips (TMC2130, TMC2208/2224/2225, TMC2226, TMC2160, TMC2660, TMC5262) work from their datasheets and have not run on a real printer yet.</dd>
+  </dl>
+</div></section>
+
+<section id="install"><div class="wrap">
+  <h2>Installed in a few minutes</h2>
+  <p class="intro">Three commands over SSH, one line in <code>printer.cfg</code>, and a Klipper restart. Updates then come through Mainsail&rsquo;s or Fluidd&rsquo;s update manager like everything else.</p>
+  <pre class="term" style="margin-top:30px"><span class="p">$</span> cd ~
+<span class="p">$</span> git clone https://github.com/akilgore8484/MotionCal.git
+<span class="p">$</span> ~/MotionCal/install.sh</pre>
+  <div class="steps3">
+    <div><h3>Add one section</h3><p>Put <code>[motioncal]</code> in <code>printer.cfg</code> and restart Klipper. The installer never edits <code>printer.cfg</code> itself.</p></div>
+    <div><h3>Open the dashboard</h3><p>Click <b>MotionCal</b> in Mainsail&rsquo;s side menu, or open <code>/motioncal/</code> on your printer&rsquo;s address.</p></div>
+    <div><h3>Run a test</h3><p>Every moving test asks first, refuses during a print, and puts back whatever it changed for its own run.</p></div>
+  </div>
+  <div class="acts" style="display:flex;gap:12px;margin-top:34px;flex-wrap:wrap"><a class="btn primary" href="install.html">Step-by-step install guide</a><a class="btn" href="guide.html">How to use it</a></div>
+</div></section>
+
+</main>
+<footer><div class="wrap">
+<div><a class="brand" href="index.html" style="font-size:1.05rem"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2577C9"/><stop offset="1" stop-color="#17539A"/></linearGradient></defs><rect width="28" height="28" rx="7" fill="url(#bg)"/><path d="M4 14h3.5l2.3-7 3.5 14 3.5-10.5 2.3 3.5H24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>MotionCal</a>
+<p style="margin-top:12px;max-width:44ch">Motion calibration for Klipper and Kalico printers. Free software under the GNU GPL v3.</p>
+<p><a class="btn kofi" href="support.html" style="margin-top:6px">&#10084;&#65039; Support MotionCal</a></p></div>
+<div><h4>Site</h4><ul><li><a href="index.html">Overview</a></li><li><a href="features.html">Main features</a></li><li><a href="experimental.html">Experimental</a></li><li><a href="install.html">How to install</a></li><li><a href="guide.html">Instructions for use</a></li><li><a href="support.html">Support MotionCal</a></li></ul></div>
+<div><h4>Project</h4><ul><li><a href="https://github.com/akilgore8484/MotionCal">Source code</a></li><li><a href="https://github.com/akilgore8484/MotionCal/releases">Releases</a></li>
+<li><a href="https://github.com/akilgore8484/MotionCal/issues">Report a problem</a></li><li><a href="https://github.com/akilgore8484/MotionCal/blob/main/docs/release-notes.md">Release notes</a></li></ul></div>
+</div></footer>
+<script src="assets/site.js" defer></script>
+</body>
+</html>

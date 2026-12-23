@@ -1,0 +1,9 @@
+# TrueNAS: Apps > Discover Apps > three dots beside "Custom App" > Install via YAML.
+services:
+  motioncal-site:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    ports:
+      - "8085:80"
+    volumes:
+      - /mnt/BullDog/webapps/motioncal-site/site:/usr/share/nginx/html:ro
