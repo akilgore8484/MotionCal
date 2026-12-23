@@ -311,6 +311,6 @@ claim can be checked.
 At run time MotionCal uses the installed Klipper or Kalico (its input shaper
 calculation and its headers) and NumPy from Klipper's Python environment.
 
-## Licence
+## License
 
 GNU General Public License, version 3. See [LICENSE](LICENSE).
