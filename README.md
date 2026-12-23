@@ -10,7 +10,8 @@ Contents: [What MotionCal is](#what-motioncal-is) ·
 [What it is compatible with](#what-it-is-compatible-with) ·
 [Installation](#installation) · [Using it](#using-it) ·
 [Updating](#updating) · [Uninstalling](#uninstalling) ·
-[Documentation](#documentation) · [Credits](#credits) · [Licence](#licence)
+[Documentation](#documentation) · [Support MotionCal](#support-motioncal) ·
+[Credits](#credits) · [Licence](#licence)
 
 ## What MotionCal is
 
@@ -298,6 +299,34 @@ you delete that folder yourself. Details:
 * [NOTICE.md](NOTICE.md): where the ideas came from, what MotionCal uses at
   run time, and how the "no copied code" statement can be checked.
 * The project's website: https://motioncal.com
+
+## Support MotionCal
+
+**MotionCal is open source and free to use. No donation is necessary or
+expected.**
+
+I developed MotionCal to help the 3D printing community achieve better print
+quality and take some of the guesswork out of printer calibration.
+
+If you find MotionCal useful and genuinely want to support its continued
+development, your contribution is greatly appreciated. It helps offset the
+cost of hardware, filament, testing, and the time invested in development.
+
+☕ [Buy Me a Coffee](https://ko-fi.com/motioncal) ·
+🧵 [Buy Me a Roll of Filament](https://ko-fi.com/motioncal) ·
+❤️ GitHub Sponsors (coming soon)
+
+There are plenty of other ways to support MotionCal, including reporting
+bugs, sharing results, suggesting improvements, or simply giving the
+repository a star.
+
+Above all, I hope MotionCal helps you get better prints. That's why I built
+it.
+
+### Supporters
+
+Supporters who agree to be listed are named here and on
+[motioncal.com](https://motioncal.com/support.html). Thank you.
 
 ## Credits
 
