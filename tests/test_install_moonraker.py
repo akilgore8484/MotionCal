@@ -4,7 +4,7 @@ install.sh is run in a pretend home folder, from a copy of the files it
 needs, always with --no-service (so that it never calls sudo on the machine
 the tests run on) and with MOTIONCAL_UNIT pointing into the pretend home.
 
-What Moonraker needs, read from its source (docs/notes-0.40.3/REPO.md):
+What Moonraker needs, read from its source (0.40.3):
 * the folder must be a git clone, and no tracked file in it may change;
 * the section [update_manager motioncal] with type, path, origin,
   primary_branch: main and managed_services;
@@ -453,8 +453,11 @@ class Documents(unittest.TestCase):
         text = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
         want = ["What MotionCal is", "What it does", "How it works",
                 "What it is compatible with", "Installation", "Using it",
-                "Updating", "Uninstalling", "Credits", "Licence"]
+                "Updating", "Uninstalling", "Credits", "License"]
         heads = re.findall(r"^## (.+)$", text, re.M)
+        # The README is the owner's; he spells the last heading "License".
+        # Either spelling is accepted, so the test does not dictate it.
+        heads = ["License" if h == "Licence" else h for h in heads]
         self.assertEqual([h for h in heads if h in want], want)
         self.assertIn("Website: https://motioncal.com", text)
         self.assertIn("git clone " + ORIGIN, text)
@@ -463,9 +466,8 @@ class Documents(unittest.TestCase):
     def test_the_release_notes_kept_the_old_text_and_the_placeholder_or_its_answer(self):
         text = open(os.path.join(ROOT, "docs", "release-notes.md"), encoding="utf-8").read()
         self.assertTrue(text.startswith("# MotionCal release notes\n"))
-        for head in ("# MotionCal 0.40.3", "# MotionCal 0.40.2", "# MotionCal 0.21.0",
-                     "## What has and has not run on a real printer (as of this build)",
-                     "## What was and was not tested in 0.40.3", "## Commands",
+        for head in ("# MotionCal 0.41.0", "# MotionCal 0.40.3", "# MotionCal 0.40.2", "# MotionCal 0.21.0",
+                     "## How 0.40.3 was tested", "## Commands",
                      "## Acknowledgements and origin of the code"):
             self.assertIn("\n" + head + "\n", text)
 

@@ -130,6 +130,24 @@ async def main():
         card = await pg.locator(".card:has(h2:text-is('Input shaper'))").inner_text()
         check("card flags a setting that is in use but not in printer.cfg", "printer.cfg has MZV 63.8 Hz" in card, card)
 
+        # ---- 4b. saving the waiting list: more (or less) than the last dialog sent is not "something different"
+        async def one_axis(other, button):
+            await open_dialog(pg); await pg.uncheck('[data-shuse="%s"]' % other); await pg.click(button)
+            await pg.wait_for_timeout(3000)
+        await one_axis("Y", "#shSave"); await pg.wait_for_timeout(4500)      # Y is waiting from section 4
+        res = await pg.locator("#shResult").inner_text()
+        check("Y was waiting, X saved from the dialog: both saved, no false alarm",
+              "Saved and confirmed" in res and "something different" not in res and "Y: " in res, res)
+        get("/mock/reset"); await pg.reload(); await pg.wait_for_timeout(2500)
+        await one_axis("X", "#shApply"); await pg.click("#shResOk"); await pg.wait_for_timeout(300)
+        await pg.click("#pendSave"); await pg.wait_for_timeout(600)
+        res = await pg.locator("#shResult").inner_text()
+        check("the list saved from the bar: waiting for the printer, no false alarm",
+              "Waiting for the printer" in res and "something different" not in res, res)
+        await pg.wait_for_timeout(6500)
+        res = await pg.locator("#shResult").inner_text()
+        check("the list saved from the bar: saved and confirmed", "Saved and confirmed" in res, res)
+
         # ---- 5. a single failed answer is not "connection lost"
         get("/mock/reset"); await pg.reload(); await pg.wait_for_timeout(2500)
         seen = []

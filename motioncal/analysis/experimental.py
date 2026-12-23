@@ -372,6 +372,9 @@ def bedmap(run_dir, meta, klipper_path):
         idx = int(name[len("bedmap"):].split("_", 1)[0])
         ax, chip = info["axis"], info["chip"]
         t, xyz = runs.sweep_window(data["t"], data["xyz"], info)
+        # 0.41.0: lost samples must not move the frequency axis (as the
+        # input shaper and belt analysis; a complete recording is untouched)
+        t, xyz, _cap = runs.sweep_capture(t, xyz, info)
         cd = kfit.psd(t, xyz)
         if cd is None:
             continue

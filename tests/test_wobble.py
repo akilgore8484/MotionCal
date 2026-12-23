@@ -105,6 +105,7 @@ class Belts(unittest.TestCase):
         self.assertAlmostEqual(r["level"]["figure"], .5, delta=.02)
         self.assertAlmostEqual(r["health"], 100 * .5 / .8, delta=2.)
         self.assertEqual(r["verdict"], "Good")
+        self.assertGreater(r["without_level"]["health"], 99.)   # 0.41.0
         r = belts.compare(f, 1.2 * p, p, 5, 135)       # within 25 %: matched
         self.assertFalse(r["imbalance"])
         self.assertEqual(r["verdict"], "Excellent")
@@ -172,8 +173,10 @@ class Vibrations(unittest.TestCase):
         for step in (5, 10):
             s = list(range(20, 301, step))
             e = [1 + 5 * math.exp(-((v - 150) / 12.) ** 2) for v in s]
-            av, _ = vibrations.avoid(s, e)
-            self.assertTrue(any(abs(a["speed"] - 150) <= step for a in av))
+            # 0.41.0: peaks are found on a measured direction's own curve,
+            # from its passes (tests/test_vibrations.py has the rules)
+            r = vibrations.speed_peaks(s, [[v, v] for v in e], 0.10)
+            self.assertEqual([p["speed"] for p in r["peaks"]], [150.])
 
 
 class AxesMap(unittest.TestCase):

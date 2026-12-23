@@ -3,13 +3,448 @@ the dialog's "Runs of each belt" choice. Needs a mock dashboard whose data
 has run 20261220-073200 (two sensors, runs agree) and 20261220-071500 (one
 sensor, runs disagree); see the notes on checks in docs/release-notes.md.
 
-  python3 test/web/belts_view.py [port] [screenshot folder]
+  python3 test/web/belts_view.py [port] [screenshot folder] [data folder]
+
+0.41.0, when the mock's data folder is given (run_all.py does): the test
+writes three runs of its own into it and looks at what the page shows for
+  20270107-100000  the real recordings of 20261218-072517 analysed by this
+                   version: belts (belt A 2.1x belt B with the main peaks
+                   1.2 Hz apart read between the spectrum's points: Good as
+                   in 0.40.3, with the score without the level difference
+                   beside it), the axes map with its mounting tilt, and the
+                   sweep maps
+  20270107-100001  test signals: belt B's main resonance 6 Hz higher
+  20270107-100002  an input shaper result as stored, with a sweep map for X
+                   only, made from the real X recording with 3 s of samples
+                   taken out (an empty stripe in the map)
+and at results stored by 0.40.3 (no second figure, no sweep map, no tilt).
 """
-import sys, asyncio
+import sys, asyncio, json, os, re, shutil
 from playwright.async_api import async_playwright
 PORT = sys.argv[1] if len(sys.argv) > 1 else "8767"
-SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
+SHOTS = (sys.argv[2] if len(sys.argv) > 2 else None) or os.environ.get("MC_SHOTS") or None
+DATA = sys.argv[3] if len(sys.argv) > 3 else ""
 URL = "http://127.0.0.1:%s/motioncal/" % PORT
+REAL, SYNTH, SHAPER = "20270107-100000", "20270107-100001", "20270107-100002"
+KLIPPER = os.environ.get("KLIPPER", "/home/claude/ref/klipper")
+
+
+def axes_unseen(kind):
+    """An axes map result without a map, analysed by this repository's code: a sensor that did not
+    move ("still"), a move of 10 mm/s at 200 mm/s2 ("slow"), a sensor that moves with X only ("one")."""
+    import importlib.util
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+    sys.path.insert(0, root)
+    spec = importlib.util.spec_from_file_location("axes_signals", os.path.join(root, "tests", "test_axes_seen.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return json.loads(json.dumps(mod.result(**{"still": {"moves_with": ""}, "slow": {"speed": 10., "accel": 200.},
+                                               "one": {"moves_with": "x"}}[kind])))
+
+
+def write_runs():
+    """The three runs, analysed by the code in this repository."""
+    import numpy as np
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    from motioncal import runs
+    root = os.path.join(DATA, "runs")
+    klipper = KLIPPER if os.path.isdir(KLIPPER) else None
+
+    def fresh(rid, src, tests, raw=()):
+        dst = os.path.join(root, rid)
+        shutil.rmtree(dst, ignore_errors=True)
+        os.makedirs(os.path.join(dst, runs.RAW))
+        for name in raw:
+            shutil.copy(os.path.join(root, src, runs.RAW, name), os.path.join(dst, runs.RAW, name))
+        meta = json.load(open(os.path.join(root, src, "meta.json")))
+        meta["run_id"] = rid
+        meta["tests"] = meta["done"] = list(tests)
+        return dst, meta
+
+    # -- the real recordings, belts / axes / sweep maps by this version
+    src = "20261218-072517"
+    dst, meta = fresh(REAL, src, ["axes", "belts"], ["axes_adxl345.npz", "shaper_a_adxl345.npz", "shaper_b_adxl345.npz"])
+    meta["belt_repeats"] = 1
+    res = {"run_id": REAL, "analyzed": 0, "analysis_version": "0.41.0", "errors": [],
+           "axes": runs.analyze_axes(dst, meta), "belts": runs.analyze_belts(dst, meta, klipper),
+           "belts_sensors": None, "sweep_maps": runs.analyze_sweep_maps(dst, meta)}
+    runs.write_json(os.path.join(dst, "meta.json"), meta)
+    runs.write_json(os.path.join(dst, "results.json"), res)
+    shutil.rmtree(os.path.join(dst, runs.RAW))
+
+    # -- test signals: a 5-135 Hz sweep at 2 Hz/s through known resonances
+    rate = 3200.
+    def sweep(modes, seed):
+        rng = np.random.default_rng(seed)
+        t = np.arange(0, 65., 1 / rate)
+        drive = 60. * (5. + 2. * t) * np.sin(2 * np.pi * (5. * t + t * t))
+        f = np.fft.rfftfreq(len(t), 1 / rate)
+        h = sum(g * f0 * f0 / (f0 * f0 - f * f + 2j * z * f0 * f) for f0, z, g in modes)
+        y = np.fft.irfft(np.fft.rfft(drive) * h, len(t))
+        xyz = np.column_stack([y / np.sqrt(2), y / np.sqrt(2), np.full_like(y, 9810.)]) + rng.normal(0, 300., (len(t), 3))
+        return 500. + t, xyz.astype(np.float32)
+    dst, meta = fresh(SYNTH, src, ["belts"])
+    meta["belt_repeats"] = 1
+    for axis, modes, seed in (("b", [(70., .06, 1.), (110., .05, .25)], 1),            # belt A
+                              ("a", [(76., .06, 1.), (110., .05, .25)], 2)):           # belt B
+        t, xyz = sweep(modes, seed)
+        runs.save_npz(os.path.join(dst, runs.RAW, "shaper_%s_adxl345.npz" % axis), {"t": t, "xyz": xyz},
+                      {"chip": "adxl345", "axis": axis, "repeat": 1, "fmin": 5., "fmax": 135.,
+                       "accel_per_hz": 60., "hz_per_sec": 2.})
+    res = {"run_id": SYNTH, "analyzed": 0, "analysis_version": "0.41.0", "errors": [],
+           "belts": runs.analyze_belts(dst, meta, klipper), "belts_sensors": None,
+           "sweep_maps": runs.analyze_sweep_maps(dst, meta)}
+    runs.write_json(os.path.join(dst, "meta.json"), meta)
+    runs.write_json(os.path.join(dst, "results.json"), res)
+    shutil.rmtree(os.path.join(dst, runs.RAW))
+
+    # -- a stored input shaper result, with the X sweep's map added
+    dst, meta = fresh(SHAPER, src, ["shaper_x", "shaper_y"], ["shaper_x_adxl345.npz"])
+    old = json.load(open(os.path.join(root, src, "results.json")))
+    res = {k: old[k] for k in ("analyzed", "analysis_version", "shaper", "errors") if k in old}
+    res["run_id"] = SHAPER
+    path = os.path.join(dst, runs.RAW, "shaper_x_adxl345.npz")
+    data, info = runs.load_npz(path)
+    t, xyz = runs.sweep_window(data["t"], data["xyz"], info)
+    keep = (t < t[0] + 40.) | (t >= t[0] + 43.)         # 3 s of samples lost
+    info.pop("plan", None)
+    runs.save_npz(path, {"t": t[keep], "xyz": np.asarray(xyz)[keep]}, info)
+    res["sweep_maps"] = runs.analyze_sweep_maps(dst, meta)
+    runs.write_json(os.path.join(dst, "meta.json"), meta)
+    runs.write_json(os.path.join(dst, "results.json"), res)
+    shutil.rmtree(os.path.join(dst, runs.RAW))
+    return json.load(open(os.path.join(root, REAL, "results.json")))
+
+
+PIXEL = """([sel, fx, fy]) => {const cv = document.querySelector(sel); const d = cv.getContext('2d').getImageData(
+  Math.round(fx * cv.width), Math.round(fy * cv.height), 1, 1).data; return [d[0], d[1], d[2], d[3]]}"""
+CSSRGB = """(name) => {const c = document.createElement('canvas').getContext('2d'); c.fillStyle =
+  getComputedStyle(document.documentElement).getPropertyValue(name).trim(); const n = parseInt(c.fillStyle.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255]}"""
+STRONGEST = """(sel) => {const cv = document.querySelector(sel), w = cv.width, h = cv.height,
+  d = cv.getContext('2d').getImageData(50, 10, w - 60, h - 34).data; const lo = %s, hi = %s; let best = 0;
+  const along = (i) => {let s = 0, n = 0; for (let k = 0; k < 3; k++) {s += (d[i + k] - lo[k]) * (hi[k] - lo[k]); n += (hi[k] - lo[k]) ** 2} return s / n};
+  for (let i = 0; i < d.length; i += 4) best = Math.max(best, along(i)); return best}"""
+
+
+async def new_in_0410(b, check, real):
+    """What 0.41.0 added to the Belts and Input shaper tabs and the axes card."""
+    pg = await b.new_page(viewport={"width": 1240, "height": 900})
+    errs = []
+    pg.on("pageerror", lambda e: errs.append("pageerror: %s" % e))
+    pg.on("console", lambda m: m.type == "error" and "ERR_CONNECTION_REFUSED" not in m.text and errs.append(m.text))
+    await pg.goto(URL)
+    await pg.wait_for_timeout(2500)
+    await pg.click("nav button[data-tab=belts]")
+    await pg.wait_for_timeout(1500)
+    sel = pg.locator("#t-belts select").first
+
+    # -- the real recordings: one path 2.1x as strong, the peaks in place
+    await sel.select_option(REAL)
+    await pg.wait_for_timeout(1500)
+    t = await pg.locator("#t-belts").inner_text()
+    r = real["belts"]["adxl345"]
+    a = r["arithmetic"]
+    head = await pg.locator("#t-belts .card h2").first.inner_text()
+    check(r["verdict"] == "Good" and head.startswith("Good") and abs(r["health"] - 56.297) < 0.01,
+          "real run: Good, 56.3, as 0.40.3 rates it (%.2f)" % r["health"])
+    want = "How the score comes about: %.1f %% similarity × %.2f (level difference) = %.0f." % (100 * r["similarity"], a["level_factor"], r["health"])
+    check((await pg.locator("#t-belts [data-how]").inner_text()).strip() == want and "0.59" in want, "real run: the arithmetic line: %s" % want)
+    # the second figure: one grey line under the arithmetic, with the rating named again and no claim that it is the better one
+    wo = pg.locator("#t-belts [data-without]")
+    wot = (await wo.first.inner_text()) if await wo.count() else ""
+    check(await wo.count() == 1 and wot.startswith("Without the level difference: 96 (Excellent). This is for comparison only; the rating is 56 (Good).")
+          and "not a tension reading" in wot and "tension shows in how far apart the paired peaks are" in wot
+          and "warn" not in (await wo.first.get_attribute("class")), "real run: the score without the level difference beside it: %s" % wot)
+    lev = await pg.locator("#t-belts [data-level]").inner_text()
+    check(await pg.locator('#t-belts [data-level="counted"]').count() == 1
+          and "Level: belt A's path responds more strongly: a median of 2.1× belt B's power from 55 to 85 Hz" in lev
+          and "This lowers the score." in lev and "line up" not in lev and "peak pair 1 is 1.2 Hz apart" in lev,
+          "real run: the level line is plain words and does not say 'line up': %s" % lev)
+    heads = await pg.locator("#t-belts .card table").last.locator("th").all_inner_texts()
+    cells = await pg.locator("#t-belts .card table").last.locator("td").all_inner_texts()
+    p1 = r["pairs"][0]
+    check([h.strip() for h in heads] == ["Peak pair", "A Hz", "B Hz", "Δ Hz", "Δ Hz read finer", "height Δ (of highest)"]
+          and cells[3].strip() == "%.1f" % p1["diff_hz"] and cells[4].strip() == "%.1f" % (p1["b_fine_hz"] - p1["a_fine_hz"])
+          and abs(p1["diff_hz"] - 1.5) < 0.1, "real run: the pair table shows the distance on the points (%s) and read finer (%s)" % (cells[3], cells[4]))
+    check(r["scoring"] == "wobblescope-2" and await pg.evaluate("() => BELT_SCORING") == r["scoring"],
+          "the page and the analysis name the same scoring rule, the one of 0.40.3 (%s)" % r["scoring"])
+    warns = " | ".join(await pg.locator("#t-belts p.warn").all_inner_texts())
+    check("responds" not in warns and "level" not in warns.lower(), "real run: the level difference is not shown as a warning")
+    check(await pg.locator("#t-belts [data-oldscore], #t-belts [data-earlier-rules]").count() == 0, "real run: no line about other rules")
+    check("undefined" not in t and "NaN" not in t, "real run: no stray text")
+
+    # -- compared with a run that 0.40.3 scored: the same rule, so no warning
+    before = pg.locator("#t-belts select").nth(1)
+    await before.select_option("20261220-073200")
+    await pg.wait_for_timeout(1500)
+    t = await pg.locator("#t-belts").inner_text()
+    check("Before (20261220-073200): Excellent" in t and await pg.locator("#t-belts [data-rulesdiff]").count() == 0
+          and "different versions of the rules" not in t, "before a run scored by 0.40.3: the two ratings are like for like, no warning")
+    # the warning itself stays for a result that carries another identifier; and a result made by a 0.41.0
+    # development build (other rule, other fields) shows without breaking
+    await pg.evaluate("""async () => {const d = await runData("20261220-073200"); window._keep = JSON.stringify(d.results.belts);
+      const r = d.results.belts.adxl345; r.scoring = "motioncal-4"; r.level = Object.assign({}, r.level, {text: "as that build wrote it", weight: 0.1, full_factor: 0.6, basis: {}});
+      r.arithmetic = Object.assign({}, r.arithmetic, {level_factor: 0.97, level_full: 0.7, level_weight: 0.1, level_why: "x"}); await renderBelts()}""")
+    await pg.wait_for_timeout(700)
+    rd = pg.locator("#t-belts [data-rulesdiff]")
+    rdt = (await rd.first.inner_text()) if await rd.count() else ""
+    check(await rd.count() == 1 and "scored by different versions of the rules" in rdt and "need not be a change in the belts" in rdt
+          and "MOTIONCAL_ANALYZE RUN=20261220-073200" in rdt and "RUN=%s" % REAL not in rdt,
+          "before a run that carries another identifier: the page says the ratings are not like for like: %s" % rdt)
+    await pg.locator("#t-belts select").first.select_option("20261220-073200")
+    await pg.wait_for_timeout(1200)
+    t = await pg.locator("#t-belts").inner_text()
+    er = pg.locator("#t-belts [data-earlier-rules]")
+    check(await er.count() == 1 and "before 0.22.0" not in await er.first.inner_text() and "× 0.97 (level difference)" in t
+          and "undefined" not in t and "NaN" not in t and "null" not in t, "a development build's result: shown, with a line to re-analyse it")
+    await pg.evaluate("""async () => {(await runData("20261220-073200")).results.belts = JSON.parse(window._keep)}""")
+    await pg.locator("#t-belts select").first.select_option(REAL)
+    await pg.wait_for_timeout(1200)
+    before = pg.locator("#t-belts select").nth(1)
+    await before.select_option("")
+    await pg.wait_for_timeout(1200)
+
+    # -- its sweep maps: collapsed, then two canvases
+    det = pg.locator("#t-belts details.swm")
+    check(await det.count() == 1 and not await det.evaluate("d => d.open")
+          and await pg.locator("#t-belts canvas.swm-cv").count() == 0, "sweep map: one block per belt result, collapsed, nothing drawn yet")
+    check((await det.locator("summary").inner_text()).strip() == "Sweep map", "sweep map: it is called 'Sweep map'")
+    await det.locator("summary").click()
+    await pg.wait_for_selector("#t-belts canvas.swm-cv")
+    body = await det.inner_text()
+    check(await pg.locator("#t-belts canvas.swm-cv").count() == 2 and "Belt A (+X−Y)" in body and "Belt B (+X+Y)" in body
+          and "run 1" not in body, "sweep map: one map per belt sweep, named")
+    check("MotionCal draws no verdict from it" in body and "The rising line is the sweep itself" in body, "sweep map: says what it is and that it is no verdict")
+    check("weaker → stronger" in body and "10,000-fold" in body and "hatched: no data" in body, "sweep map: the colour scale is explained under it")
+    a = '#t-belts canvas.swm-cv[data-swm="b|adxl345|1"]'
+    await pg.click("#t-belts details.swm [data-swm-help]")
+    helptext = await det.inner_text()
+    check("Reading a sweep map" in helptext and "A band that stays at one frequency" in helptext and "A hatched stripe" in helptext
+          and "A kink or a step" in helptext and "What it cannot tell" in helptext, "sweep map: the help says how to read it")
+    await pg.click("#t-belts details.swm .helpbox .hx")
+    check(await pg.locator("#t-belts details.swm .helpbox").count() == 0, "sweep map: the help closes again")
+    await pg.locator(a).scroll_into_view_if_needed()
+    box = await pg.locator(a).bounding_box()
+    await pg.mouse.move(box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.6)
+    await pg.wait_for_timeout(200)
+    read = await pg.locator("#t-belts .swm-one .swm-read").first.inner_text()
+    check(read.startswith("At ") and " s, " in read and " Hz: " in read and "of the strongest" in read, "sweep map: pointing at a cell reads it: %s" % read)
+    # review of 0.41.0: above 100 Hz the row's edges were rounded to whole Hz ("140 to 143 Hz" for 140 to 142.5)
+    await pg.mouse.move(box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.3)
+    await pg.wait_for_timeout(200)
+    read = await pg.locator("#t-belts .swm-one .swm-read").first.inner_text()
+    check(", 140.0 to 142.5 Hz: " in read, "sweep map: a row above 100 Hz is read with its true edges: %s" % read)
+    how = await pg.evaluate("""() => [beltHow({arithmetic: {similarity_pct: 90.4, level_factor: 0.68, pairs: 2, pair_factor: 1,
+        unpaired: [{points: 9.3, belt: "B", hz: 128}], result: 52.1}}),
+      beltHow({arithmetic: {similarity_pct: 92.8, level_factor: 0.70, pairs: 3, pair_factor: 2/3, unpaired: [], result: 43.0}}),
+      beltHow({arithmetic: {similarity_pct: 98.1, level_factor: 1, pairs: 3, pair_factor: 2/3, unpaired: [], result: 65.4}})]""")
+    check(how[0] == "90.4 % similarity × 0.68 (level difference) − 9.3 (lone peak, belt B, 128 Hz) = 52"
+          and how[1] == "92.8 % similarity × 0.70 (level difference) × 2/3 (3 peak pairs) = 43"
+          and how[2] == "98.1 % similarity × 2/3 (3 peak pairs) = 65", "arithmetic line: as 0.40.3 words it: %s" % how)
+    for theme in ("instrument", "machined", "clean"):
+        await pg.evaluate("setTheme('%s')" % theme)
+        await pg.wait_for_selector(a)
+        await pg.wait_for_timeout(500)
+        check(await det.evaluate("d => d.open") is not None and await pg.locator("#t-belts details.swm").evaluate("d => d.open"),
+              "%s: the sweep map stays open when the theme changes" % theme)
+        lo, hi = await pg.evaluate(CSSRGB, "--inset"), await pg.evaluate(CSSRGB, "--s1")
+        corner = await pg.evaluate(PIXEL, [a, 0.9, 0.12])           # late and high above the sweep: quiet
+        strong = await pg.evaluate(STRONGEST % (json.dumps(lo), json.dumps(hi)), a)
+        check(max(abs(corner[i] - lo[i]) for i in range(3)) < 60 and strong > 0.9,
+              "%s: quiet cells near the card's well colour, the strongest cell the first series colour (%s, %.2f)" % (theme, corner, strong))
+        if SHOTS:
+            await pg.locator("#t-belts .card").first.screenshot(path="%s/belts-sweepmap-%s.png" % (SHOTS, theme))
+    await pg.evaluate("setTheme('instrument')")
+    await pg.wait_for_timeout(800)
+
+    # -- test signals: 6 Hz apart, and samples missing from belt B
+    sel = pg.locator("#t-belts select").first
+    await sel.select_option(SYNTH)
+    await pg.wait_for_timeout(1500)
+    t = await pg.locator("#t-belts").inner_text()
+    lev = await pg.locator("#t-belts [data-level]").inner_text()
+    check("Likely issue" in t and "This lowers the score. The two belts also differ in frequency" in lev
+          and re.search(r"peak pair \d is \d\.\d Hz apart", lev) is not None, "6 Hz apart: marked down, the level line names the pair: %s" % lev)
+    check(await pg.locator("#t-belts [data-without]").count() == 1 and "check that both belts have the same tension" in t,
+          "6 Hz apart: the second figure and the tension note")
+    if SHOTS:
+        await pg.locator("#t-belts .card").first.screenshot(path="%s/belts-6hz.png" % SHOTS)
+
+    # -- a result stored by 0.40.3
+    await sel.select_option("20261220-073200")
+    await pg.wait_for_timeout(1500)
+    t = await pg.locator("#t-belts").inner_text()
+    check(await pg.locator("#t-belts [data-oldscore], #t-belts [data-earlier-rules], #t-belts [data-without], #t-belts [data-level]").count() == 0
+          and "How the score comes about" in t and "Level:" in t, "a result stored by 0.40.3 displays as before: no line about rules, no second figure")
+    await pg.locator("#t-belts details.swm summary").first.click()
+    await pg.wait_for_timeout(300)
+    old = await pg.locator("#t-belts details.swm").first.inner_text()
+    check("analysed before 0.41.0, so it has no sweep map" in old and "MOTIONCAL_ANALYZE RUN=20261220-073200" in old
+          and await pg.locator("#t-belts canvas.swm-cv").count() == 0, "old result: the sweep map block says how to get one")
+    check("undefined" not in t and "NaN" not in t and "undefined" not in old, "old result: no stray text")
+    heads = await pg.locator("#t-belts .card table").last.locator("th").all_inner_texts()
+    check("Δ Hz read finer" not in [h.strip() for h in heads] and "Δ Hz" in [h.strip() for h in heads],
+          "old result: the pair table keeps its five columns")
+    # review of 0.41.0 (S4): "analysed before 0.41.0" was also said when a 0.41.0 analysis had failed to make the
+    # maps; and (S1) Klipper leaves the maps out while the printer moves. Three reasons, three sentences.
+    why = await pg.evaluate("""() => {const box = (results) => {const d = sweepMapBox({results}, "20270107-100009", [{axis: "x", chip: "adxl345", repeat: 1}]);
+        d.open = true; d.dispatchEvent(new Event("toggle")); const n = d.querySelector("[data-swm-none]"); return [n && n.dataset.swmNone, d.textContent]};
+      return [box({analysis_version: "0.41.0", sweep_maps: null, errors: ["sweep_maps: cannot reshape array"]}),
+              box({analysis_version: "0.41.0", sweep_maps: null, errors: []}),
+              box({analysis_version: "0.41.0", sweep_maps: null, sweep_maps_left_out: true}),
+              box({analysis_version: "0.40.3"})]}""")
+    check(why[0][0] == "failed" and "could not be made when this run was analysed (cannot reshape array)" in why[0][1]
+          and "before 0.41.0" not in why[0][1] and "MOTIONCAL_ANALYZE RUN=20270107-100009" in why[0][1]
+          and why[1][0] == "failed" and "analysed." in why[1][1] and "undefined" not in why[1][1],
+          "sweep map: a 0.41.0 analysis that failed to make the maps is not called 'before 0.41.0': %s" % why[0][1])
+    check(why[2][0] == "moving" and "left out while the printer is moving" in why[2][1] and "before 0.41.0" not in why[2][1]
+          and why[3][0] == "old" and "analysed before 0.41.0" in why[3][1], "sweep map: left out while moving, and a result from before 0.41.0, each say so")
+
+    # -- Input shaper tab: one call inside the axis card
+    await pg.click("nav button[data-tab=shaper]")
+    await pg.wait_for_timeout(1500)
+    await pg.locator("#t-shaper select").first.select_option(SHAPER)
+    await pg.wait_for_timeout(1500)
+    dets = pg.locator("#t-shaper details.swm")
+    check(await dets.count() == 2 and not await dets.first.evaluate("d => d.open"), "input shaper: a collapsed sweep map under each axis")
+    await dets.nth(0).locator("summary").click()
+    await dets.nth(1).locator("summary").click()
+    await pg.wait_for_timeout(500)
+    xsel = '#t-shaper canvas.swm-cv[data-swm="x|adxl345|1"]'
+    check(await pg.locator(xsel).count() == 1, "input shaper: the X sweep is drawn")
+    seconds = real["sweep_maps"]["a|adxl345|1"]["seconds"]
+    check("columns have no data" in await dets.nth(0).inner_text(), "missing samples: the map says how many columns are empty")
+    await pg.locator(xsel).scroll_into_view_if_needed()
+    box = await pg.locator(xsel).bounding_box()
+    check(abs(box["width"] - 760) < 1, "wide page: the map is drawn 760 px wide (%.0f)" % box["width"])
+    await pg.mouse.move(box["x"] + box["width"] * (46 + (41.5 / seconds) * 706) / 760., box["y"] + box["height"] * 0.5)
+    await pg.wait_for_timeout(200)
+    read = await dets.nth(0).locator(".swm-read").inner_text()
+    check("no data (samples missing in this stretch)" in read, "missing samples: the empty stripe is where they were lost (40 to 43 s): %s" % read)
+    check("No sweep map for this recording" in await dets.nth(1).inner_text(), "input shaper: an axis without a map says so")
+    if SHOTS:
+        await dets.nth(0).screenshot(path="%s/shaper-sweepmap.png" % SHOTS)
+    await pg.locator("#t-shaper select").first.select_option("20261218-090000")
+    await pg.wait_for_timeout(1500)
+    await pg.locator("#t-shaper details.swm summary").first.click()
+    await pg.wait_for_timeout(300)
+    check("analysed before 0.41.0" in await pg.locator("#t-shaper details.swm").first.inner_text(), "input shaper, old result: says how to get a map")
+
+    # -- the axes map card: mounting tilt
+    await pg.click("nav button[data-tab=overview]")
+    await pg.wait_for_timeout(2500)
+    tilt = pg.locator("#t-overview [data-tilt]")
+    txt = (await tilt.first.inner_text()) if await tilt.count() else ""
+    tl = real["axes"]["adxl345"]["tilt"]
+    check(await tilt.count() == 1 and ("Mounting tilt against the printer's axes: X %.1f° (± %.1f°), Y %.1f° (± %.1f°), Z %.1f° (worked out from X and Y)."
+                                       % (tl["axes"]["x"]["deg"], tl["axes"]["x"]["uncertainty_deg"], tl["axes"]["y"]["deg"],
+                                          tl["axes"]["y"]["uncertainty_deg"], tl["axes"]["z"]["deg"])) in txt
+          and "Every reading is within its ±: square as far as this test can tell." in txt and tl["square"]
+          and tl["axes"]["x"]["uncertainty_deg"] == 2.5 and tl["axes"]["x"]["noise_deg"] < 1.0, "axes map: the tilt line: %s" % txt)
+    check(abs(tl["axes"]["x"]["deg"] - 2.0) < 0.2 and abs(tl["axes"]["y"]["deg"] - 1.5) < 0.2 and not tl["matters"]
+          and await pg.locator("#t-overview [data-tilt-note]").count() == 0, "axes map: about 2 degrees on the real printer, no note")
+    card = await pg.evaluate("""() => axesHtml({chip: {result: "ok", current: "x, y, z", suggested: "x,y,z", change_needed: false, tilt: {
+        axes: {x: {deg: 9.4, uncertainty_deg: 0.5, computed: false}, y: {deg: 0.9, uncertainty_deg: 0.5, computed: false}, z: {deg: 9.4, computed: true}},
+        share: 0.163, matters: true, note: "the sensor sits tilted about 9° from the printer's axes, so up to 16 % of the motion along one axis shows up on another"}}})""")
+    check('data-tilt-note' in card and "The sensor sits tilted about 9°" in card and "Correct" in card and "undefined" not in card,
+          "axes map: a large tilt adds a note and leaves 'Correct' as it is")
+    check("At most 16 % of one axis' motion shows on another." in card and "square as far as" not in card, "axes map: a tilt outside its ± is not called square")
+    plain = await pg.evaluate("""() => axesHtml({chip: {result: "ok", current: "x, y, z", suggested: "x,y,z", change_needed: false}})""")
+    check("data-tilt" not in plain and "undefined" not in plain, "axes map, old result: no tilt line, nothing stray")
+    # 0.41.0: no map from noise. The three answers without a map, analysed by this version, as the card shows them
+    for kind, words in (("still", ["Neither the X nor the Y move was seen. The sensor did not see the toolhead move.", "mounted on the part that moves", "the right sensor"]),
+                        ("slow", ["Neither the X nor the Y move was seen. The 10 mm/s move is too slow", "AXES_SPEED, usually 60", "AXES_ACCEL, now 200 mm/s²"]),
+                        ("one", ["Only the X move was seen, not the Y move. A sensor that moves with one axis only cannot give the map for both", "was not checked"])):
+        none = await pg.evaluate("(r) => axesHtml({chip: r})", axes_unseen(kind))
+        check("No answer" in none and all(w in none for w in words) and not any(w in none for w in ("Correct", "Needs changing", "undefined", "NaN", "null")),
+              "axes map, %s: says why there is no map" % kind)
+    none = await pg.evaluate("""() => axesHtml({chip: {result: "unable to determine", reason: "two printer axes read on the same measured axis", suggested: null, warnings: []}})""")
+    check("No answer" in none and "the test could not tell the axes apart" in none and "two printer axes" not in none, "axes map, old result without a map: worded as before")
+    # review of 0.41.0: a toolhead that rocks when it speeds up reads as tilt (about 2 degrees on a square
+    # sensor in test signals) and the ± figure does not cover it; the help has to say so
+    axes_help = await pg.evaluate("() => HELP.ov_axes.h")
+    check("at least half its speed" in axes_help and "at least three times what the sensor's own noise" in axes_help and "Both limits are MotionCal's own choice" in axes_help
+          and "whose bed makes the Y moves" in axes_help, "axes map help: when a move counts as seen, and whose choice that is")
+    check("never below 2.5°" in axes_help and "rocks" in axes_help and "not as a promise" in axes_help and "MotionCal's own choice" in axes_help
+          and "surely" not in axes_help and "more than its ± above 5.7°" in axes_help,
+          "axes map help: says where the ± comes from and that it is no promise")
+    belt_help = await pg.evaluate("() => HELP.be_result.h")
+    check("Without the level difference" in belt_help and "not a better one" in belt_help and "Wobblescope's rule" in belt_help and "Read finer" in belt_help
+          and "does not enter the score" in belt_help and "3.4 %" in belt_help and "1.8 %" in belt_help and "MotionCal's own choice" in belt_help
+          and "not as a measurement of tension" in belt_help and "4 Hz" not in belt_help and "three times" not in belt_help and "full weight" not in belt_help,
+          "belt help: the rule, the second figure, the finer reading, and what the rating cannot tell")
+    swm_help = await pg.evaluate("() => HELP.sweep_map.h")
+    check("A short loss can be invisible here" in swm_help and "less than about a second" in swm_help and "line about lost samples" in swm_help,
+          "sweep map help: short losses may not show; the lost-samples line is the place to look")
+    check(errs == [], "no page errors %s" % (errs or ""))
+    await pg.close()
+
+
+async def on_a_phone(b, check):
+    """Review of 0.41.0 (S3): at phone width the sweep map was a 760 px picture shown 318 px wide, its 11 px labels
+    under 5 px. It is now drawn at the width it is shown at, times the screen's pixel ratio, and again on resize."""
+    ctx = await b.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_mobile=True, has_touch=True)
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append("pageerror: %s" % e))
+    pg.on("console", lambda m: m.type == "error" and "ERR_CONNECTION_REFUSED" not in m.text and errs.append(m.text))
+    await pg.goto(URL)
+    await pg.wait_for_timeout(2500)
+    await pg.evaluate("() => document.querySelector('nav button[data-tab=belts]').click()")
+    await pg.wait_for_timeout(1500)
+    await pg.locator("#t-belts select").first.select_option(REAL)
+    await pg.wait_for_timeout(1500)
+    await pg.locator("#t-belts details.swm summary").click()
+    a = '#t-belts canvas.swm-cv[data-swm="b|adxl345|1"]'
+    await pg.wait_for_selector(a)
+    await pg.wait_for_timeout(600)
+    SIZE = """(sel) => {const cv = document.querySelector(sel), b = cv.getBoundingClientRect();
+      return {w: b.width, h: b.height, pw: cv.width, ph: cv.height, dpr: window.devicePixelRatio, lw: cv._w, lh: cv._h,
+              over: document.documentElement.scrollWidth - window.innerWidth}}"""
+    INK = """(sel) => {const cv = document.querySelector(sel), dpr = cv._dpr, d = cv.getContext('2d').getImageData(0, 0, Math.round(40 * dpr), cv.height).data;
+      const bg = [d[0], d[1], d[2], d[3]]; let top = 1e9, bottom = -1, rows = new Set();
+      for (let i = 0; i < d.length; i += 4) {if (Math.abs(d[i] - bg[0]) + Math.abs(d[i + 1] - bg[1]) + Math.abs(d[i + 2] - bg[2]) + Math.abs(d[i + 3] - bg[3]) > 90)
+        rows.add(Math.floor(i / 4 / Math.round(40 * dpr)))}
+      const r = [...rows].sort((x, y) => x - y); let best = 0, run = 0; for (let k = 0; k < r.length; k++) {run = k && r[k] === r[k - 1] + 1 ? run + 1 : 1; best = Math.max(best, run)}
+      return best / dpr}"""
+    s = await pg.evaluate(SIZE, a)
+    check(s["dpr"] == 3 and s["w"] < 380 and abs(s["pw"] - round(s["lw"] * 3)) <= 1 and abs(s["lw"] - s["w"]) <= 1 and abs(s["lh"] - s["h"]) <= 1,
+          "phone: the map is drawn for the width it is shown at, times the pixel ratio (%.0f px shown, %d px drawn)" % (s["w"], s["pw"]))
+    check(s["h"] >= 170 and s["over"] <= 0, "phone: tall enough to read (%.0f px) and nothing runs off the page" % s["h"])
+    tall = await pg.evaluate(INK, a)
+    check(6.5 <= tall <= 12, "phone: the frequency labels are 11 px type on the screen (tallest run of ink %.1f CSS px)" % tall)
+    box = await pg.locator(a).bounding_box()
+    await pg.locator(a).scroll_into_view_if_needed()
+    box = await pg.locator(a).bounding_box()
+    await pg.locator(a).dispatch_event("pointermove", {"clientX": box["x"] + box["width"] * 0.5, "clientY": box["y"] + box["height"] * 0.3, "bubbles": True})
+    await pg.wait_for_timeout(200)
+    read = await pg.locator("#t-belts .swm-one .swm-read").first.inner_text()
+    check(read.startswith("At ") and " Hz: " in read, "phone: pointing at a cell still reads the right cell: %s" % read)
+    for theme in ("instrument", "machined", "clean"):
+        await pg.evaluate("setTheme('%s')" % theme)
+        await pg.wait_for_selector(a)
+        await pg.wait_for_timeout(500)
+        t = await pg.evaluate(SIZE, a)
+        lo, hi = await pg.evaluate(CSSRGB, "--inset"), await pg.evaluate(CSSRGB, "--s1")
+        strong = await pg.evaluate("""([sel, lo, hi]) => {const cv = document.querySelector(sel), dpr = cv._dpr, d = cv.getContext('2d').getImageData(
+            Math.round(50 * dpr), Math.round(10 * dpr), cv.width - Math.round(60 * dpr), cv.height - Math.round(34 * dpr)).data; let best = 0;
+          for (let i = 0; i < d.length; i += 4) {let s = 0, n = 0; for (let k = 0; k < 3; k++) {s += (d[i + k] - lo[k]) * (hi[k] - lo[k]); n += (hi[k] - lo[k]) ** 2} best = Math.max(best, s / n)}
+          return best}""", [a, lo, hi])
+        check(abs(t["pw"] - round(t["lw"] * 3)) <= 1 and strong > 0.9, "phone, %s: drawn sharp, the sweep line in the first series colour (%.2f)" % (theme, strong))
+        if SHOTS:
+            await pg.locator("#t-belts details.swm").screenshot(path="%s/belts-sweepmap-phone-%s.png" % (SHOTS, theme))
+    await pg.evaluate("setTheme('instrument')")
+    await pg.wait_for_selector(a)
+    await pg.wait_for_timeout(500)
+    # turned on its side: wider, and drawn again
+    await pg.set_viewport_size({"width": 844, "height": 390})
+    await pg.wait_for_timeout(800)
+    w = await pg.evaluate(SIZE, a)
+    check(w["w"] > s["w"] + 150 and abs(w["pw"] - round(w["lw"] * 3)) <= 1 and abs(w["lw"] - w["w"]) <= 1,
+          "phone turned: the map is drawn again for the new width (%.0f px shown, %d px drawn)" % (w["w"], w["pw"]))
+    check(errs == [], "phone: no page errors %s" % (errs or ""))
+    await ctx.close()
 
 
 async def main():
@@ -18,9 +453,13 @@ async def main():
         print(("ok   " if ok else "FAIL ") + what)
         if not ok:
             fails.append(what)
+    real = write_runs() if DATA else None
     async with async_playwright() as p:
         b = await p.chromium.launch(executable_path="/usr/bin/google-chrome",
                                     args=["--no-sandbox", "--no-proxy-server"])
+        if real:
+            await new_in_0410(b, check, real)
+            await on_a_phone(b, check)
         for scheme in ("light", "dark"):
             pg = await b.new_page(viewport={"width": 1240, "height": 900},
                                   color_scheme=scheme)
@@ -48,6 +487,15 @@ async def main():
             check("Cross-belt comparison" in t, scheme + ": cross-belt chart shown when rated")
             if SHOTS:
                 await pg.screenshot(path="%s/belts-agree-%s.png" % (SHOTS, scheme), full_page=True)
+            # -- the sensors kept different recordings of a repeated sweep: "the same sweeps" is not said
+            same = "All sensors recorded the same sweeps"
+            await pg.evaluate("""async () => {const d = await runData("20261220-073200"), s = d.results.belts_sensors;
+                window._bs = s; d.results.belts_sensors = Object.assign({}, s, {different_sweeps: true}); await renderBelts()}""")
+            t2 = await pg.locator("#beltSensors").inner_text()
+            await pg.evaluate("async () => {(await runData('20261220-073200')).results.belts_sensors = window._bs; await renderBelts()}")
+            check(same in t and same not in t2 and "undefined" not in t2 and "false" not in t2 and same in await pg.locator("#beltSensors").inner_text(),
+                  scheme + ": 'the same sweeps' is said only when it is true")
+            sel = pg.locator("#t-belts select").first
             # -- runs disagree
             await sel.select_option("20261220-071500")
             await pg.wait_for_timeout(1500)

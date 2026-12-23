@@ -63,6 +63,65 @@ async def main():
         check("the page says that looking changes nothing", "changes nothing on the printer" in intro)
         check("reading the report sent nothing to the printer", applied() == [], applied())
 
+        # 0.41.0: on CoreXY the X and Y motors' drivers are compared with each other
+        check("CoreXY pair: no card while the X and Y drivers are set alike",
+              await pg.locator("#drvPair").count() == 0)
+        drv("set=stepper_y:tbl=1,tpfd=0,intpol=1")
+        drv("set=stepper_x:intpol=0")
+        drv("current=stepper_y:1.2")
+        drv("microsteps=stepper_y:32")
+        await pg.evaluate("renderDrivers()")
+        await pg.wait_for_selector("#drvPair", timeout=15000)
+        pair = await pg.inner_text("#drvPair")
+        check("CoreXY pair: one warning card, above the motors' cards",
+              await pg.locator("#drvPair").count() == 1 and "Warning" in pair
+              and "The CoreXY motors' drivers are set differently" in pair
+              and await pg.evaluate("document.querySelector('#drvPair').compareDocumentPosition("
+                                    "document.querySelector('#t-drivers .drv-card')) & 4") == 4, pair[:300])
+        rows = await pg.evaluate("[...document.querySelectorAll('#drvPair table tr')].map(r=>[...r.children].map(c=>c.textContent.trim()))")
+        check("CoreXY pair: every difference in plain words, one column per motor",
+              rows == [["What differs", "stepper_x", "stepper_y"],
+                       ["Run current", "1.40 A", "1.20 A"],
+                       ["Microsteps", "16", "32"],
+                       ["Interpolation to 256 microsteps", "off", "on"],
+                       ["Chopper blank time (tbl)", "2", "1"],
+                       ["Passive fast decay (tpfd)", "4", "0"]], rows)
+        check("CoreXY pair: says why it matters on CoreXY",
+              "On CoreXY both motors drive both axes" in pair
+              and "can come from the drivers instead of the belts" in pair
+              and "undefined" not in pair and "NaN" not in pair and "null" not in pair, pair)
+        check("CoreXY pair: the card has its help", await pg.locator("#drvPair .hbtn").count() == 1)
+        await pg.click("#drvPair .hbtn")
+        await pg.wait_for_timeout(400)
+        helptext = await pg.evaluate("document.body.innerText")
+        check("CoreXY pair: the help says what is compared and that Cartesian printers are not checked",
+              "both motors drive both axes" in helptext and "MotionCal's own choice" in helptext
+              and "On a Cartesian printer each motor drives its own axis" in helptext)
+        await pg.click("#drvPair .hbtn")        # and close it again
+        check("CoreXY pair: reading it sent nothing to the printer", applied() == [], applied())
+        for t in ("machined", "clean", "instrument"):
+            await pg.evaluate("setTheme('%s')" % t)
+            await pg.wait_for_selector("#drvPair")
+            await pg.wait_for_timeout(400)
+            bad = await pg.evaluate("""[...document.querySelectorAll('#drvPair *')].filter(e=>{
+                const s=getComputedStyle(e);return e.children.length===0&&e.textContent.trim()&&s.color===s.backgroundColor}).length""")
+            check("CoreXY pair, %s: readable" % t, bad == 0, bad)
+            await pg.locator("#drvPair").screenshot(path=os.path.join(SHOTS, "drivers_pair_%s.png" % t))
+        drv("kin=cartesian")
+        await pg.evaluate("renderDrivers()")
+        await pg.wait_for_function("!document.querySelector('#drvPair')", timeout=15000)
+        check("Cartesian printer with the same differences: no warning",
+              await pg.locator("#drvPair").count() == 0
+              and await pg.locator("#t-drivers .drv-card").count() == 5)
+        drv("kin=corexy")
+        drv("set=stepper_y:tbl=2,tpfd=4,intpol=0")
+        drv("current=stepper_y:1.4")
+        drv("microsteps=stepper_y:16")
+        await pg.evaluate("renderDrivers()")
+        await pg.wait_for_function("!document.querySelector('#drvPair')", timeout=15000)
+        await pg.wait_for_selector(card("stepper_z1"))
+        check("CoreXY pair: gone again once the drivers are set alike", await pg.locator("#drvPair").count() == 0)
+
         # TMC2209 as the Voron 0.2 was found
         z = await pg.inner_text(card("stepper_z"))
         check("2209: two warnings and a hint counted", "2 warnings" in z and "1 hint" in z, z[:300])

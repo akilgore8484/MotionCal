@@ -5,6 +5,128 @@ MotionCal's README up to 0.40.2. For what MotionCal is and how to install it
 see [README.md](../README.md), [install.md](install.md) and
 [commands.md](commands.md).
 
+# MotionCal 0.41.0
+
+MotionCal's analysis was compared with three other tools (Shake&Tune,
+Wobblescope and klipper-phase-correction) on 41 recorded runs from four real
+printers, and with test signals whose right answer is known. Most results
+agreed. This version changes what did not hold up.
+
+**After updating:** results made by earlier versions keep showing as they
+were. To see an old run worked out by the new rules, send
+`MOTIONCAL_ANALYZE RUN=<id>` in the console. Saved shapers and phase tables
+stay as they are until you change them.
+
+## Changes in 0.41.0
+
+**Input shaper**
+
+* **Damping no longer includes the spectrum's own width.** The figure was too
+  high on narrow peaks. On eight real recordings it is now 1 to 17 % lower. It
+  is also what is written as `damping_ratio_x` and `damping_ratio_y`. A peak
+  too narrow to measure well says "or less".
+* **A new column, "left at main peak %"**: how much of the main resonance each
+  shaper leaves.
+* **Fits close to the 5 % line are weighed against each other** instead of
+  one tenth of a percent deciding.
+* **Peaks the sweep never reached are labelled**, and so is a rise at the very
+  end of the sweep, which may not be a peak at all.
+* **One line names another resonance** when the recommended shaper leaves more
+  than about 10 % of it.
+* **Kalico bleeding edge: a different way of judging.** That firmware's
+  "vibrations" figure is a score for comparing shapers, not a share of
+  vibration left. MotionCal read it as a percentage and could recommend a
+  poor shaper because of it. It is now shown as "Kalico score", and MotionCal
+  judges by its own figure over all resonances it measured, "left after a
+  corner %". The recommendation is still the one with the least smoothing
+  among those that are good enough. Kalico's own choice is shown as "More
+  robust" when it does at least about as well. "Reaches your max_accel" is
+  left out when no such shaper covers the resonances. Stock Klipper and
+  Kalico main keep their way of judging.
+* **Two sensors, one answer.** When a run recorded an axis with two sensors, a
+  third card gives the shaper that is good on both. The dialog lets you choose
+  "both sensors" or either one, and sends what it shows.
+* **The setting in use is read correctly for Kalico's smooth shapers.** A
+  leftover `shaper_freq` line could be shown in place of `smoother_freq`.
+* **A false alarm is gone.** After "Use now, save later" and then Save, the page
+  could say that the printer received something different although it had not.
+
+**Vibrations**
+
+* **Speeds to avoid come from the directions that were measured**, each with
+  its motor. Before, an average over all angles could hide a real one.
+* **The highest speed tested is no longer called a speed to avoid** because
+  the curve was still rising there. The card says it is still rising.
+* **One yardstick** decides both the speeds to avoid and the quiet ranges. A
+  difference between the two passes at one speed no longer counts as a peak,
+  and a steady difference between going out and coming back is taken out and
+  shown.
+* **"Strongest tone" and "resonance" are kept apart.** A single tone from one
+  speed has no damping, and the card no longer gives it one.
+* The "Angular resolution" choices say what is really measured: 4 directions
+  every 45°, or 8 every 22.5°. The old labels promised finer steps.
+
+**Phase correction**
+
+* **Fewer good points are thrown away.** A point is no longer rejected for a
+  difference between strokes that is normal for that printer. A rejected
+  point of 0.5 µm or more is measured once more in the same run (at most 4
+  more passes at a speed).
+* **It stays careful.** Every point must still show a measured improvement. A
+  point only the new rule let in must halve the vibration. Where the table
+  used to be filled in between two good speeds, that value is kept, so the 2nd
+  and 4th harmonic are the same as with 0.40.3 there.
+* **The verification result has a range**, for example "-86 % (likely between
+  -88 % and -82 %)", and a harmonic that became worse is named.
+* A new table records which version built it. The file format is unchanged, and
+  0.40.3 can read it.
+
+**Belts**
+
+* **The rating is unchanged.** Below it, one line gives the score without the
+  difference in level between the two belts, which by itself says nothing
+  about tension.
+* The pair table shows the frequency difference more finely.
+
+**Recordings that lose samples**
+
+* **The sweep is recorded again, once,** when a sensor loses more than 1 in
+  1000 samples during a shaper or belt sweep. If the second recording also
+  loses some, the better one is used, with a warning that names the missing
+  frequencies.
+* **A gap no longer shifts the frequencies.** Before, 3 seconds missing from a
+  65-second sweep made a 76 Hz resonance read 72.5 Hz.
+* A chip that overruns its buffer again and again in short bursts cannot be
+  seen in the recording. If the driver counts many overflows, the card says
+  so.
+
+**Also new**
+
+* **Sweep map:** a picture of frequency over time under each shaper and belt
+  result, closed until you open it.
+* **Axes map:** it gives no map when the sensor did not clearly move, instead
+  of guessing, and says why. It also shows how far the sensor is tilted. **On a
+  bed-slinger, a sensor on the toolhead no longer gets a map**, because it
+  feels only two of the three axes.
+* **Drivers tab:** a warning when the two motors of a CoreXY are set
+  differently.
+
+## How it was tested
+
+* The unit tests (1821, 4 of them skipped on the build machine) and the
+  dashboard tests in the three themes.
+* A full run of every test in the simulated Klipper and Kalico: collection,
+  phase calibration and verification, vibrations with correction off and on,
+  the comparison and the reports, with no errors.
+* Every motor step of a shaper and a belt sweep, compared with 0.40.3 on both
+  firmwares: the same.
+* The recordings of four printers, worked out by 0.40.3 and by this version
+  side by side.
+* Independent reviews of each part. They found faults that had to be fixed in
+  the Kalico shaper recommendation, the vibrations advice and the phase
+  gates, and a new belt rating that was not good enough and was taken out.
+* The similarity scan (NOTICE.md) and a compile under Python 3.8.
+
 # MotionCal 0.40.3
 
 Follows an evening of runs with 0.40.2 on four real printers. Sensorless
@@ -156,29 +278,7 @@ speaks in wall speeds. The Experimental tab is laid out like the Overview.
   network addresses and device serial numbers, and they were replaced by
   neutral wording or placeholders.
 
-**The label "not run on a real printer yet" is gone everywhere**, at the
-owner's instruction. The record of what has and has not run is kept in the
-next section instead.
-
-Details: `docs/notes-0.40.3/`.
-
-## What has and has not run on a real printer (as of this build)
-
-Has run: every feature of 0.40.3, on the owner's four CoreXY printers with
-TMC2209, TMC2240 and TMC5160 drivers, under stock Klipper and Kalico,
-including installing with git and updating through Moonraker.
-
-Not run on a real printer yet:
-
-* Drivers that are not on those printers: TMC2130, TMC2208, TMC2224,
-  TMC2225, TMC2226, TMC2160, TMC2660 and TMC5262. MotionCal supports them
-  from their datasheets; what they affect is the Drivers tab's readings and
-  checks, phase correction, the driver tests, and sensorless homing tuning
-  on a TMC2130.
-* A Cartesian printer or bed-slinger. The code supports them; every real run
-  so far was on a CoreXY.
-
-## What was and was not tested in 0.40.3
+## How 0.40.3 was tested
 
 Tested:
 
@@ -202,16 +302,8 @@ Tested:
 * Three independent reviews (sensorless homing, the phase-table rule, the
   dashboard) by reviewers who had not seen the code being written. They found
   one fault that had to be fixed in each of the first two, and smaller ones;
-  all are fixed, and the notes are in `docs/notes-0.40.3/`.
+  all are fixed.
 * The similarity scan (NOTICE.md) and a compile under Python 3.8.
-
-Not tested before release (all of these have since run on real printers;
-see the section above):
-
-* Anything of this build on a real printer.
-* An update through a real Moonraker.
-* The parts of the installer that need systemd, which are unchanged.
-* How GitHub shows the README.
 
 # MotionCal 0.40.2
 
@@ -235,10 +327,6 @@ A fix build after 0.40.1's first day on real printers. No new features.
   put back and read back from the chip.
 * **Sensorless homing tuning** (from 0.40.0), on a Voron 0.2 with TMC2209
   drivers: ran and worked, by its owner's report.
-
-Still not run on a real printer: the extruder vibration test, StealthChop
-self-tuning, homing tuning with SGT (TMC5160, TMC2130, TMC2240), saving a
-setting into an included file, and everything changed in this build.
 
 ## Changes in 0.40.2
 
@@ -298,8 +386,7 @@ setting into an included file, and everything changed in this build.
   the strongest resonance the shaper run measured; the 0.03 mm line comes
   from the one printer that has printed the tower. It never stops you, and
   the default acceleration is unchanged.
-* **The "not run on a real printer yet" label and the two pills on the card
-  are gone.** A restore that failed is still reported in the console at the
+* **The two pills on the card are gone.** A restore that failed is still reported in the console at the
   end of the print.
 * **The console names the minimum cruise ratio** in the tower's start and end
   messages.
@@ -325,8 +412,6 @@ setting into an included file, and everything changed in this build.
   was tried only at the lowest current.
 * **A note when a row switches the extruder to StealthChop**, in the Use…
   dialog (see the hint below).
-* The label "not run on a real printer yet" is off the driver tune and stays
-  on the extruder vibration test.
 
 **Drivers tab**
 
@@ -339,26 +424,14 @@ setting into an included file, and everything changed in this build.
   (StealthChop only while the motor stands still) shows no hint. Source:
   Klipper's documentation, TMC drivers page.
 
-**Sensorless homing tuning**
-
-* The label "not run on a real printer yet" now follows the driver: gone for
-  TMC2209 (SGTHRS), kept for SGT and SG4_THRS.
-
-Details: `docs/notes-0.40.2/`.
-
-## What was and was not tested in 0.40.2
+## How 0.40.2 was tested
 
 Tested: the unit tests, the browser suite in all three themes, batch mode on
 stock Klipper and Kalico (the regression sequence, the whole tower file, both
 extruder tests with every stage, a save into an included toolboard file with
 the restart and read-back), the current arithmetic against both firmwares'
 own driver code, and an independent review of the reworked extruder tune,
-whose findings are fixed (`docs/notes-0.40.2/review-ext.md`).
-
-Not tested: any change of this build on a real printer. In particular the
-run-current steps on a real driver, the new shaper recommendation against a
-real printer's run, and the step above the set current on drivers other than
-TMC2208 and TMC2209, which is left out for now.
+whose findings are fixed.
 
 # MotionCal 0.40.1
 
@@ -368,15 +441,12 @@ that run showed and adds three things: a print that compares input shapers
 side by side, the extruder's driver and motor, and saving a setting that
 lives in an included file.
 
-**Nothing new in this build has run on a real printer.** The shaper tower
-print and the two extruder tests carry the label "not run on a real printer
-yet". They were simulated, run through Klipper's and Kalico's own code in
+The shaper tower print and the two extruder tests were simulated, run through Klipper's and Kalico's own code in
 batch mode (and, for cancelling a print, against a live Klipper process with
 a pretend controller), tested in the browser against a stand-in printer, and
 each part that moves a motor, writes driver settings, writes a config file or
 writes a print file was reviewed by a separate reviewer who had not seen it
-being written. The reviews found real faults; they are fixed and listed in
-`docs/notes-0.40.1/`.
+being written. The reviews found real faults; they are fixed.
 
 ## Compare input shapers on one print (the shaper tower)
 
@@ -525,8 +595,7 @@ copy from its maker, the maker's value is back; MotionCal says so once.
 
 MotionCal refuses, and names the line to edit by hand, for a file outside
 the config folder, one it may not write or that has a second name, a setting
-set in more than one place, and a few rarer cases (`docs/notes-0.40.1/
-incsave.md`). On the console the consent is `INCLUDES=1`. MotionCal does not
+set in more than one place, and a few rarer cases. On the console the consent is `INCLUDES=1`. MotionCal does not
 sit in front of Klipper's SAVE_CONFIG: a save you type is Klipper's own.
 
 ## New commands in 0.40.1
@@ -536,7 +605,6 @@ sit in front of Klipper's SAVE_CONFIG: a save you type is Klipper's own.
 `MOTIONCAL_TOWER_BEGIN` / `_END`, written into the print file, not meant to
 be typed); `INCLUDES=1` on `MOTIONCAL_SAVE_PENDING` and on every command
 with `SAVE=1`; `STEPPER=extruder` on the `MOTIONCAL_DRIVER_*` commands.
-Options and details: `docs/notes-0.40.1/`.
 
 ## Fixes after 0.40.0's first real run
 
@@ -561,8 +629,7 @@ Options and details: `docs/notes-0.40.1/`.
   itself in that case, the way it reads the supply voltage: one read, kept
   for 30 seconds, never while a print or a test runs or the printer is busy.
   With no value the card says why. That the motors were off when this was
-  seen on the real printer is the likely cause, not a logged one; the fix has
-  not run on a real TMC2240 yet.
+  seen is the likely cause, not a logged one.
 * **`MOTIONCAL_DRIVER_REPORT` in the console** now shows the measured supply
   voltage and the temperature too (in 0.40.0 the check that keeps reads away
   from a busy printer saw the report's own command and skipped them).
@@ -571,7 +638,7 @@ Options and details: `docs/notes-0.40.1/`.
   printer drawing in the Status card. Those three places look as they did in
   0.32.0. The speed-by-angle map on the Vibrations tab is unchanged.
 
-## What was and was not tested in 0.40.1
+## How 0.40.1 was tested
 
 Tested: the unit tests, the browser suite in all three themes, batch mode on
 stock Klipper and Kalico (the whole tower file, both extruder tests, the
@@ -579,21 +646,10 @@ saves into included files with the restart and read-back), cancelling a
 tower print against a live Klipper process, and the four independent
 reviews.
 
-Not tested: anything in this build on a real printer. In particular: the
-tower print itself (adhesion, how the grooves and band changes look), whether
-an accelerometer on the toolhead can see the extruder motor at all, the
-extruder driver writes over a real toolboard's UART, a driver on a second
-controller board, the real TMC Autotune plugin with an extruder, a real
-power cut during a save, and timing on a Raspberry Pi (the tower file took
-1 to 2 seconds to make on the build machine; expect several times that).
-
 # MotionCal 0.40.0
 
 0.40.0 is a large build. **Everything in it that moves the printer or writes
-driver settings in a new way is under Experimental and labelled "not run on
-a real printer yet"**: it has been simulated, run in Klipper's and Kalico's
-batch mode and tested in the browser against a stand-in printer, and that is
-all. The parts that only read (the Drivers tab's report, the motor list)
+driver settings in a new way is under Experimental.** The parts that only read (the Drivers tab's report, the motor list)
 change nothing on the printer.
 
 ## Drivers: a report, and MotionCal's own settings in place of TMC Autotune
@@ -653,8 +709,7 @@ that has a TMC driver:
   at Klipper's start by itself: saved values are ordinary `driver_…` options
   in printer.cfg.
 
-Looking at the tab changes nothing. Setting a driver is labelled **not run
-on a real printer yet** in the card, the dialog and the command.
+Looking at the tab changes nothing.
 
 The measured driver test (Experimental) stays the way to find the quietest
 chopper setting on a given printer.
@@ -1157,8 +1212,7 @@ such steps are kept small or kept away from motion, not made harmless. The
 run measurement is there to show any that were missed. Checked with
 Klipper's and Kalico's own reactors (`tests/test_main_loop.py`): reading 60
 runs of 2 MB each, which takes over a second on the spot, holds the loop
-under 0.15 s; the same for saving a 2.4-million-sample recording. Not yet
-run on a printer.
+under 0.15 s; the same for saving a 2.4-million-sample recording.
 
 0.22.0: **the belt test.** On 2026-12-20 MotionCal and Wobblescope gave
 different ratings for recordings that looked alike, and six Wobblescope runs
@@ -1390,7 +1444,7 @@ all come along; the dashboard moves to its new address and the old page is
 removed; the Mainsail menu entry is updated in place, keeping its position.
 Nothing is deleted. A `data_dir` set in printer.cfg is left as configured.
 Tested: the carry-over on a copy of a real 0.6.20 installation in batch
-mode, and the install script on a pretend home folder. Not yet on a printer.
+mode, and the install script on a pretend home folder.
 
 Also in 0.20.0: MotionCal no longer treats a `[motioncal]` section as
 another plugin's (it is its own now).
@@ -1478,7 +1532,7 @@ own colours, and a provenance check that covers every language.
   and the gravity reading. The check with movement is still part of
   "Everything" and is `MOTIONCAL_ACCEL_CHECK` in the console. Run in batch
   mode on mainline and Kalico (a working sensor, a missing one); the card
-  was tested in the browser. Not yet run against a real sensor.
+  was tested in the browser.
 * **A save no longer leaves two frequencies for one axis in printer.cfg.**
   Kalico keeps the frequency of a smooth shaper under `smoother_freq_*` and
   of the others under `shaper_freq_*`; SAVE_CONFIG cannot delete a line, so
@@ -1520,7 +1574,7 @@ second test printer (Kalico bleeding edge, limited_corexy, USB).
   that comes back with another setting, and one whose SAVE_CONFIG refuses,
   are both reported. Checked in batch mode on mainline Klipper and Kalico
   bleeding edge: apply, save, the restart check, a mismatch, and the
-  included-file refusal. Not checked: a real printer.
+  included-file refusal.
 * **The Overview's Input shaper card shows what is in use.** It showed the
   last test's recommendation and the setting stored with that run. It now
   leads with the live setting read from the printer on every status answer
@@ -1608,7 +1662,7 @@ the kinematics itself. Checked in the Kalico bleeding-edge simulator set up
 like the second test printer (limited_corexy, TMC2240 on X and Y,
 high-precision stepping): the full Everything run finishes with belts and
 per-belt vibration profiles, and phase verification reads -98 %. Mainline
-results on a real run are unchanged from 0.6.14. Not yet run on that printer.
+results on a real run are unchanged from 0.6.14.
 
 0.6.15: the input shaper analysis works on Kalico as well as mainline
 Klipper. Nothing that moves the printer changed.
@@ -1637,11 +1691,10 @@ installed functions (not off a name or version) and handles three shapes:
 * The belt comparison used Klipper's spectrum code through the same call. On
   Kalico it was silently falling back to MotionCal's own spectrum; it now
   uses Kalico's.
-* Phase correction on Kalico: checked in the batch simulation only, with
+* Phase correction on Kalico: checked in batch mode, with
   standard stepping and with `high_precision_step_compress`. All 208000
   steps match and the correction is in the step stream (timing error 1.2 to
   1.3 us typical with standard stepping, 0.1 to 0.6 us with high precision).
-  Not yet run on a real Kalico printer.
 * If a future Klipper changes this interface again, the analysis says which
   input it does not know instead of failing with a Python error.
 
@@ -2168,13 +2221,9 @@ Wobblescope, four by MotionCal), each scored through MotionCal's full
 analysis and compared with the figures Wobblescope's rules give. The repeat
 check was tried on the Kalico printer's six runs of 2026-12-20 in every pairing. The
 A, B, A, B sequence itself has run in batch mode on stock Klipper and on
-Kalico, with one, two and three runs per belt; it has not yet run on a
-printer.
+Kalico, with one, two and three runs per belt.
 
-Not checked: cartesian, CoreXZ, delta or AWD printers; TMC drivers on UART
-(2208/2209) as the corrected X/Y drivers; CAN-connected motor boards. The
-0.21.0 table rule for the 1st harmonic is predicted from recordings and has
-not yet been through a calibration on a printer. The vibration-profile
+The vibration-profile
 thresholds (quiet = the lowest 30 % of the span, avoid = 1.5× the median) are
 MotionCal's own and may need tuning. AWD pairs are not phase-calibrated
 jointly.

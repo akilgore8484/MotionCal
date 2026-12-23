@@ -17,13 +17,18 @@ cmd_motor(): records which motor a driver runs, as a
 build() is pure (plain dicts in, plain dicts out); gather() and the cmd_*
 functions are the only parts that touch Klipper.
 
+pair_differences() (0.41.0, pure): on CoreXY the X and Y motors (and their
+AWD partners) both drive both axes, so their drivers should be set alike.
+Where they are not, the report carries one warning that lists what differs.
+On any other kinematics a difference is normal and nothing is said.
+
 This file may be distributed under the terms of the GNU GPLv3 license.
 """
 import logging
 import math
 import time
 
-from . import cfgsave, drivercalc, motors
+from . import cfgsave, drivercalc, kinematics, motors
 
 DEFAULT_VOLTAGE = 24.
 KIND_MOTOR = "motor"
@@ -133,11 +138,7 @@ def build(d):
     extra = [f for f in drivercalc.NOT_SAVEABLE if fl.get(f)]
     now = [{"field": f, "value": fl[f], "what": PLAIN.get(f, "")}
            for f in SHOW if f in fl and fl[f] is not None]
-    mode = None
-    if "en_spreadcycle" in fl or "en_pwm_mode" in fl:
-        mode = ("StealthChop" if drivercalc.stealth_in_use(dtype, fl) else
-                "SpreadCycle" + (", StealthChop at standstill"
-                                 if drivercalc.stealth_enabled(fl) else ""))
+    mode = chopper_mode(dtype, fl)
     counts = {k: sum(1 for f in found if f["level"] == k)
               for k in (drivercalc.WARN, drivercalc.NOTE, drivercalc.OK)}
     return {
@@ -177,6 +178,167 @@ def build(d):
                      "cannot_save": cannot_save,
                      "set_by_others": extra},
     }
+
+
+def chopper_mode(dtype, fl):
+    """'StealthChop', 'SpreadCycle' or 'SpreadCycle, StealthChop at
+    standstill'; None when the driver's mode fields could not be read."""
+    if "en_spreadcycle" in fl or "en_pwm_mode" in fl:
+        return ("StealthChop" if drivercalc.stealth_in_use(dtype, fl) else
+                "SpreadCycle" + (", StealthChop at standstill"
+                                 if drivercalc.stealth_enabled(fl) else ""))
+    return None
+
+
+# -- the two CoreXY motors against each other (0.41.0) -------------------------
+PAIR_CURRENT_A = 0.01       # run currents closer than this count as the same
+# chopper timing fields, in plain words
+PAIR_TIMING = (("toff", "chopper off time (toff)"),
+               ("tbl", "chopper blank time (tbl)"),
+               ("hstrt", "hysteresis start (hstrt)"),
+               ("hend", "hysteresis end (hend)"),
+               ("tpfd", "passive fast decay (tpfd)"))
+PAIR_WHY = ("On CoreXY both motors drive both axes: a move along X or Y "
+            "turns the two together, and a diagonal move turns one alone. "
+            "Motors that are driven differently pull and vibrate "
+            "differently, so the two diagonals stop behaving alike, and a "
+            "difference between the two belts in the belt test can come "
+            "from the drivers instead of the belts. Unless this is "
+            "intended, give these motors the same driver settings.")
+
+
+PAIR_STEALTH = "where StealthChop is used (tpwmthrs)"
+PAIR_CORE = ("type", "run_current", "microsteps", "interpolate", "mode")
+
+
+def stealth_range(d):
+    """Where a driver with StealthChop switched on uses it, in words: 'at
+    every speed', 'at standstill only', 'below 52 mm/s'. The register
+    (TPWMTHRS) holds a step time, not a speed: 0 is every speed, 1048575
+    standstill only. Where the speed cannot be worked out the register
+    value is named as what it is."""
+    v = int((d.get("fields") or {})["tpwmthrs"])
+    if v <= 0:
+        return "at every speed"
+    if v >= 0xfffff:
+        return "at standstill only"
+    try:
+        row = [x for x in drivercalc.speeds(d) if x["field"] == "tpwmthrs"]
+    except Exception:
+        row = []
+    if row and row[0].get("speed") is not None:
+        return "below " + row[0]["text"]
+    return "below a speed that could not be worked out (register value %d)" % v
+
+
+def is_xy_motor(name):
+    """stepper_x, stepper_y and their AWD partners (stepper_x1, ...)."""
+    n = str(name or "")
+    return n.startswith(("stepper_x", "stepper_y")) and (
+        n[9:] == "" or n[9:].isdigit())
+
+
+def _pair_facts(d):
+    """What is compared, as [(key, what, value shown)]; a value None is
+    left out of the comparison (the driver has no such field, or it could
+    not be read)."""
+    fl = d.get("fields") or {}
+    dtype = d.get("type")
+    run = d.get("run_current")
+    # one Klipper driver type stands for several chips ("TMC2209, TMC2226"):
+    # "or" here, so that a line naming two motors has one list, not two
+    out = [("type", "driver type",
+            (drivercalc.CHIPS.get(dtype, (dtype or "").upper())
+             or "").replace(", ", " or ") or None),
+           ("run_current", "run current",
+            "%.2f A" % run if isinstance(run, (int, float)) else None),
+           ("microsteps", "microsteps",
+            str(int(d["microsteps"])) if d.get("microsteps") else None),
+           ("interpolate", "interpolation to 256 microsteps",
+            None if fl.get("intpol") is None else
+            ("on" if fl["intpol"] else "off")),
+           ("mode", "chopper mode", chopper_mode(dtype, fl))]
+    # the speed limit of StealthChop only means something where it is on
+    out.append(("tpwmthrs", PAIR_STEALTH,
+                stealth_range(d) if drivercalc.stealth_enabled(fl)
+                and fl.get("tpwmthrs") is not None else None))
+    for f, what in PAIR_TIMING:
+        out.append((f, what, None if fl.get(f) is None else str(int(fl[f]))))
+    return out
+
+
+def pair_differences(kin, gathered, unread=()):
+    """The CoreXY motors' drivers against each other.
+
+    kin: the [printer] kinematics; gathered: {stepper: what gather() gives}
+    for the X/Y motors whose driver could be read; unread: X/Y motors
+    without a readable TMC driver. Returns None when there is nothing to
+    compare (not CoreXY, or fewer than two readable X/Y motors), else
+    {"motors", "differences": [{"key", "what", "values": {stepper: text},
+    "text"}], "level": "warn" or "ok", "title", "text", "why",
+    "not_compared"}. Run currents within PAIR_CURRENT_A count as equal;
+    a field that one of the drivers does not have is not compared (a
+    different driver type is itself listed)."""
+    if not kinematics.is_corexy(kin):
+        return None
+    names = sorted(n for n in gathered if is_xy_motor(n))
+    if len(names) < 2:
+        return None
+    facts = {n: _pair_facts(gathered[n]) for n in names}
+    diffs, compared, skipped = [], [], []
+    for i, (key, what, _) in enumerate(facts[names[0]]):
+        vals = {n: facts[n][i][2] for n in names}
+        if any(v is None for v in vals.values()):
+            # worth saying when some of the drivers have it and others do
+            # not, or when one of the main facts could not be read at all
+            if key in PAIR_CORE or any(v is not None for v in vals.values()):
+                skipped.append({"key": key, "what": what})
+            continue
+        compared.append((key, what))
+        if key == "run_current":
+            amps = [float(gathered[n]["run_current"]) for n in names]
+            same = max(amps) - min(amps) < PAIR_CURRENT_A
+        elif key == "tpwmthrs":     # the register itself, not its wording
+            same = len(set(int(gathered[n]["fields"]["tpwmthrs"])
+                           for n in names)) == 1
+        else:
+            same = len(set(vals.values())) == 1
+        if not same:
+            diffs.append({"key": key, "what": what, "values": vals,
+                          "text": "%s: %s" % (what, ", ".join(
+                              "%s %s" % (n, vals[n]) for n in names))})
+    who = " and ".join([", ".join(names[:-1]), names[-1]])
+    out = {"motors": names, "differences": diffs,
+           "not_compared": sorted(unread), "why": PAIR_WHY,
+           "compared": [k for k, _ in compared], "skipped": skipped}
+    left_out = (" Not compared, because not every one of these drivers has "
+                "it or it could not be read: %s." % ", ".join(
+                    x["what"] for x in skipped)) if skipped else ""
+    if diffs:
+        out.update(level=drivercalc.WARN,
+                   title="The CoreXY motors' drivers are set differently",
+                   text="%s differ in %s. %s" % (
+                       who, "; ".join(x["text"] for x in diffs), PAIR_WHY))
+    else:
+        timing = [k for k, _ in compared if k in dict(PAIR_TIMING)]
+        same = [w for k, w in compared if k not in dict(PAIR_TIMING)] + (
+            ["chopper timing (%s)" % ", ".join(timing)] if timing else [])
+        out.update(level=drivercalc.OK,
+                   title="The CoreXY motors' drivers are set alike"
+                         + (" as far as they could be compared" if skipped
+                            else ""),
+                   text="%s have the same %s.%s" % (
+                       who, " and ".join([", ".join(same[:-1]), same[-1]])
+                       if len(same) > 1 else "".join(same) or "settings",
+                       left_out))
+    return out
+
+
+def pair_text(pair):
+    """Lines for the console (nothing when the drivers are alike)."""
+    if not pair or pair.get("level") != drivercalc.WARN:
+        return []
+    return ["[warn] %s. %s" % (pair["title"], pair["text"])]
 
 
 def extruder_facts(d):
@@ -585,10 +747,11 @@ def report(ml, stepper=None, coolstep=None, hysteresis=False):
         if stepper not in names:
             raise ValueError("%s has no TMC driver MotionCal can read" % stepper)
         names = [stepper]
-    out = {}
+    out, got = {}, {}
     for n in names:
         try:
             d = gather(ml, n)
+            got[n] = d
             if coolstep is not None:
                 d["coolstep"] = bool(coolstep)
             d["hysteresis"] = bool(hysteresis)
@@ -602,10 +765,35 @@ def report(ml, stepper=None, coolstep=None, hysteresis=False):
         size = 0
     shown = steppers(ml)
     return {"order": names, "motors": out, "list_size": size,
+            # CoreXY: the X and Y motors' drivers against each other (0.41.0)
+            "pair": _pair(ml, got, stepper),
             "others": [n for n in sorted(((ml.info or {}).get("steppers") or {}))
                        if n not in shown],
             # extruder motors without a card, each with the reason (0.40.1)
             "not_covered": not_covered(ml)}
+
+
+def _pair(ml, got, stepper=None):
+    """pair_differences() for this printer, or None. Asked for one motor,
+    the comparison is still made when that motor is an X/Y motor."""
+    try:
+        info = ml.info or {}
+        if not kinematics.is_corexy(info.get("kinematics")):
+            return None
+        if stepper and not is_xy_motor(stepper):
+            return None
+        xy = [n for n in sorted(info.get("steppers") or {}) if is_xy_motor(n)]
+        facts = {}
+        for n in _readable(ml, xy):
+            try:
+                facts[n] = got[n] if n in got else gather(ml, n)
+            except Exception:       # that motor's own card says what failed
+                pass
+        return pair_differences(info.get("kinematics"), facts,
+                                [n for n in xy if n not in facts])
+    except Exception:
+        logging.exception("MotionCal: comparing the CoreXY drivers failed")
+        return None
 
 
 def cmd_report(ml, gcmd):
@@ -623,6 +811,7 @@ def cmd_report(ml, gcmd):
         lines += ["%s: %s" % (n, r["error"])] if r.get("error") else text(r)
     if not lines:
         lines = ["no motor with a TMC driver was found"]
+    lines += pair_text(rep.get("pair"))
     if not gcmd.get("STEPPER", None):
         for x in rep.get("not_covered") or []:
             lines.append("%s: not covered (%s)" % (x["name"], x["why"]))

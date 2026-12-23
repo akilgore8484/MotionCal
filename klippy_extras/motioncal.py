@@ -1619,7 +1619,8 @@ class MotionCal:
                     if t == "accel":
                         self._test_accel(gcmd, run_dir, center)
                     elif t.startswith("shaper_"):
-                        self._test_sweep(gcmd, run_dir, center, t.split("_")[1])
+                        self._test_sweep(gcmd, run_dir, center, t.split("_")[1],
+                                         meta=meta)
                     elif t == "belts":
                         if not kinematics.is_corexy(self.info["kinematics"]):
                             meta["warnings"].append("belts: CoreXY only, skipped")
@@ -1647,7 +1648,7 @@ class MotionCal:
                                 self.web.progress(i_sw / float(len(order)))
                                 self._stop_point()
                             self._test_sweep(gcmd, run_dir, bcenter, ax,
-                                             repeat=k, repeats=reps)
+                                             repeat=k, repeats=reps, meta=meta)
                     elif t in ("ringing", "bedmap", "tune", "limits"):
                         from motioncal import exp_tests
                         try:
@@ -2111,7 +2112,7 @@ class MotionCal:
         return min(starts) if starts else None
 
     def _test_sweep(self, gcmd, run_dir, center, axis, repeat=1, repeats=1,
-                    prefix="shaper", chips=None):
+                    prefix="shaper", chips=None, meta=None):
         th = self._toolhead()
         vmax, amax = self._cfg_limits()
         sp = self._sweep_params(gcmd, belts=axis in ("a", "b"))
@@ -2148,6 +2149,171 @@ class MotionCal:
                      ", travelling +-%.0f mm (%g mm/s^2, %g s)" % (
                          summary["max_excursion_mm"], sp["sweeping_accel"],
                          carrier) if carrier else ""))
+        self._sweep_takes(gcmd, run_dir, center, axis, repeat, prefix, sp,
+                          segs, summary, chips, label, meta)
+
+    # -- lost samples: record the sweep again, once (0.41.0) -----------------------
+    # A recording that lost samples in the middle reads every frequency low
+    # (the spectrum code takes the rate as samples / time span), and the
+    # frequencies swept during the gap were not measured at all. The analysis
+    # takes the gap out of the rate (analysis/checks.fill_gaps); what was not
+    # measured only a second recording can give. So: when a sensor's
+    # recording lost more than 1 sample in 1000 inside the sweep
+    # (sensors.sweep_loss), the sweep is made once more in the same run. A
+    # second recording that is complete for every sensor is used for all of
+    # them; otherwise each sensor keeps the recording that lost less. Once
+    # only: the second recording is never followed by a third. Many buffer
+    # overflows counted by the driver are said as a caution and never start
+    # a second recording.
+    def _sweep_takes(self, gcmd, run_dir, center, axis, repeat, prefix, sp,
+                     segs, summary, chips, label, meta=None):
+        args = (gcmd, run_dir, center, axis, repeat, sp, segs)
+        try:
+            first = self._sweep_take(*args, dict(summary), chips, label)
+        except MotionCalError as e:
+            # One sensor gave nothing and the run stops. What the sensors
+            # read before it recorded is stored first, as up to 0.40.3
+            # (which stored each sensor's recording as it was read).
+            if getattr(e, "take", None):
+                try:
+                    self._sweep_save(gcmd, run_dir, prefix, axis, repeat,
+                                     sp, center, e.take, None, "the test "
+                                     "stopped because another sensor gave "
+                                     "no samples, so the sweep was not "
+                                     "recorded again", meta)
+                except Exception:
+                    logging.exception("MotionCal: could not store the "
+                                      "recording of the sweep")
+            raise
+        bad = [k for k in first if k["loss"] and k["loss"]["serious"]]
+        second, why = None, None
+        if bad:
+            for k in bad:
+                self._msg(gcmd, "[%s] lost samples during this sweep: %s"
+                          % (k["chip"], k["loss"]["text"]))
+            if self.web.stop_requested:
+                why = ("the test was being stopped, so the sweep was not "
+                       "recorded again")
+            else:
+                self._msg(gcmd, "recording this sweep once more (once only): "
+                          "about %.0f s" % (summary["duration_s"] + 2.))
+                self.settle()
+                try:
+                    second = self._sweep_take(*args, dict(summary), chips,
+                                              label, again=True)
+                except MotionCalError as e:
+                    # the sensor gave nothing the second time: keep the first
+                    # (said once, per sensor, when it is stored)
+                    why = ("the second recording failed (%s), so the first "
+                           "is kept" % e)
+                except BaseException:
+                    # anything else stops the run; what was recorded is kept
+                    try:
+                        self._sweep_save(gcmd, run_dir, prefix, axis, repeat,
+                                         sp, center, first, None, "the second "
+                                         "recording was cut short", meta)
+                    except Exception:
+                        logging.exception("MotionCal: could not store the "
+                                          "first recording of the sweep")
+                    raise
+        self._sweep_save(gcmd, run_dir, prefix, axis, repeat, sp, center,
+                         first, second, why, meta)
+
+    @staticmethod
+    def _sweep_loss(s, client, sp, summary):
+        """What this recording lost, from its time stamps and the driver's
+        counters (a few ms of numpy; called in the worker thread). A failure
+        here must never stop a test: then nothing is said."""
+        try:
+            w = summary.get("window")
+            errors, overflows = sensors.counted(client, *(w or (None, None)))
+            return sensors.sweep_loss(
+                s[:, 0], window=w, fmin=sp["fmin"],
+                hz_per_sec=sp["hz_per_sec"], fmax=sp["fmax"], errors=errors,
+                overflows=overflows)
+        except Exception:
+            logging.exception("MotionCal: lost-sample check failed")
+            return None
+
+    def _sweep_save(self, gcmd, run_dir, prefix, axis, repeat, sp, center,
+                    first, second, why, meta):
+        """Store one recording per sensor: the first; of two, the second for
+        every sensor when it is complete for all of them, otherwise for
+        each sensor the one that lost less. How it was captured goes into the recording's own info
+        (for the analysis) and, when there was a serious loss, into the
+        run's meta under "sweep_repeats"."""
+        again = {k["chip"]: k for k in second or []}
+        # A second recording that is complete for every sensor is used for
+        # all of them, so that two sensors are analysed from the same sweep.
+        all2 = bool(again) and all(
+            k["chip"] in again and not (again[k["chip"]]["loss"] and
+                                        again[k["chip"]]["loss"]["serious"])
+            for k in first)
+        lossy = [k["chip"] for k in first
+                 if k["loss"] and k["loss"]["serious"]]
+        for k1 in first:
+            n, keep, cap = k1["chip"], k1, None
+            serious = bool(k1["loss"] and k1["loss"]["serious"])
+            k2 = again.get(n) if serious or all2 else None
+            if k2 is not None:
+                which = 2 if all2 else sensors.better(k1["loss"], k2["loss"])
+                keep, other = (k2, k1) if which == 2 else (k1, k2)
+                cap = {"repeated": True, "kept": which,
+                       "other": other["loss"], "lost": keep["loss"]}
+                if not serious:
+                    cap["with"] = lossy
+                    self._msg(gcmd, "[%s] the second recording is used for "
+                              "this sensor too, so that the sensors are "
+                              "analysed from the same sweep" % n)
+                elif keep["loss"] and keep["loss"]["serious"]:
+                    self._msg(gcmd, "[%s] the second recording lost samples "
+                              "too: %s. Keeping the %s, which lost less. %s"
+                              % (n, k2["loss"]["text"],
+                                 "second" if which == 2 else "first",
+                                 sensors.CARE[0].upper() + sensors.CARE[1:]))
+                else:
+                    self._msg(gcmd, "[%s] the second recording is complete; "
+                              "it is the one used" % n)
+            elif k1["loss"]:
+                cap = {"repeated": False, "kept": 1, "lost": k1["loss"]}
+                if serious:
+                    cap["not_repeated"] = why or ("the second recording "
+                                                  "gave nothing")
+                    self._msg(gcmd, "[%s] %s. %s" % (
+                        n, cap["not_repeated"],
+                        sensors.CARE[0].upper() + sensors.CARE[1:]))
+            if serious and meta is not None:
+                meta.setdefault("sweep_repeats", []).append({
+                    "axis": axis, "chip": n, "run": repeat,
+                    "repeated": k2 is not None,
+                    "kept": cap["kept"], "first": k1["loss"],
+                    "second": k2["loss"] if k2 is not None else None,
+                    "not_repeated": cap.get("not_repeated")})
+            many = sensors.overflow_text(keep["loss"])
+            if many:    # a caution only: never a reason to record again
+                self._msg(gcmd, "[%s] %s. %s%s" % (
+                    n, many, sensors.OVERFLOW_CHECK[0].upper(),
+                    sensors.OVERFLOW_CHECK[1:]))
+            s, info = keep["s"], {
+                "chip": n, "axis": axis, "repeat": repeat,
+                "accel_per_hz": sp["accel_per_hz"],
+                "hz_per_sec": sp["hz_per_sec"], "fmin": sp["fmin"],
+                "fmax": sp["fmax"], "plan": keep["plan"],
+                "point": [round(float(c), 1) for c in center]}
+            if cap:
+                info["capture"] = cap
+            self.offload(lambda s=s, n=n, info=info: runs.save_npz(
+                os.path.join(run_dir, runs.RAW, "%s_%s_%s%s.npz"
+                             % (prefix, axis, _safe(n),
+                                "_r%d" % repeat if repeat > 1 else "")),
+                {"t": s[:, 0], "xyz": s[:, 1:4].astype(np.float32)}, info))
+
+    def _sweep_take(self, gcmd, run_dir, center, axis, repeat, sp, segs,
+                    summary, chips, label, again=False):
+        """One recording of the sweep: [{"chip", "s": n x 4 samples, "plan":
+        this recording's summary, "loss": sensors.sweep_loss or None}]."""
+        th = self._toolhead()
+        vmax, _ = self._cfg_limits()
         d = np.array(DIRS[axis], dtype=float)
         d /= np.linalg.norm(d)
         self._move(center, sp["move_speed"])
@@ -2162,8 +2328,9 @@ class MotionCal:
         try:
             clients = [(n, o.start_internal_client()) for n, o in chips]
             # for the service's live drawing of this sweep
-            self.recording = {"id": "%s-%s-%d" % (os.path.basename(run_dir),
-                                                  axis, repeat),
+            self.recording = {"id": "%s-%s-%d%s" % (os.path.basename(run_dir),
+                                                    axis, repeat,
+                                                    "-again" if again else ""),
                               "kind": "sweep", "axis": axis, "label": label,
                               "chips": [n for n, _ in chips],
                               "direction": [float(d[0]), float(d[1]), 0.],
@@ -2251,23 +2418,21 @@ class MotionCal:
                 eng.resume_fine(paused)
         for _, c in clients:
             c.finish_measurements()
+        take = []
         for n, c in clients:
             # A sweep is some 400,000 samples per sensor. Turning them into
             # an array and writing them compressed took 5-19 s on a Pi 4,
-            # all of it on Klipper's main loop until 0.22.1.
+            # all of it on Klipper's main loop until 0.22.1. The look at the
+            # time stamps for lost samples (0.41.0) is done there too.
             s = self.offload(_samples, c)
             if len(s) < 1000:
-                raise MotionCalError("no samples from [%s]" % n)
-            self.offload(lambda s=s, n=n: runs.save_npz(
-                os.path.join(run_dir, runs.RAW, "%s_%s_%s%s.npz"
-                             % (prefix, axis, _safe(n),
-                                "_r%d" % repeat if repeat > 1 else "")),
-                {"t": s[:, 0], "xyz": s[:, 1:4].astype(np.float32)},
-                {"chip": n, "axis": axis, "repeat": repeat,
-                 "accel_per_hz": sp["accel_per_hz"],
-                 "hz_per_sec": sp["hz_per_sec"], "fmin": sp["fmin"],
-                 "fmax": sp["fmax"], "plan": summary,
-                 "point": [round(float(c), 1) for c in center]}))
+                e = MotionCalError("no samples from [%s]" % n)
+                e.take = take       # what the sensors before it recorded
+                raise e
+            take.append({"chip": n, "s": s, "plan": summary,
+                         "loss": self.offload(self._sweep_loss, s, c, sp,
+                                              summary)})
+        return take
 
     # -- motor survey ----------------------------------------------------------------
     def _motor_names(self, gcmd):
@@ -2791,7 +2956,9 @@ class MotionCal:
     def last_recommendation(self, axis):
         """The latest input shaper test's recommendation for an axis:
         MotionCal's recommended row (0.40.2: MZV first, never ZV), or for an
-        older result the firmware's own pick."""
+        older result the firmware's own pick. An axis recorded with two
+        sensors: the recommendation judged on both of them (0.41.0), which
+        is also what the dashboard's dialog starts on."""
         root = os.path.join(self.data_dir, "runs")
         try:
             names = sorted(os.listdir(root), reverse=True)
@@ -2805,7 +2972,13 @@ class MotionCal:
                 res = runs.read_json(p)
             except Exception:
                 continue
-            for e in ((res.get("shaper") or {}).get("tests") or []):
+            sh = res.get("shaper") or {}
+            both = (sh.get("both") or {}).get(axis) or {}
+            if (both.get("recommend") or {}).get("id"):
+                row = runs.shaper_pick.recommended_row(both)
+                if row:
+                    return row
+            for e in (sh.get("tests") or []):
                 if e.get("axis") == axis and e.get("recommended"):
                     return runs.shaper_pick.recommended_row(e)
         return None

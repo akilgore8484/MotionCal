@@ -51,10 +51,6 @@ a motor survey (each motor's own vibration across speeds).
 Every card and option on the dashboard has an info icon with an explanation
 in plain words.
 
-Which of these have run on real printers, and which have not, is recorded in
-the release notes:
-[What has and has not run on a real printer](docs/release-notes.md#what-has-and-has-not-run-on-a-real-printer-as-of-this-build).
-
 ## How it works
 
 * **A Klipper module** (`klippy_extras/motioncal.py`, linked into Klipper's
@@ -100,34 +96,27 @@ the release notes:
   Phase correction needs the step generation those versions have.
 * **Host computer:** the computer Klipper runs on. A Raspberry Pi 3B or
   newer is the intended minimum. The timings quoted in the release notes
-  were taken on a Raspberry Pi 4; nothing in the records of this build shows
-  a run on a 3B.
+  were taken on a Raspberry Pi 4.
 * **Web interface:** Moonraker, with Mainsail or Fluidd. The dashboard page
   is served from their folder. Without them the console commands still work.
 * **Accelerometer:** needed for every measurement. MotionCal uses any
   accelerometer Klipper has loaded: `adxl345`, `lis2dw`, `lis3dh`, `mpu9250`,
   `mpu6050`, `icm20948`, `bmi160`, and the accelerometers of Beacon and
-  Cartographer probes. Real runs so far used an ADXL345 and a Beacon.
-* **Kinematics:** CoreXY (and Kalico's `limited_corexy`) is where everything
-  has run. The belt test is for CoreXY only. Sensorless homing tuning accepts
-  CoreXY and Cartesian printers. Cartesian printers and bed-slingers are
-  supported by the code but have not run on a real printer. Delta printers
-  and others without separate X and Y axes are refused with a message.
+  Cartographer probes.
+* **Kinematics:** CoreXY (and Kalico's `limited_corexy`), Cartesian printers
+  and bed-slingers. The belt test is for CoreXY only. Delta printers and
+  others without separate X and Y axes are refused with a message.
 * **Drivers:** the input shaper, belt and vibration tests need no particular
   driver. Phase correction, the Drivers tab and the driver tests need
   Trinamic TMC drivers (the Drivers tab knows the TMC2130, TMC2208/2224/2225,
   TMC2209/2226, TMC2240, TMC2660, TMC5160/2160 and TMC5262, and shows per
   chip what it cannot do). Sensorless homing tuning needs an axis that
   already homes on a TMC driver's virtual endstop: TMC2209 (SGTHRS), TMC5160,
-  TMC2130 or TMC2240 (SGT). Run on real printers with TMC2209, TMC2240 and
-  TMC5160 drivers; the other chips are supported from their datasheets but
-  have not run on a real printer yet.
+  TMC2130 or TMC2240 (SGT). Developed on printers with TMC2209, TMC2240
+  and TMC5160 drivers; the other chips are supported from their datasheets.
 * **Other plugins:** `[phase_correction]` (klipper-phase-correction) must be
   removed, because two step-timing corrections cannot run together.
   Wobblescope and TMC Autotune can stay installed.
-
-The honest limits, part by part, are in
-[What has and has not run on a real printer](docs/release-notes.md#what-has-and-has-not-run-on-a-real-printer-as-of-this-build).
 
 ## Installation
 

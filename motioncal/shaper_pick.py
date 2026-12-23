@@ -29,7 +29,155 @@ report and the analysis can all use it.
 """
 
 GOOD_PCT = 5.0
-FAMILIES = (("MZV", ("mzv", "smooth_mzv")),
+
+# -- 0.41.0: the line is softened, and the main peak counts ---------------------
+# All four figures are MotionCal's own choice (development notes 0.41.0, SHAPER
+# has the recordings and test signals they were picked from).
+#
+# TIE_PCT: a fit within this many points of the line (4.5 to 5.5 %) is "on
+# the line": a small change in the measured damping moves it across. Such a
+# fit is neither taken nor passed over for that alone; it is compared with
+# the next type that is clearly under the line on what each leaves at the
+# main peak.
+TIE_PCT = 0.5
+# PEAK_BAND_PCT: "left at the main peak" is the shaper's own response to a
+# resonance at the main peak with the measured damping, averaged over the
+# peak's frequency -+ this many percent. The spectrum places a peak only to
+# about one bin (1.5 Hz), and two sensors on one printer differed by 0.3 to
+# 1.1 Hz; the band keeps such a difference from deciding anything.
+PEAK_BAND_PCT = 2.0
+# PEAK_TIE_BY: among fits on the line, a later type is preferred only when
+# it leaves at least this many points less at the main peak.
+PEAK_TIE_BY = 1.0
+# PEAK_LOT: more than this at the main peak is "a lot". EI-type shapers are
+# built to leave up to 5 % across their band (an EI or SMOOTH_EI sitting on
+# the peak reads 4.8 to 5.1), so the level is above that, with a margin. On
+# the eight real recordings of the 0.41.0 cross-check the rows MotionCal
+# 0.40.3 would recommend read 0.9, 1.6, 3.5, 3.8, 4.0 | 7.3, 10.8, 15.4.
+PEAK_LOT = 6.0
+# PEAK_MUCH_LESS: "much less" at the main peak is this share or less of
+# what the other row leaves (half).
+PEAK_MUCH_LESS = 0.5
+
+
+def default_policy():
+    """The figures the recommendation works with, as one dict so that a
+    firmware-specific set can be put in its place (see shaper_fit.policy_for).
+
+    peak_cap: None, or a percentage; a fit that leaves more than this at the
+    main peak is then never "good enough", whatever the firmware's own
+    figure says. Off (None) in 0.41.0. It must stay off for stock Klipper:
+    EI-type fits read 5 to 7.6 % by design when the peak is at the edge of
+    their band (0.41.0 Kalico investigation, risk 3).
+
+    recommended, robust, max_accel: None, or a function that takes the place
+    of shaper_fit.choose_recommended / choose_robust / choose_max_accel
+    (same arguments, same return values): how the three main rows are
+    chosen and worded."""
+    return {"tie_pct": TIE_PCT, "peak_tie_by": PEAK_TIE_BY,
+            "peak_lot": PEAK_LOT, "peak_much_less": PEAK_MUCH_LESS,
+            "peak_cap": None, "recommended": None, "robust": None,
+            "max_accel": None, "figure": "share", "rule": None}
+
+
+# -- 0.41.0, second round: a firmware whose own figure is a score ---------------
+# Kalico bleeding edge scores shapers with an estimate of its own (the
+# largest backward speed after a position step) and a weighting of its own.
+# Its code says of the result: "these are not true remaining vibrations, but
+# rather just a score to compare different shapers". The 0.41.0 investigation
+# confirmed it on test signals with a known answer (rows scored 0.00 left 3
+# to 6 %, rows scored 3.4 to 4.9 left 13 to 20 %), and found that Kalico's
+# own overall pick is sound while its fits of the classic types can sit far
+# from the main resonance. So on such a firmware (shaper_fit.policy_for
+# reads it off the installed code):
+#
+# * the firmware's figure is called a score and is never held against the
+#   5 % line or worded as "leaves N %" (a policy with "figure": "score");
+# * good enough = GOOD_PCT or less left after a corner, MotionCal's own
+#   figure over all the resonances the sweep passed through (third round,
+#   below; the second round judged by the main peak alone). Fits up to
+#   TIE_PCT above the line count only when none is at it or under it;
+# * recommended = of the good-enough fits of the listed types, the one with
+#   the least smoothing (the owner's decision: "keep kalico working the same
+#   as stock klipper - least smoothing");
+# * "More robust" = the firmware's own pick, unless it leaves clearly more
+#   than the recommended row;
+# * "Reaches your max_accel" is chosen by the same figure and is offered
+#   only when it leaves ACCEL_PEAK_MAX or less.
+#
+# ACCEL_PEAK_MAX: twice the line. MotionCal's own choice; the investigation
+# only saw the four rows 0.40.3 offered on the owner's printer, which leave
+# 11 to 56 % at the main peak.
+ACCEL_PEAK_MAX = 10.0
+RULE_LEAST_SMOOTHING = "least_smoothing"
+ZV_FAMILY = frozenset(("zv", "smooth_zv"))
+LIMITED = frozenset(("smooth_zvd_ei", "smooth_si"))
+
+# -- 0.41.0, third round: every resonance counts ("left after a corner") --------
+# An independent review of the second round showed that one peak is not
+# enough to judge by: with a second resonance, above all one BELOW the main
+# peak, a fit can leave 2 % at the main peak and 25 to 48 % of the ringing.
+# So on a firmware whose figure is a score each fit is judged at every peak
+# the sweep passed through, each weighted by how much of the ringing after a
+# corner that resonance makes (analysis/shaper_fit.py, ringing_peaks, where
+# the weight is derived). The figures below are MotionCal's own choices
+# (development notes 0.41.0, SHAPER3).
+#
+# OWN_PICK_BY: the firmware's own pick takes the place of the fit with the
+#   least smoothing only when it leaves no more than that one plus this many
+#   points, and it is "More robust" only within the same margin.
+OWN_PICK_BY = 1.0
+# OUT_OF_REACH: a resonance of which every fit leaves more than this many
+#   percent (the printer rocking on its table at 10 Hz, say) says nothing
+#   about which shaper to take. It is left out of the figure and named.
+OUT_OF_REACH = 66.7
+# BOTH_SCORE_MAX: with two sensors on one axis, a fit that the firmware
+#   itself scores above this on either recording is not a candidate.
+BOTH_SCORE_MAX = 5.0
+# OTHER_PEAK_PCT: when the recommended row leaves more than this at another
+#   resonance of the sweep, one line says so (every firmware; it changes no
+#   recommendation). OTHER_PEAK_SHARE: "another resonance" is a significant
+#   peak, or a smaller one that makes at least this share of the ringing.
+OTHER_PEAK_PCT = 10.0
+OTHER_PEAK_SHARE = 0.10
+
+
+def left_words(entry):
+    """What the deciding figure of this stored result is called in a
+    sentence: "after a corner" (third round) or "at the main peak"."""
+    return "after a corner" if (entry or {}).get("after_corner") \
+        else "at the main peak"
+
+
+def is_score(entry):
+    """True when the firmware's figure in this stored shaper result (or
+    policy) is a score and not a share of the vibration. Results made before
+    0.41.0 do not say; they are read as before."""
+    return bool(entry) and entry.get("figure") == "score"
+
+
+def figure_who(entry):
+    return ("Kalico" if str((entry or {}).get("fitted_by") or "")
+            .startswith("kalico") else "Firmware")
+
+
+def figure_head(entry):
+    """The heading of the firmware's column for one stored result."""
+    return ("%s score" % figure_who(entry)) if is_score(entry) \
+        else "vibrations %"
+
+
+def limited_note(name):
+    """For a main row of a type Kalico's documentation says little about
+    (it can be Kalico's own pick): the caution, without "not recommended"."""
+    n = base_type(name)
+    if n in LIMITED:
+        return ("Kalico's documentation says documentation and use cases "
+                "for %s are currently limited." % n.upper())
+    return None
+
+
+FAMILIES =(("MZV", ("mzv", "smooth_mzv")),
             ("EI", ("ei", "smooth_ei")),
             ("2HUMP_EI", ("2hump_ei", "smooth_2hump_ei")),
             ("3HUMP_EI", ("3hump_ei",)))
@@ -92,3 +240,127 @@ def firmware_differs(entry):
     if fp and not fp.get("same") and (entry.get("recommend") or {}).get("id"):
         return fp
     return None
+
+
+# -- 0.41.0, second round: one answer from two sensors on one axis --------------
+# AGREE_BINS: two sensors on one toolhead "agree" on the main peak when their
+# peak frequencies differ by this many frequency steps of the spectrum or
+# less (the coarser of the two; about 1.5 Hz a step at 3.2 kHz, so about
+# 2.3 Hz). A spectrum places a peak to the nearest step, so the same
+# resonance can read a whole step apart on two sensors for that reason
+# alone; half a step more is the margin. On the owner's printer the two
+# sensors read 0.3 Hz (X) and 1.1 Hz (Y) apart. MotionCal's own choice.
+AGREE_BINS = 1.5
+
+
+def both_label(chips):
+    """"both sensors (adxl345 + beacon)"; more than two: "all 3 sensors"."""
+    chips = list(chips or [])
+    return "%s (%s)" % ("both sensors" if len(chips) == 2
+                        else "all %d sensors" % len(chips), " + ".join(chips))
+
+
+# -- words for the firmware's figure (summary lines, report) -------------------
+def figure_words(entry, row):
+    """One row's figures in words: "1.0% vibration (4.0% left at the main
+    peak)", or, where the firmware's figure is a score, "4.0% left at the
+    main peak (Kalico score 0.97)"."""
+    v, p = row.get("vibrations_pct"), row.get("at_peak_pct")
+    if is_score(entry):
+        s = "%s %.2f" % (figure_head(entry), v) if v is not None else ""
+        c = row.get("after_corner_pct")
+        if c is not None:
+            return "%.1f%% left after a corner%s%s" % (
+                c, ", %.1f%% at the main peak" % p if p is not None else "",
+                " (%s)" % s if s else "")
+        if p is None:
+            return s or "no figure"
+        return "%.1f%% left at the main peak%s" % (p, " (%s)" % s if s else "")
+    return "%.1f%% vibration%s" % (
+        v, " (%.1f%% left at the main peak)" % p if p is not None else "")
+
+
+def figure_short(entry, value):
+    """The firmware's figure alone: "1.0%", or "Kalico score 0.97"."""
+    if is_score(entry):
+        return "%s %.2f" % (figure_head(entry), value)
+    return "%.1f%%" % value
+
+
+def figure_cell(entry, value):
+    """The firmware's figure for a table cell (no unit; the heading has
+    it): one decimal for a share, two for a score."""
+    if value is None:
+        return None
+    return "%.2f" % value if is_score(entry) else "%.1f" % value
+
+
+def rule_words(entry):
+    """What MotionCal recommends on this result's firmware, for one line of
+    the summary."""
+    rr = (entry or {}).get("recommend") or {}
+    if rr.get("rule") == RULE_LEAST_SMOOTHING:
+        return ("the fit of MZV, EI, 2HUMP_EI, 3HUMP_EI or a smooth version "
+                "that leaves %g %% or less %s with the least "
+                "smoothing, and never ZV (%s's figure is a score, not the "
+                "vibration left)" % (GOOD_PCT, left_words(entry),
+                                     figure_who(entry)))
+    return ("the first of MZV, EI, 2HUMP_EI, 3HUMP_EI that leaves 5 % "
+            "vibration or less, and never ZV")
+
+
+def both_lines(axis, b):
+    """Summary lines for one axis' result from two sensors
+    (results.shaper.both[axis]); [] when it has no recommendation."""
+    if not b or not (b.get("recommend") or {}).get("id"):
+        return []
+    rec = recommended_row(b)
+    if not rec:
+        return []
+    chips = b.get("chips") or [s["chip"] for s in b.get("sensors") or []]
+    head = "Shaper %s (%s: %s)" % (
+        str(axis).upper(), "both sensors" if len(chips) == 2
+        else "all %d sensors" % len(chips), " + ".join(chips))
+    out = ["%s: recommended %s %.1f Hz, %s, smoothing %.3f, max_accel %d "
+           "(each figure the worse of the sensors'); damping %s" % (
+               head, str(rec["shaper"]).upper(), rec["freq"],
+               figure_words(b, rec), rec["smoothing"], rec["max_accel"],
+               damping_words(b))]
+    for n in list(b.get("notes") or []) + extra_lines(b):
+        out.append("%s: %s" % (head, n[:1].lower() + n[1:].rstrip(".")
+                               .replace(u"mm/s\u00b2", "mm/s^2")))
+    return out
+
+
+def damping_words(entry):
+    """The design damping of a result: "0.066", "0.037 or less" when it is
+    only an upper bound (a peak too narrow to measure), "-" without one."""
+    z = (entry or {}).get("damping")
+    if not z:
+        return "-"
+    return "%.3f%s" % (z, " or less" if damping_bound(entry) else "")
+
+
+def damping_bound(entry):
+    """True when the damping of this result is an upper bound: the peak it
+    was read from is narrower than the spectrum's own line (0.41.0)."""
+    e = entry or {}
+    if e.get("sensors"):
+        return any(s.get("damping_bound") for s in e["sensors"])
+    return (e.get("damping_detail") or {}).get("resolved") is False
+
+
+def extra_lines(entry):
+    """0.41.0, third round: the plain sentences beside a recommendation:
+    another resonance the row leaves, one no shaper reaches, the setting
+    the printer already has, fits left out for their score."""
+    rr = (entry or {}).get("recommend") or {}
+    out = [(rr.get(k) or {}).get("text") for k in
+           ("other_peak", "out_of_reach", "keep", "left_out")]
+    return [t for t in out if t]
+
+
+UNKNOWN_FIGURE = (
+    "MotionCal could not tell what this firmware's own figure for a shaper "
+    "means. To be on the safe side it is treated as a score, not as the "
+    "share of vibration left, and does not decide anything here.")

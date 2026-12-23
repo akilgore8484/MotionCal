@@ -2,7 +2,7 @@
 
 A shaper result now carries a recommendation (results: `recommend` per axis
 test, and per option `tier`, `role`, `why`, `caution`; see
-docs/notes-0.40.2/). The page shows the main rows only (Recommended, More
+0.40.2's development notes). The page shows the main rows only (Recommended, More
 robust, Reaches your max_accel) until "Show all shapers" is pressed, selects
 the recommended row itself and never a ZV kind, and keeps a row chosen or
 ticked in the full list in view after "Show fewer".

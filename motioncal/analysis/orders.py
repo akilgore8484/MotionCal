@@ -25,6 +25,21 @@ NOISE_ORDERS = (1.25, 1.5, 1.75, 2.25, 2.5, 2.75, 3.25, 3.5, 3.75, 4.5, 5.5,
 # carrying an alias), scaled to RMS: for Gaussian noise |lock-in| is
 # Rayleigh distributed and RMS / median = 1 / sqrt(ln 2) = 1.2011.
 RAYLEIGH_RMS_OVER_MEDIAN = 1.2011
+# Orders next to a harmonic (h - 0.5 .. h + 0.5, the harmonic itself left
+# out): the noise the measurement carries right where that harmonic is read
+# (0.41.0, for phase calibration; see motioncal/phase/calibrate.py). The noise
+# of a real printer is not the same at every frequency: a frame resonance or
+# a fan next to one harmonic disturbs that harmonic and not the others, and
+# the one figure above (a median over orders 1.25 to 7.5) cannot show it.
+NEAR_OFFSETS = (0.25, 0.375, 0.5)
+# The largest of those readings is left out before they are combined (see
+# near_level). A steady tone that is not the motor's (a fan, a ringing frame
+# mode) sitting on ONE of the orders next to a harmonic does not disturb the
+# harmonic, but with all readings in the figure it made the figure 60 to 95
+# times the real scatter of the harmonic (0.41.0 review, time-domain test),
+# and a figure that large switches the calibration's residual gate off.
+# Broad noise (a resonance that raises all the neighbours) stays in.
+NEAR_DROP = 1
 FMAX_FRACTION = 0.375     # usable band of a 3.2 kHz accelerometer (~1.2 kHz)
 SPEED_TOLERANCE = 0.02    # cruise = within 2 % of the target speed
 TRIM = 0.1                # drop 10 % of the cruise at each end
@@ -118,15 +133,50 @@ def alias_hits(h, fe, fs, periods):
     return hits
 
 
+def near_orders(h, fe, fs, periods, fmax):
+    """The orders next to harmonic h used for its own noise figure: inside
+    the usable band, and not one an aliased motor harmonic lands on (unless
+    that leaves fewer than three)."""
+    qs = [h + s * o for o in NEAR_OFFSETS for s in (-1., 1.)]
+    qs = [q for q in qs if q > 0 and q * fe <= fmax]
+    clean = [q for q in qs if not alias_hits(q, fe, fs, periods)]
+    return clean if len(clean) >= 3 else qs
+
+
+def near_level(readings):
+    """One noise figure (RMS scale) from the lock-in sizes |c| at the orders
+    next to a harmonic: the largest is left out (NEAR_DROP), and the RMS of
+    the rest is scaled so that even noise still reads its true RMS.
+
+    The scale is exact for Gaussian noise: |c|^2 is then exponentially
+    distributed, and the mean of the n - 1 smallest of n such values is
+    (n - H_n) / (n - 1) of their common mean, H_n = 1 + 1/2 + ... + 1/n
+    (six orders: 0.71, scale 1.187). With fewer than three readings nothing
+    is left out. One tone on one neighbouring order is taken out whole; two
+    tones, or noise that is high on all the neighbours, stay in."""
+    v = sorted(float(x) for x in readings)
+    n = len(v)
+    if n == 0:
+        return 0.0
+    if n < 3 or not NEAR_DROP:
+        return math.sqrt(sum(x * x for x in v) / n)
+    kept = v[:n - 1]
+    h_n = sum(1.0 / k for k in range(1, n + 1))
+    return math.sqrt(sum(x * x for x in kept) / (n - h_n))
+
+
 def analyze_stroke(t, xyz, mcu_pos, *, step_dist, period_steps, u_xy, speed,
                    sign, phase_offset=0, harmonics=HARMONICS,
-                   fmax_fraction=FMAX_FRACTION):
+                   fmax_fraction=FMAX_FRACTION, near_noise=False):
     """Measure the motor harmonics in one direction of one recorded stroke.
 
     t: sample times (s); xyz: (n,3) acceleration in printer axes (mm/s^2);
     mcu_pos: the measured stepper's MCU position at each sample;
     u_xy: toolhead displacement per mm of this motor (x, y);
     speed: motor speed (mm/s); sign: +1 / -1 motor direction.
+    near_noise: also give, per measured harmonic, the noise along the motor
+    direction at the orders next to it ("noise_near": {str(h): mm/s^2 RMS},
+    see near_level).
     """
     t = np.asarray(t, dtype=float)
     xyz = np.asarray(xyz, dtype=float)
@@ -199,4 +249,15 @@ def analyze_stroke(t, xyz, mcu_pos, *, step_dist, period_steps, u_xy, speed,
                noise_accel=noise_acc,
                snr=float(rss["along"] / noise_um["along"])
                if noise_um["along"] else None)
+    if near_noise:
+        near = {}
+        for h in meas:
+            qs = near_orders(h, fe, fs, periods, fmax)
+            c = lockin(sig["along"], theta, qs) if qs else {}
+            # an RMS (noise that is high all around the harmonic belongs
+            # in the figure) with the single largest reading left out (a
+            # tone on one neighbouring order does not)
+            near[str(h)] = (near_level([abs(c[q]) for q in qs]) if qs
+                            else noise_acc["along"])
+        out["noise_near"] = near
     return out

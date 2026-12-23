@@ -64,9 +64,31 @@ UNITS = (
     + [U("mock", [T("autorefresh")], env={"MOCK_NEW_RUN": "20261218-072517"}),
        # the short list of shapers and "Show all shapers" (0.40.2); writes its own runs into the copy
        U("mock", [T("shaper_view", args=("{data}",))]),
+       # 0.41.0: the main-peak column, the corrected damping, peaks the sweep never passed through,
+       # and results without those fields; writes its own runs into the copy
+       U("mock", [T("shaper_041", args=("{data}",))]),
+       # 0.41.0: a printer on Kalico's bleeding-edge branch ("Kalico score", the least-smoothing rule,
+       # Kalico's own pick as "More robust"), the same printer as stored before, and stock Klipper;
+       # writes its own runs into the copy
+       U("mock", [T("shaper_kalico", args=("{data}",))]),
+       # 0.41.0: one answer from two sensors on an axis (its own card, "Use…", the dialog takes it),
+       # sensors that disagree, a two-sensor run stored before, one sensor; writes its own runs into the copy
+       U("mock", [T("shaper_both", args=("{data}",))]),
+       # 0.41.0: "left after a corner", the dialog's choice between both sensors and one of them, the lines
+       # beside a recommendation; writes its own runs into the copy
+       U("mock", [T("shaper_ringing", args=("{data}",))]),
+       # 0.41.0: speeds to avoid per measured direction, "still rising", "too narrow to measure";
+       # writes its own runs into the copy
+       U("mock", [T("vib_view", args=("{data}",))]),
        U("mock2", [T("phase_view", args=("{data}",))]),
+       # 0.41.0: the headline's range, a harmonic made worse, points measured twice; and results
+       # without those fields; writes its own runs into the copy
+       U("mock2", [T("phase_041", args=("{data}",))]),
        U("mock2", [T("history_view")]),
-       U("mock3", [T("belts_view")]),
+       # 0.41.0: also the level rule, the sweep maps and the mounting tilt; writes its own runs into the copy
+       U("mock3", [T("belts_view", args=("", "{data}"))]),
+       # 0.41.0: the line about lost samples on the shaper and belt cards; writes its own run into the copy
+       U("mock3", [T("capture_view", args=("{data}",))]),
        U("mock3", [T("run_files")]),
        U("mock4", [T("exp_apply")], clean=M4),
        # StealthChop tuning: with motors in StealthChop, and with none (the tile is greyed out)

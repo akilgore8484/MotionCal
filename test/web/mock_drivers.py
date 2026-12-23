@@ -151,8 +151,18 @@ def _temperature(name):
         _ML, _TMC[name], _TMC[name].fields, status, b["type"])
 
 
+KINEMATICS = ["corexy"]     # /mock/drv?kin=cartesian makes it another printer
+
+
 def control(q):
-    """/mock/drv?enable=NAME|all|none&busy=1|0&clock2660=HZ"""
+    """/mock/drv?enable=NAME|all|none&busy=1|0&clock2660=HZ&kin=NAME
+    &set=NAME:field=value,...&current=NAME:amps&microsteps=NAME:n"""
+    if q.get("kin"):
+        KINEMATICS[0] = q["kin"]
+    for key, cast in (("current", float), ("microsteps", int)):
+        if q.get(key):                  # current=stepper_y:1.2
+            name, _, v = q[key].partition(":")
+            BASE[name]["run_current" if key == "current" else key] = cast(v)
     if "enable" in q:
         v = q["enable"]
         ENABLED.clear()
@@ -235,7 +245,15 @@ def report(driver, autotune, data_dir, stepper=None, coolstep=None, hysteresis=F
     if stepper and not names:
         raise ValueError("%s has no TMC driver MotionCal can read" % stepper)
     from motioncal import motors
-    return {"order": names, "others": list(OTHERS),
+    # 0.41.0: the X and Y motors' drivers against each other, as the real
+    # report() does (driver_report._pair)
+    xy = [n for n in sorted(BASE) if driver_report.is_xy_motor(n)]
+    pair = None
+    if not stepper or driver_report.is_xy_motor(stepper):
+        pair = driver_report.pair_differences(
+            KINEMATICS[0], {n: gather(driver, autotune, data_dir, n, coolstep)
+                            for n in xy})
+    return {"order": names, "others": list(OTHERS), "pair": pair,
             "not_covered": [dict(x) for x in NOT_COVERED],
             "motors": {n: driver_report.build(dict(gather(driver, autotune, data_dir, n, coolstep),
                                                        hysteresis=bool(hysteresis)))

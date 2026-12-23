@@ -6,7 +6,7 @@ axes map, capture health, motor survey, before/after reports and run
 comparison.
 """
 
-__version__ = "0.40.3"
+__version__ = "0.41.0"
 
 # The install revision: a whole number that goes up by one whenever a new
 # version needs install.sh to be run again (a changed service unit, a new

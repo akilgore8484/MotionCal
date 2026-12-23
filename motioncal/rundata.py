@@ -54,6 +54,20 @@ def fresh_results(meta, results):
     return results
 
 
+def maps_bytes(results):
+    """About how many bytes of a results file its sweep maps take (0.41.0;
+    0 without any). Counted as compact JSON, a little under what the file
+    holds, so `RunStore.size(..., maps=False)` errs on the large side."""
+    maps = results.get("sweep_maps") if isinstance(results, dict) else None
+    if not maps:
+        return 0
+    try:
+        import json
+        return len(json.dumps(maps, separators=(",", ":")))
+    except (TypeError, ValueError):
+        return 0
+
+
 class RunStore:
     """data_dir: MotionCal's data folder; config_dir: the folder Moonraker
     serves as "config" (for the file links the page uses)."""
@@ -62,6 +76,8 @@ class RunStore:
         self.data_dir = data_dir
         self.config_dir = config_dir
         self._cache = {}          # run id -> (file stamps, list entry)
+        # run id -> (stamp of results.json, bytes its sweep maps take)
+        self._maps = {}
         self._lock = threading.Lock()
 
     @property
@@ -113,8 +129,9 @@ class RunStore:
                 else "phase"
         elif sig[2] is not None:
             try:
-                summary = fresh_results(meta, runs.read_json(os.path.join(
-                    d, "results.json"))).get("summary") or []
+                res = runs.read_json(os.path.join(d, "results.json"))
+                self._maps[rid] = (sig[2], maps_bytes(res))
+                summary = fresh_results(meta, res).get("summary") or []
             except Exception:
                 pass
         entry = {"id": rid, "created": meta.get("created"),
@@ -153,6 +170,7 @@ class RunStore:
                     out.append(entry)
             for rid in [r for r in self._cache if r not in ids]:
                 del self._cache[rid]
+                self._maps.pop(rid, None)
             cmp_ = []
             try:
                 for n in sorted(os.listdir(self.reports), reverse=True):
@@ -163,7 +181,11 @@ class RunStore:
                 pass
             return {"runs": out, "comparisons": cmp_[:50]}
 
-    def size(self, rid):
+    def size(self, rid, maps=True):
+        """Bytes of the run's files (their sizes on disk, nothing is read).
+        maps=False: less what the sweep maps take in results.json, as far as
+        the last run list found it out (`_entry`) and the file has not
+        changed since; where that is not known, everything is counted."""
         d = os.path.join(self.root, rid)
         n = 0
         for name in ("meta", "results", "phase"):
@@ -171,9 +193,20 @@ class RunStore:
                 n += os.path.getsize(os.path.join(d, name + ".json"))
             except OSError:
                 pass
+        hit = None if maps else self._maps.get(rid)
+        if hit is not None:
+            try:
+                st = os.stat(os.path.join(d, "results.json"))
+                if hit[0] == (st.st_mtime_ns, st.st_size):
+                    n -= hit[1]
+            except OSError:
+                pass
         return n
 
-    def read(self, rid):
+    def read(self, rid, maps=True):
+        """One run's data for the page. maps=False leaves the sweep maps out
+        (0.41.0: pictures of about 13 kB per recorded sweep, which the page
+        can do without) and says so in results["sweep_maps_left_out"]."""
         d = os.path.join(self.root, rid)
         out = {"id": rid}
         for name in ("meta", "results", "phase"):
@@ -187,6 +220,10 @@ class RunStore:
             return None
         if "results" in out:        # before the driver snapshot is dropped
             out["results"] = fresh_results(out["meta"], out["results"])
+            if not maps and isinstance(out["results"], dict) \
+                    and out["results"].get("sweep_maps"):
+                out["results"] = dict(out["results"], sweep_maps=None,
+                                      sweep_maps_left_out=True)
         out["meta"].pop("discovery", None)
         out["meta"].pop("drivers", None)
         return plain(out)

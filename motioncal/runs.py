@@ -169,8 +169,16 @@ def analyze_axes(run_dir, meta):
 def _current_shaper(meta, axis):
     sh = (meta.get("discovery") or {}).get("input_shaper") or {}
     name = sh.get("shaper_type_%s" % axis) or sh.get("shaper_type")
-    # Kalico's smooth shapers keep their frequency under smoother_freq_*
-    freq = sh.get("shaper_freq_%s" % axis) or sh.get("smoother_freq_%s" % axis)
+    # Kalico's smooth shapers keep their frequency under smoother_freq_*.
+    # Kalico reads that name first for a smooth type and shaper_freq_* first
+    # for the others, each falling back to the other name; a printer.cfg can
+    # hold both, the other one left over from an earlier shaper (0.41.0: the
+    # run of 2026-12-19 had SMOOTH_MZV with smoother_freq_y 43.0 and a stale
+    # shaper_freq_y 58.6, and 58.6 was shown as the setting in use).
+    keys = ("shaper_freq_%s", "smoother_freq_%s")
+    if str(name or "").lower().startswith("smooth_"):
+        keys = keys[::-1]
+    freq = sh.get(keys[0] % axis) or sh.get(keys[1] % axis)
     if not name or not freq:
         return None
     return {"shaper": str(name).lower(), "freq": float(freq),
@@ -245,6 +253,126 @@ def sweep_window(t, xyz, info):
     return t[keep], np.asarray(xyz)[keep]
 
 
+def sweep_capture(t, xyz, info):
+    """A sweep recording as the spectrum code should get it, and how it was
+    captured (0.41.0). t, xyz: what `sweep_window` gave.
+
+    Returns (t, xyz, capture). The firmware's spectrum code and MotionCal's
+    own take the sample rate as samples / time span, so a recording with
+    samples missing in the middle read every frequency low. Here such a
+    recording comes back with its gaps filled in place and an even time
+    axis (analysis/checks.fill_gaps); a recording with nothing to fill
+    comes back as the very same arrays.
+
+    capture is None when the sweep was recorded once and nothing at all is
+    missing. Otherwise:
+      repeated      the test recorded this sweep twice (a serious loss in
+                    the first recording)
+      kept          1 or 2: which recording is the one stored
+      other         what the recording that was not kept lost
+      with          the sensors whose first recording lost samples, when
+                    this sensor's own was fine and its second is used all
+                    the same (so that all are analysed from one sweep)
+      not_repeated  why a serious loss was not followed by a second
+                    recording, when that happened
+      lost          what this recording lost (sensors.sweep_loss), or None
+      filled        {filled, hidden, rate, rate_before} when the gaps were
+                    filled for the analysis
+      note          the plain line for the user, when there is one"""
+    from . import sensors
+    cap = dict(info.get("capture") or {})
+    stored = cap.get("lost") or {}
+    plan = info.get("plan") or {}
+    try:
+        tm = checks.timing(t)
+        lost = sensors.sweep_loss(
+            t, window=plan.get("window"), fmin=info.get("fmin"),
+            hz_per_sec=info.get("hz_per_sec"), fmax=info.get("fmax"),
+            errors=stored.get("errors"), overflows=stored.get("overflows"))
+        t2, xyz2, filled = checks.fill_gaps(t, xyz, tm)
+    except Exception:           # a recording this cannot read: as before
+        return t, xyz, (cap or None)
+    if lost is None and not cap:
+        return t, xyz, None
+    cap.setdefault("repeated", False)
+    cap.setdefault("kept", 1)
+    cap["lost"] = lost
+    if filled:
+        cap["filled"] = filled
+    return t2, xyz2, cap
+
+
+def capture_notes(caps):
+    """The lines for the user from [(label or None, capture)]."""
+    from . import sensors
+    out = []
+    for label, cap in caps:
+        note = sensors.capture_note(cap, label)
+        if note:
+            out.append(note)
+        note = sensors.overflow_note(cap, label)    # many driver overflows
+        if note:
+            out.append(note)
+    return out
+
+
+def _note_belt_captures(r, runs_a, runs_b):
+    """The same for a belt result, which has one recording per belt and
+    run: r["captures"] = [capture + {"belt": "A"/"B", "run": n}] for the
+    recordings that have something to say, r["capture_notes"] the lines."""
+    caps = []
+    for name, recs in (("A", runs_a), ("B", runs_b)):
+        for n, x in enumerate(recs):
+            cap = x[3].get("_capture")
+            if cap is None:
+                continue
+            label = "belt %s%s" % (name, ", run %d" % (n + 1)
+                                   if len(recs) > 1 else "")
+            caps.append((label, dict(cap, belt=name, run=n + 1)))
+    if caps:
+        r["captures"] = [c for _, c in caps]
+        notes = capture_notes(caps)
+        if notes:
+            r["capture_notes"] = notes
+
+
+def _note_different_sweeps(by_chip):
+    """Belt results of several sensors, {sensor: result}: were they
+    analysed from the same sweeps? After a sweep was recorded twice each
+    sensor keeps the recording that lost less, unless the second is
+    complete for all of them; so one sensor's result can come from the
+    first recording of a sweep and another's from the second. Then every
+    result of the run gets `different_sweeps` = True (absent otherwise, and
+    in every result before 0.41.0), for the comparison between the sensors
+    (analysis/belts.sensors), which must then not speak of "the same
+    motion". Read from `captures`: a recording without one is the first."""
+    kept = {}
+    for chip, r in by_chip.items():
+        kept[chip] = {(c.get("belt"), c.get("run")): c.get("kept") or 1
+                      for c in (r or {}).get("captures") or []}
+    for chip, mine in kept.items():
+        for other, theirs in kept.items():
+            if other != chip and any(
+                    mine.get(k, 1) != theirs.get(k, 1)
+                    for k in set(mine) | set(theirs)):
+                by_chip[chip]["different_sweeps"] = True
+
+
+def _note_capture(entry, t, xyz, cap):
+    """Put what `sweep_capture` found into one input shaper result and hand
+    the recording on. Nothing is added for a recording without loss, so
+    its result has the fields it always had."""
+    if cap is not None:
+        entry["capture"] = cap
+        notes = capture_notes([(None, cap)])
+        if notes:
+            entry["capture_notes"] = notes
+        if cap.get("filled"):
+            # the sensor's rate, not samples / time span across the gaps
+            entry["rate"] = dict(entry["rate"], rate=cap["filled"]["rate"])
+    return t, xyz
+
+
 def analyze_shapers(run_dir, meta, klipper_path):
     from .analysis import shaper_fit
     out = {"tests": [], "error": None}
@@ -272,6 +400,7 @@ def _analyze_shapers(run_dir, meta, kfit, out):
     pacc = ((meta.get("discovery") or {}).get("limits") or {}).get("max_accel")
     pacc = float(pacc) if pacc else None
     recs = {}
+    fits = {}             # per axis: each sensor's spectrum and fit (0.41.0)
     for path in _files(run_dir, "shaper_"):
         data, info = load_npz(path)
         axis = info["axis"]
@@ -283,6 +412,8 @@ def _analyze_shapers(run_dir, meta, kfit, out):
                  "health": axesmap.health(t, xyz),
                  "sweep": [info.get("fmin"), info.get("fmax")],
                  "excitation": excitation(info)}
+        # 0.41.0: lost samples must not move the frequency axis (GAPS)
+        t, xyz = _note_capture(entry, *sweep_capture(t, xyz, info))
         if kfit is None:
             out["tests"].append(entry)
             continue
@@ -308,11 +439,20 @@ def _analyze_shapers(run_dir, meta, kfit, out):
                 cur.update(sc)
                 cur["response"] = shaper_fit.response(kfit, cur["shaper"],
                                                       cur["freq"], r["freqs"])
+                # 0.41.0: the same figures of MotionCal's own as the rows
+                shaper_fit.score_current(kfit, r, cur)
         rec = r["recommended"]
         rec_resp = shaper_fit.response(kfit, rec["shaper"], rec["freq"],
                                        r["freqs"])
         entry.update(freqs=r["freqs"], psd=r["psd"], psd_xyz=r["psd_xyz"],
                      peaks=r["peaks"], damping=r["damping"],
+                     # 0.41.0: "damping" has the spectrum's own line width
+                     # taken out; damping_raw is the plain half-height value
+                     # that earlier versions stored as "damping"
+                     damping_raw=r.get("damping_raw"),
+                     damping_detail=r.get("damping_detail"),
+                     main_peak=(r.get("main_peak") or {}).get("freq"),
+                     at_peak=r.get("at_peak"),
                      design_damping=r["design_damping"], recommended=rec,
                      recommended_response=rec_resp, shapers=r["shapers"],
                      profiles=r["profiles"], excluded=r["excluded"],
@@ -321,21 +461,55 @@ def _analyze_shapers(run_dir, meta, kfit, out):
                      warnings=list(r["warnings"]) + [w for w in [slow_sweep(info)] if w],
                      curves=r["curves"],
                      search_end=r["search_end"], max_freq=r["max_freq"],
-                     fitted_by=r.get("fitted_by"), current=cur)
+                     fitted_by=r.get("fitted_by"), current=cur,
+                     # "share" or "score": what vibrations_pct is (0.41.0)
+                     figure=r.get("figure"))
+        # 0.41.0, third round: only there where the rows are judged over all
+        # resonances (the firmware's figure is a score), and only when it
+        # could not be told what that figure is
+        for k in ("after_corner", "figure_unknown"):
+            if r.get(k):
+                entry[k] = r[k]
+        shaper_fit.keep_current(entry)
         # the config lines are for MotionCal's recommended row (0.40.2), not
         # for the firmware's own pick when the two differ
         entry["snippet"] = shaper_fit.snippet(
-            axis, shaper_fit.recommended_row(entry) or rec, r["design_damping"])
+            axis, shaper_fit.recommended_row(entry) or rec, r["design_damping"],
+            shaper_pick.damping_bound(entry))
         from .analysis import hints
         entry["hints"] = [h for h in [hints.damping(r["damping"]),
                                       hints.peak_level(max(r["psd"])
                                                        if len(r["psd"]) else None)]
-                          if h] + hints.peaks(r["peaks"], axis)
+                          if h] + hints.peaks(
+                              [p for p in r["peaks"]
+                               if not p.get("above_sweep")
+                               and not p.get("at_sweep_end")], axis)
         recs.setdefault(axis, []).append(entry)
+        fits.setdefault(axis, []).append({"chip": info["chip"], "cd": cd,
+                                          "fit": r})
         out["tests"].append(entry)
+    # 0.41.0: one answer per axis when two sensors recorded it. Only then is
+    # there a "both" key; a run with one sensor per axis is stored as before.
+    for axis, fs in fits.items():
+        if len(fs) < 2:
+            continue
+        try:
+            b = shaper_fit.combine(kfit, fs, scv=scv, printer_accel=pacc,
+                                   current=_current_shaper(meta, axis))
+        except Exception as e:
+            out.setdefault("both_errors", {})[axis] = str(e)
+            continue
+        if b:
+            b.update(axis=axis, chip="both", chips=[f["chip"] for f in fs],
+                     snippet=shaper_fit.snippet(
+                         axis, shaper_fit.recommended_row(b) or b["recommended"],
+                         b["design_damping"], shaper_pick.damping_bound(b)))
+            out.setdefault("both", {})[axis] = b
     out["agreement"] = {}
     for axis, es in recs.items():
-        mp = [e["peaks"][0]["freq"] for e in es if e.get("peaks")]
+        # the main peak of each chip (before 0.41.0 this took each chip's
+        # lowest-frequency peak, which is not always the main one)
+        mp = [e["main_peak"] for e in es if e.get("main_peak")]
         if len(mp) > 1:
             out["agreement"][axis] = max(mp) - min(mp)
     return out
@@ -368,6 +542,8 @@ def analyze_belts(run_dir, meta, klipper_path=None):
             u = np.array((1., 1., 0.) if k == "a" else (1., -1., 0.)) / math.sqrt(2)
             for _, data, info in sorted(recs, key=lambda x: x[0]):
                 t, xyz = sweep_window(data["t"], data["xyz"], info)
+                # 0.41.0: lost samples must not move the frequency axis (GAPS)
+                t, xyz, info["_capture"] = sweep_capture(t, xyz, info)
                 xyz = np.asarray(xyz, float)
                 rate = (len(t) - 1) / (t[-1] - t[0])
                 cd = None
@@ -409,6 +585,7 @@ def analyze_belts(run_dir, meta, klipper_path=None):
                     slow.append("belt %s%s: %s" % (
                         name, ", run %d" % (n + 1) if len(recs) > 1 else "", w))
         r["notes"] = slow + list(r.get("notes") or [])
+        _note_belt_captures(r, runs_a, runs_b)
         r["spectrum"] = method
         r["sweep"] = excitation(ia)
         if not r["sweep"].get("point"):     # recordings before 0.23.0
@@ -421,6 +598,28 @@ def analyze_belts(run_dir, meta, klipper_path=None):
         r["directional"] = {"similarity": belts.similarity(la[:n][sel], lb[:n][sel]),
                             "psd_a": la[:n][sel], "psd_b": lb[:n][sel]}
         out[chip] = r
+    _note_different_sweeps(out)     # 0.41.0: two sensors after a repeat
+    return out
+
+
+def analyze_sweep_maps(run_dir, meta):
+    """The sweep map of every recorded sweep (input shaper X/Y and the belt
+    sweeps), keyed 'axis|chip|repeat' (analysis/sweepmap.py). Each is the
+    part of the recording that the analysis used (`sweep_window`). A
+    picture only: nothing is judged from it."""
+    from .analysis import sweepmap
+    out = {}
+    for path in _files(run_dir, "shaper_"):
+        data, info = load_npz(path)
+        t, xyz = sweep_window(data["t"], data["xyz"], info)
+        m = sweepmap.compute(t, xyz, info.get("fmax"))
+        if m is None:
+            continue
+        rep = int(info.get("repeat") or 1)
+        m.update(chip=info["chip"], axis=info["axis"], repeat=rep,
+                 fmin=info.get("fmin"), fmax=info.get("fmax"),
+                 hz_per_sec=info.get("hz_per_sec"))
+        out[sweepmap.key(info["axis"], info["chip"], rep)] = m
     return out
 
 
@@ -517,6 +716,11 @@ def analyze_run(run_dir, klipper_path=None, write=True):
     except Exception as e:
         errors.append("belts_sensors: %s" % e)
         results["belts_sensors"] = None
+    try:        # a picture of every recorded sweep (0.41.0)
+        results["sweep_maps"] = analyze_sweep_maps(run_dir, meta)
+    except Exception as e:
+        errors.append("sweep_maps: %s" % e)
+        results["sweep_maps"] = None
     try:        # experimental analyses (0.30.0)
         from .analysis import experimental
         results["experimental"] = experimental.analyze(run_dir, meta, klipper_path)
@@ -635,7 +839,9 @@ def summary_lines(meta, res):
         lines.append(s)
     for chip, a in (res.get("axes") or {}).items():
         if a.get("result") != "ok":
-            lines.append("Axes map (%s): %s" % (chip, a.get("result")))
+            lines.append("Axes map (%s): %s" % (chip, a.get("result")) + (
+                ": %s. %s" % (a.get("reason"), a["advice"])
+                if a.get("advice") else ""))       # 0.41.0 and later
         else:
             lines.append("Axes map (%s): %s (confidence %.0f %%, noise %s)" % (
                 chip, ("change axes_map to %s" % a["suggested"])
@@ -655,15 +861,36 @@ def summary_lines(meta, res):
             if fp:
                 lines.append(
                     "Shaper %s: %s's own pick is %s %.1f Hz. MotionCal "
-                    "recommends the first of MZV, EI, 2HUMP_EI, 3HUMP_EI that "
-                    "leaves 5 %% vibration or less, and never ZV; every "
+                    "recommends %s; every "
                     "shaper is on the dashboard" % (
                         e["axis"].upper(), fp.get("who") or "Klipper",
-                        str(fp["shaper"]).upper(), fp["freq"]))
+                        str(fp["shaper"]).upper(), fp["freq"],
+                        shaper_pick.rule_words(e)))
             if rr.get("text"):
                 lines.append("Shaper %s: %s" % (
                     e["axis"].upper(),
                     rr["text"].replace(u"mm/s\u00b2", "mm/s^2")))
+            # 0.41.0: the main peak (results from earlier versions have none)
+            pk = rr.get("peak") or {}
+            mv = pk.get("moved_from")
+            if mv and rec.get("at_peak_pct") is not None:
+                lines.append(
+                    "Shaper %s: %s %.1f Hz comes first in MotionCal's list "
+                    "but leaves %.1f %% at the main peak (%.1f Hz); %s %.1f "
+                    "Hz leaves %.1f %% there with no more smoothing" % (
+                        e["axis"].upper(), str(mv["shaper"]).upper(),
+                        mv["freq"], mv["at_peak_pct"], pk.get("freq") or 0.,
+                        rec["shaper"].upper(), rec["freq"],
+                        rec["at_peak_pct"]))
+            if pk.get("text"):
+                lines.append("Shaper %s: %s" % (e["axis"].upper(),
+                                                pk["text"].rstrip(".")))
+            # 0.41.0, third round: another resonance, the setting in use
+            for n in shaper_pick.extra_lines(e) + (
+                    [shaper_pick.UNKNOWN_FIGURE] if e.get("figure_unknown")
+                    else []):
+                lines.append("Shaper %s: %s" % (e["axis"].upper(),
+                                                n.rstrip(".")))
         elif pa and rec["max_accel"] < pa - 50:
             # a result from before 0.40.2: name a fit that reaches max_accel,
             # but never one of a type MotionCal does not recommend (ZV ...)
@@ -686,34 +913,51 @@ def summary_lines(meta, res):
                              "type (MZV, EI, 2HUMP_EI, 3HUMP_EI) reaches it. "
                              "More options on the dashboard" % (
                                  e["axis"].upper(), rec["max_accel"], pa))
-        lines.append("Shaper %s (%s): %s%s %.1f Hz, %.1f%% vibration, smoothing "
+        lines.append("Shaper %s (%s): %s%s %.1f Hz, %s, smoothing "
                      "%.3f, max_accel %d; damping %s%s%s" % (
                          e["axis"].upper(), e["chip"],
                          "recommended " if new else "", rec["shaper"].upper(),
-                         rec["freq"], rec["vibrations_pct"], rec["smoothing"],
-                         rec["max_accel"],
-                         "%.3f" % e["damping"] if e.get("damping") else "-",
-                         "; now %s %.1f Hz: %.1f%%, smoothing %.3f" % (
+                         rec["freq"], shaper_pick.figure_words(e, rec),
+                         rec["smoothing"], rec["max_accel"],
+                         ("%.3f" % e["damping"]) + (
+                             " or less (peak too narrow to measure well)"
+                             if (e.get("damping_detail") or {}).get("resolved")
+                             is False else "") if e.get("damping") else "-",
+                         "; now %s %.1f Hz: %s, smoothing %.3f" % (
                              cur["shaper"].upper(), cur["freq"],
-                             cur.get("vibrations_pct", float("nan")),
+                             shaper_pick.figure_short(
+                                 e, cur.get("vibrations_pct", float("nan"))),
                              cur.get("smoothing", float("nan")))
                          if cur and "vibrations_pct" in cur else "",
                          "; " + "; ".join(e.get("warnings") or [])
                          if e.get("warnings") else ""))
+        for note in e.get("capture_notes") or []:      # 0.41.0, lost samples
+            lines.append("Shaper %s (%s): %s" % (e["axis"].upper(), e["chip"],
+                                                 note[:1].lower() + note[1:]))
+    for ax, b in sorted((sh.get("both") or {}).items()):   # 0.41.0, two sensors
+        lines.extend(shaper_pick.both_lines(ax, b))
     if sh.get("error"):
         lines.append("Shaper fit skipped: %s" % sh["error"])
+    from .analysis import belts as _belts
     for chip, b in (res.get("belts") or {}).items():
         if b.get("health") is None:       # the runs disagree: no rating
             lines.append("Belts (%s): %s%s" % (
                 chip, b["verdict"],
                 "; " + "; ".join(b.get("notes", [])[:2]) if b.get("notes") else ""))
             continue
+        notes = list(b.get("notes") or [])
+        level = _belts.level_note(b)      # what lowered the score, first
+        if level:
+            notes.insert(1 if b.get("borderline") else 0, level)
         lines.append("Belts (%s): %s, similarity %.0f %%%s%s" % (
             chip, b["verdict"],
             100 * (b.get("similarity") or 0),
             " (mean of %d runs)" % b["repeats"] if (b.get("repeats") or 1) > 1
             else "",
-            "; " + "; ".join(b.get("notes", [])[:2]) if b.get("notes") else ""))
+            "; " + "; ".join(notes[:2]) if notes else ""))
+    for chip, b in (res.get("belts") or {}).items():
+        for note in b.get("capture_notes") or []:      # 0.41.0, lost samples
+            lines.append("Belts (%s): %s" % (chip, note[:1].lower() + note[1:]))
     bs = res.get("belts_sensors")
     if bs and bs.get("note"):
         lines.append("Belts: " + bs["note"])
@@ -722,13 +966,20 @@ def summary_lines(meta, res):
             if v.get("error"):
                 lines.append("Vibrations (%s): %s" % (chip, v["error"]))
                 continue
-            lines.append("Vibrations (%s%s): avoid %s mm/s; quiet %s mm/s; "
+            rise = v.get("rising") or {}      # absent before 0.41.0
+            lines.append("Vibrations (%s%s): avoid %s%s%s; quiet %s; "
                          "symmetry %s" % (
                              chip, "" if arm == "single" else ", phase " + arm,
-                             ", ".join("%g" % a["speed"] for a in v["avoid"])
-                             or "none",
-                             ", ".join("%g-%g" % (r["from"], r["to"])
-                                       for r in v["speed_ranges"]) or "none",
+                             (", ".join("%g" % a["speed"] for a in v["avoid"])
+                              + " mm/s") if v["avoid"] else "none",
+                             "; still rising at the top speed tested (%g mm/s)"
+                             % rise["top"]["speed"] if rise.get("top") else "",
+                             "; rising toward the lowest speed tested (%g mm/s)"
+                             % rise["bottom"]["speed"] if rise.get("bottom")
+                             else "",
+                             (", ".join("%g-%g" % (r["from"], r["to"])
+                                        for r in v["speed_ranges"]) + " mm/s")
+                             if v["speed_ranges"] else "none",
                              "%.0f %%" % v["symmetry_pct"]
                              if v.get("symmetry_pct") is not None else "-"))
     for stepper, by_chip in (res.get("motors") or {}).items():

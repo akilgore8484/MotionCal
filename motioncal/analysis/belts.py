@@ -32,12 +32,26 @@ is given, because a single run would be right or wrong by chance.
 
 A level difference is a difference in how strongly the two diagonals respond.
 It is not a belt tension measurement: tension shows in the peak frequencies.
+Two things are shown beside the rating for that reason, and neither changes it
+(0.41.0):
+
+* `without_level`: the same score with the level factor left out. A second
+  figure to compare with; nothing here says which of the two is right.
+* `a_fine_hz`, `b_fine_hz` of each pair: the peak read between the spectrum's
+  points (`_fine`), which has a point every 1.5 to 1.6 Hz. The Level sentence
+  (`level_text`) says "the peaks line up" only when no pair is more than
+  LINED_UP_HZ apart in that reading and no peak is without a partner. On two
+  real pairs of repeat runs 17 of 19 peaks repeated within 0.31 Hz and the
+  worst within 0.90 Hz, so less than 1 Hz cannot be told from none. On a flat
+  top the reading takes the middle.
 """
 
 import math
 
 import numpy as np
 
+# The rating rule (since 0.22.0). Change it whenever the rule changes: page and
+# report warn when two compared results differ in it.
 SCORING = "wobblescope-2"
 AXIS_TOP_HZ = 200.0
 AXIS_POINTS = 500
@@ -50,6 +64,8 @@ WINDOW_HZ = 10.0
 RUN = 3
 FLOOR = 0.05
 TOLERANCE = 0.8
+NOTE_APART_HZ = 3.0     # a pair farther apart than this is called out
+LINED_UP_HZ = 1.0       # up to here (read finer) the peaks are said to line up
 MAX_PAIRS = 2
 UNPAIRED_PENALTY = 30.0
 BANDS = ((70., "Excellent"), (55., "Good"), (45., "Acceptable"),
@@ -98,6 +114,25 @@ def _prominence(s, k):
             m = min(m, v)
         low.append(m)
     return top - max(low)
+
+
+def _fine(f, p, hz):
+    """The frequency of the peak whose highest measured point is at `hz` (a
+    value of f), read between the points: the top of the parabola through the
+    logarithm of that point and its two neighbours. `hz` itself where the
+    point is not the highest of the three."""
+    j = int(np.searchsorted(f, hz))
+    if j < 1 or j > len(p) - 2:
+        return float(f[j])
+    y0, y1, y2 = float(p[j - 1]), float(p[j]), float(p[j + 1])
+    if min(y0, y1, y2) <= 0. or y1 < y0 or y1 < y2:
+        return float(f[j])
+    l0, l1, l2 = math.log(y0), math.log(y1), math.log(y2)
+    bend = l0 - 2. * l1 + l2
+    if bend >= 0.:
+        return float(f[j])
+    shift = max(-.5, min(.5, .5 * (l0 - l2) / bend))
+    return float(f[j] + shift * .5 * (f[j + 1] - f[j - 1]))
 
 
 def _peaks(f, p, bin_hz, fmin, fmax):
@@ -252,7 +287,11 @@ def compare(freqs, psd_a, psd_b, fmin=5.0, fmax=None, freqs_b=None):
         rows.append({"label": str(n + 1), "a_hz": x[1], "b_hz": y[1],
                      "diff_hz": y[1] - x[1], "a_psd": float(a[x[0]]),
                      "b_psd": float(b[y[0]]),
-                     "height_diff_pct": 100. * (b[y[0]] - a[x[0]]) / highest})
+                     "height_diff_pct": 100. * (b[y[0]] - a[x[0]]) / highest,
+                     # read between the spectrum's points (0.41.0): shown,
+                     # not scored
+                     "a_fine_hz": _fine(fa, a_raw, x[1]),
+                     "b_fine_hz": _fine(fb, b_raw, y[1])})
     lev = level_difference(axis, a, b, fmin, hi)
     # The score, kept step by step so a report can show how it came about
     level_factor = min(1., lev["figure"] / TOLERANCE)
@@ -264,21 +303,21 @@ def compare(freqs, psd_a, psd_b, fmin=5.0, fmax=None, freqs_b=None):
              [{"belt": "B", "hz": y[1],
                "points": UNPAIRED_PENALTY * float(b[y[0]]) / highest}
               for y in lone_b])
-    raw = 100. * sim * level_factor * pair_factor - sum(t["points"] for t in taken)
-    health = max(0., min(100., raw))
+    off = sum(t["points"] for t in taken)
+    health = max(0., min(100., 100. * sim * level_factor * pair_factor - off))
+    plain = max(0., min(100., 100. * sim * pair_factor - off))
+    lowered = level_factor < 1. and plain > health
+    lev["text"] = level_text(lev, rows, taken, lowered)
+    beside = without_level_text(plain, health) if lowered else None
+    if beside:
+        out["without_level"] = {"health": plain, "verdict": verdict_for(plain),
+                                "text": beside}
     notes, imb = [], []
     if lev["state"] == "found" and lev["figure"] < TOLERANCE:
-        other = "B" if lev["stronger"] == "A" else "A"
         imb.append({"stronger": lev["stronger"], "from_hz": lev["from_hz"],
                     "to_hz": lev["to_hz"], "median_ratio": lev["ratio"]})
-        notes.append("the belt %s sweep responds with a median of %.1fx the "
-                     "power of belt %s from %.0f to %.0f Hz. This is a level "
-                     "difference between the two diagonals, not a tension "
-                     "reading (tension shows in the peak frequencies)"
-                     % (lev["stronger"], lev["ratio"], other, lev["from_hz"],
-                        lev["to_hz"]))
     for r in rows:
-        if abs(r["diff_hz"]) > 3.:
+        if abs(r["diff_hz"]) > NOTE_APART_HZ:
             notes.append("peak pair %s differs by %.1f Hz: check that both "
                          "belts have the same tension" % (r["label"],
                                                           abs(r["diff_hz"])))
@@ -294,6 +333,84 @@ def compare(freqs, psd_a, psd_b, fmin=5.0, fmax=None, freqs_b=None):
                            "pairs": len(pairs), "pair_factor": pair_factor,
                            "unpaired": taken, "result": health})
     return out
+
+
+def without_level_text(plain, health):
+    """The line shown beside the rating when the level difference lowered the
+    score: the same score with the level factor left out. None when the two
+    read the same (same whole number, same rating)."""
+    say = lambda s: "%.0f (%s)" % (s, verdict_for(s))
+    if say(plain) == say(health):
+        return None
+    return ("Without the level difference: %s. This is for comparison only; "
+            "the rating is %s. A level difference by itself is not a tension "
+            "reading; tension shows in how far apart the paired peaks are in "
+            "frequency" % (say(plain), say(health)))
+
+
+def _frequency_text(pairs, unpaired):
+    """Do the two belts' peaks sit at the same frequencies? In one sentence,
+    from the finer reading of each pair."""
+    if not pairs and not unpaired:
+        return "No peaks were found to compare in frequency"
+    apart, label = max([(abs(r["b_fine_hz"] - r["a_fine_hz"]), r["label"])
+                        for r in pairs] or [(0., None)])
+    found = []
+    if apart > LINED_UP_HZ:
+        found.append("peak pair %s is %.1f Hz apart" % (label, apart))
+    if len(unpaired) == 1:
+        found.append("the peak at %.0f Hz shows on belt %s only" % (
+            unpaired[0]["hz"], unpaired[0]["belt"]))
+    elif unpaired:
+        found.append("%d peaks show on one belt only" % len(unpaired))
+    if found:
+        return "The two belts also differ in frequency (%s)" % ", and ".join(found)
+    return ("The two belts' peaks line up in frequency (no pair is more than "
+            "%.1f Hz apart, read between the points of the spectrum, and no "
+            "peak is without a partner; up to %g Hz apart counts as lined up)"
+            % (apart, LINED_UP_HZ))
+
+
+def level_text(lev, pairs=(), unpaired=(), lowered=True):
+    """The level difference in plain words, for the page and the report: what
+    was measured, whether it lowered the score, and whether the peaks line up.
+    `pairs` are the peak pair rows, `unpaired` the lone peaks as kept for the
+    score. None when the level could not be compared."""
+    if not lev or lev.get("state") in (None, "unavailable"):
+        return None
+    if lev["state"] != "found":
+        return ("the two sweeps match in level: in no 30 Hz stretch is one "
+                "belt the stronger throughout")
+    who = lev["stronger"]
+    other = "B" if who == "A" else "A"
+    span = "from %.0f to %.0f Hz" % (lev["from_hz"], lev["to_hz"])
+    if lev["figure"] >= TOLERANCE:
+        return ("the two sweeps match in level: where they differ most, belt "
+                "%s has a median of %.2fx belt %s's power (%s); up to %.2fx "
+                "counts as matched" % (who, lev["ratio"], other, span,
+                                       1. / TOLERANCE))
+    return ("belt %s's path responds more strongly: a median of %.1fx belt "
+            "%s's power %s (up to %.2fx counts as matched). %s. %s"
+            % (who, lev["ratio"], other, span, 1. / TOLERANCE,
+               "This lowers the score" if lowered else
+               "The score is 0 with or without it",
+               _frequency_text(pairs, unpaired)))
+
+
+def level_note(r):
+    """The level difference as one clause for the console's summary line,
+    where the page and the report have `level.text`. None when the two sweeps
+    count as matched, and for results stored before 0.41.0, which carry the
+    sentence among their notes."""
+    if not (r.get("level") or {}).get("text") or not r.get("imbalance"):
+        return None
+    m = r["imbalance"][0]
+    return ("the belt %s sweep responds with a median of %.1fx the power of "
+            "belt %s from %.0f to %.0f Hz. This is a level difference between "
+            "the two diagonals, not a tension reading (tension shows in the "
+            "peak frequencies)" % (m["stronger"], m["median_ratio"],
+                                   "B" if m["stronger"] == "A" else "A",
+                                   m["from_hz"], m["to_hz"]))
 
 
 def arithmetic_text(r):
@@ -437,6 +554,7 @@ def combine(runs_a, runs_b, fmin=5.0, fmax=None):
         # the notes of run 1 alone would read as findings; they are not
         notes = first
         out.update(verdict=UNSTABLE, health=None, arithmetic=None)
+        out.pop("without_level", None)
     else:
         scores = [e["health"] for e in each]
         out["borderline"] = bool(max(scores) - min(scores) > SPREAD_POINTS)
@@ -450,9 +568,14 @@ def combine(runs_a, runs_b, fmin=5.0, fmax=None):
 
 
 def sensors(by_chip):
-    """Several sensors recorded the same motion: do they agree?
+    """Several sensors recorded the same test: do they agree?
     `by_chip` is {sensor: belt result}. Returns the rows to show side by
-    side and one sentence, or None with fewer than two sensors."""
+    side and one sentence, or None with fewer than two sensors.
+
+    A result may carry `different_sweeps` (runs._note_different_sweeps): a
+    sweep was recorded twice and the sensors did not all keep the same
+    recording. Then a difference between them need not come from the
+    sensors, and the sentences do not say so."""
     if len(by_chip) < 2:
         return None
     rows = [{"chip": c, "verdict": r["verdict"], "health": r.get("health"),
@@ -460,12 +583,22 @@ def sensors(by_chip):
              "rated": r.get("rated", True)} for c, r in by_chip.items()]
     rated = [x for x in rows if x["rated"] and x["health"] is not None]
     out = {"rows": rows, "agree": None, "note": None}
+    different = any(r.get("different_sweeps") for r in by_chip.values())
+    if different:
+        out["different_sweeps"] = True
     if len(rated) < len(rows):
         if rated:
             out["agree"] = False
-            out["note"] = ("one sensor's runs disagree while another's do "
-                           "not: what changes from run to run is seen by "
-                           "that sensor alone, so look at its mount first")
+            out["note"] = (
+                "one sensor's runs disagree while another's do not, but the "
+                "sensors were not analysed from the same sweeps: a sweep was "
+                "recorded twice because samples were lost, and each sensor "
+                "kept the recording that lost less. So this does not show "
+                "that the sensor's mount is at fault; run the test again"
+                if different else
+                "one sensor's runs disagree while another's do not: what "
+                "changes from run to run is seen by that sensor alone, so "
+                "look at its mount first")
         else:
             out["note"] = ("every sensor shows the runs disagreeing, so the "
                            "machine itself responds differently from run to "
@@ -478,6 +611,15 @@ def sensors(by_chip):
     if out["agree"]:
         out["note"] = ("the sensors give the same rating, %.0f points apart"
                        % spread)
+    elif different:
+        out["note"] = (
+            "the sensors give different ratings (%.0f points apart), but not "
+            "for the same sweeps: a sweep was recorded twice because samples "
+            "were lost, and each sensor kept the recording that lost less. "
+            "The difference can come from the sweeps as well as from where "
+            "and how each sensor is mounted; neither is the true one. Read "
+            "the result as borderline: %s" % (spread, ", ".join(
+                "%s says %s" % (x["chip"], x["verdict"]) for x in rated)))
     else:
         out["note"] = ("the sensors give different ratings for the same "
                        "motion (%.0f points apart). Each sensor colours the "

@@ -2016,8 +2016,7 @@ class RealRuns(unittest.TestCase):
                          "not run on a real printer yet")
         doc = hm.__doc__.lower()
         self.assertNotIn("not run on a real printer", doc)
-        self.assertIn("voron 0.2", doc)
-        self.assertIn("voron 2.4", doc)
+        self.assertNotIn("have not been run", doc)
 
     def test_an_old_result_without_temps_or_driver_fields_still_analyses(self):
         for name in RUNS:

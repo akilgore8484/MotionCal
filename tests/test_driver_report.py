@@ -736,6 +736,233 @@ class NoAutotune(Base):
                                 ("tmc2209 stepper_x", "driver_hend"): "3"})
 
 
+class CoreXYPair(Base):
+    """0.41.0: on CoreXY the X and Y motors both drive both axes, so their
+    drivers should be set alike; one warning lists what differs."""
+
+    def test_alike_is_no_warning(self):
+        rep = dr.report(self.ml)
+        pair = rep["pair"]
+        self.assertEqual(pair["level"], dc.OK)
+        self.assertEqual(pair["motors"], ["stepper_x", "stepper_y"])
+        self.assertEqual(pair["differences"], [])
+        self.assertEqual(pair["not_compared"], [])
+        self.assertEqual(dr.pair_text(pair), [])
+        g = Gcmd()
+        dr.cmd_report(self.ml, g)
+        self.assertNotIn("set differently", g.out[0])
+
+    def test_one_warning_lists_every_difference_in_plain_words(self):
+        y = self.fields("stepper_y")
+        y.update(toff=3, hend=2, mres=4, intpol=1, en_spreadcycle=0, tpwmthrs=0)
+        self.fields("stepper_x")["intpol"] = 0
+        self.printer.objs["tmc2209 stepper_y"].run = 0.9
+        self.ml.info["steppers"]["stepper_y"]["microsteps"] = 16
+        before = dict(y)
+        pair = dr.report(self.ml)["pair"]
+        self.assertEqual(pair["level"], dc.WARN)
+        self.assertEqual(pair["title"],
+                         "The CoreXY motors' drivers are set differently")
+        self.assertEqual([x["key"] for x in pair["differences"]],
+                         ["run_current", "microsteps", "interpolate", "mode",
+                          "toff", "hend"])
+        text = pair["text"]
+        self.assertIn("stepper_x and stepper_y differ in run current: "
+                      "stepper_x 0.70 A, stepper_y 0.90 A; microsteps: "
+                      "stepper_x 32, stepper_y 16; interpolation to 256 "
+                      "microsteps: stepper_x off, stepper_y on; chopper mode: "
+                      "stepper_x SpreadCycle, stepper_y StealthChop; chopper "
+                      "off time (toff): stepper_x 1, stepper_y 3; hysteresis "
+                      "end (hend): stepper_x 7, stepper_y 2.", text)
+        self.assertIn("On CoreXY both motors drive both axes", text)
+        self.assertIn("can come from the drivers instead of the belts", text)
+        self.assertEqual(text.count("differ in"), 1)       # one warning
+        # reading it changed nothing
+        self.assertEqual(self.fields("stepper_y"), before)
+        self.assertEqual(self.ml.gcode.sent, [])
+        # and the console says it once, after the motors
+        g = Gcmd()
+        dr.cmd_report(self.ml, g)
+        self.assertEqual(g.out[0].count("[warn] The CoreXY motors' drivers "
+                                        "are set differently."), 1)
+
+    def test_a_cartesian_printer_gets_no_comparison(self):
+        self.fields("stepper_y")["toff"] = 5
+        self.printer.objs["tmc2209 stepper_y"].run = 1.2
+        for kin in ("cartesian", "limited_cartesian", "hybrid_corexy",
+                    "corexz", "delta", None):
+            self.ml.info["kinematics"] = kin
+            self.assertIsNone(dr.report(self.ml)["pair"], kin)
+        g = Gcmd()
+        dr.cmd_report(self.ml, g)
+        self.assertNotIn("set differently", g.out[0])
+        # Kalico's limited_corexy is CoreXY
+        self.ml.info["kinematics"] = "limited_corexy"
+        self.assertEqual(dr.report(self.ml)["pair"]["level"], dc.WARN)
+
+    def test_asked_for_one_motor(self):
+        self.fields("stepper_y")["tbl"] = 2
+        pair = dr.report(self.ml, "stepper_x")["pair"]
+        self.assertEqual([x["key"] for x in pair["differences"]], ["tbl"])
+        self.assertEqual(pair["differences"][0]["values"],
+                         {"stepper_x": "1", "stepper_y": "2"})
+
+    def test_currents_a_hundredth_apart_count_as_the_same(self):
+        self.printer.objs["tmc2209 stepper_y"].run = 0.705
+        self.assertEqual(dr.report(self.ml)["pair"]["level"], dc.OK)
+        self.printer.objs["tmc2209 stepper_y"].run = 0.72
+        self.assertEqual([x["key"] for x in
+                          dr.report(self.ml)["pair"]["differences"]],
+                         ["run_current"])
+
+    def test_the_stealthchop_limit_counts_only_where_stealthchop_is_on(self):
+        # SpreadCycle on both: tpwmthrs is not in use, so it is not compared
+        self.fields("stepper_y")["tpwmthrs"] = 400
+        self.assertEqual(dr.report(self.ml)["pair"]["level"], dc.OK)
+        for n in ("stepper_x", "stepper_y"):
+            self.fields(n)["en_spreadcycle"] = 0
+        self.fields("stepper_x")["tpwmthrs"] = 200
+        pair = dr.report(self.ml)["pair"]
+        self.assertEqual([x["key"] for x in pair["differences"]], ["tpwmthrs"])
+        # review of 0.41.0 (D2): the register's raw value was shown. It is
+        # a step time; the user gets the speed it stands for
+        vals = pair["differences"][0]["values"]
+        self.assertRegex(vals["stepper_x"], r"^below \d+(\.\d)? mm/s$")
+        self.assertRegex(vals["stepper_y"], r"^below \d+(\.\d)? mm/s$")
+        slow = lambda v: float(v.split()[1])
+        self.assertAlmostEqual(slow(vals["stepper_x"]) / slow(vals["stepper_y"]),
+                               2., delta=0.15)      # half the step time
+        self.assertIn("differ in where StealthChop is used (tpwmthrs): "
+                      "stepper_x %s, stepper_y %s." % (vals["stepper_x"],
+                                                       vals["stepper_y"]),
+                      pair["text"])
+        self.assertNotIn("200", pair["text"])
+        self.assertNotIn("400", pair["text"])
+        # always against standstill only: in words, never 0 and 1048575
+        self.fields("stepper_x")["tpwmthrs"] = 0
+        self.fields("stepper_y")["tpwmthrs"] = 1048575
+        pair = dr.report(self.ml)["pair"]
+        by = {x["key"]: x["values"] for x in pair["differences"]}
+        self.assertEqual(by["tpwmthrs"], {"stepper_x": "at every speed",
+                                          "stepper_y": "at standstill only"})
+        self.assertEqual(by["mode"]["stepper_y"],
+                         "SpreadCycle, StealthChop at standstill")
+        self.assertNotIn("1048575", pair["text"])
+        # the same register value on both is no difference, whatever the words
+        self.fields("stepper_x")["tpwmthrs"] = 1048575
+        self.assertEqual(dr.report(self.ml)["pair"]["level"], dc.OK)
+
+    def test_a_threshold_whose_speed_is_not_known(self):
+        d = {"type": "tmc2209", "fields": {"tpwmthrs": 300, "en_spreadcycle": 0}}
+        self.assertEqual(dr.stealth_range(d), "below a speed that could not "
+                         "be worked out (register value 300)")
+
+    def test_a_motor_without_a_readable_driver_is_named_not_compared(self):
+        st = self.ml.info["steppers"]
+        st["stepper_x1"] = dict(st["stepper_x"], driver=None)
+        pair = dr.report(self.ml)["pair"]
+        self.assertEqual(pair["motors"], ["stepper_x", "stepper_y"])
+        self.assertEqual(pair["not_compared"], ["stepper_x1"])
+        # one readable X/Y motor alone: nothing to compare
+        st["stepper_y"]["driver"] = None
+        self.ml._driver_of = lambda n: (_ for _ in ()).throw(ValueError("no")) \
+            if n != "stepper_x" else ("tmc2209 stepper_x",
+                                      self.printer.objs["tmc2209 stepper_x"].fields)
+        self.assertIsNone(dr.report(self.ml)["pair"])
+
+
+class PairPure(unittest.TestCase):
+    def d(self, **kw):
+        base = {"type": "tmc5160", "run_current": 1.2, "microsteps": 16,
+                "fields": {"toff": 3, "tbl": 2, "hstrt": 5, "hend": 3, "tpfd": 4,
+                           "intpol": 1, "en_pwm_mode": 0, "tpwmthrs": 0}}
+        fields = dict(base["fields"], **kw.pop("fields", {}))
+        return dict(base, fields=fields, **kw)
+
+    def test_four_motors_all_against_each_other(self):
+        got = {"stepper_x": self.d(), "stepper_x1": self.d(),
+               "stepper_y": self.d(), "stepper_y1": self.d(fields={"tpfd": 0})}
+        pair = dr.pair_differences("corexy", got)
+        self.assertEqual(pair["motors"], ["stepper_x", "stepper_x1",
+                                          "stepper_y", "stepper_y1"])
+        self.assertEqual(len(pair["differences"]), 1)
+        self.assertIn("stepper_x, stepper_x1, stepper_y and stepper_y1 differ "
+                      "in passive fast decay (tpfd): stepper_x 4, stepper_x1 4, "
+                      "stepper_y 4, stepper_y1 0.", pair["text"])
+
+    def test_another_driver_type_is_named_and_only_shared_fields_compared(self):
+        other = {"type": "tmc2209", "run_current": 1.2, "microsteps": 16,
+                 "fields": {"toff": 3, "tbl": 2, "hstrt": 5, "hend": 3,
+                            "intpol": 1, "en_spreadcycle": 1,
+                            "tpwmthrs": 1048575}}
+        pair = dr.pair_differences("corexy", {"stepper_x": self.d(),
+                                              "stepper_y": other})
+        self.assertEqual([x["key"] for x in pair["differences"]], ["type"])
+        # review of 0.41.0 (D1): one list in the line, not two with the
+        # same comma ("stepper_x TMC5160, TMC2160, stepper_y TMC2209, ...")
+        self.assertIn("driver type: stepper_x TMC5160 or TMC2160, stepper_y "
+                      "TMC2209 or TMC2226.", pair["text"])
+        self.assertEqual(pair["differences"][0]["values"],
+                         {"stepper_x": "TMC5160 or TMC2160",
+                          "stepper_y": "TMC2209 or TMC2226"})
+        # tpfd is on one of the two only: left out, and said so
+        self.assertEqual([x["key"] for x in pair["skipped"]], ["tpfd"])
+
+    def test_alike_says_what_was_compared_and_what_was_not(self):
+        # review of 0.41.0 (D3): "have the same ... chopper timing" was said
+        # also when a field could not be read on one of the drivers
+        pair = dr.pair_differences("corexy", {"stepper_x": self.d(),
+                                              "stepper_y": self.d()})
+        self.assertEqual(pair["level"], dc.OK)
+        self.assertEqual(pair["skipped"], [])
+        self.assertEqual(pair["title"], "The CoreXY motors' drivers are set alike")
+        self.assertEqual(pair["text"], "stepper_x and stepper_y have the same "
+                         "driver type, run current, microsteps, interpolation "
+                         "to 256 microsteps, chopper mode and chopper timing "
+                         "(toff, tbl, hstrt, hend, tpfd).")
+        short = self.d()
+        del short["fields"]["hend"]             # could not be read
+        del short["fields"]["intpol"]
+        pair = dr.pair_differences("corexy", {"stepper_x": self.d(),
+                                              "stepper_y": short})
+        self.assertEqual(pair["level"], dc.OK)
+        self.assertEqual([x["key"] for x in pair["skipped"]],
+                         ["interpolate", "hend"])
+        self.assertEqual(pair["title"], "The CoreXY motors' drivers are set "
+                         "alike as far as they could be compared")
+        self.assertIn("chopper mode and chopper timing (toff, tbl, hstrt, "
+                      "tpfd).", pair["text"])
+        self.assertNotIn("interpolation to 256 microsteps, chopper",
+                         pair["text"])
+        self.assertIn("Not compared, because not every one of these drivers "
+                      "has it or it could not be read: interpolation to 256 "
+                      "microsteps, hysteresis end (hend).", pair["text"])
+        self.assertNotIn("hend", pair["compared"])
+        # a field no driver of the pair has is simply not part of it
+        a, b = self.d(), self.d()
+        del a["fields"]["tpfd"], b["fields"]["tpfd"]
+        pair = dr.pair_differences("corexy", {"stepper_x": a, "stepper_y": b})
+        self.assertEqual(pair["skipped"], [])
+        self.assertIn("chopper timing (toff, tbl, hstrt, hend).", pair["text"])
+
+    def test_only_x_and_y_motors_count(self):
+        for name, yes in (("stepper_x", True), ("stepper_y1", True),
+                          ("stepper_x12", True), ("stepper_z", False),
+                          ("stepper_xy", False), ("extruder", False),
+                          ("stepper_x_left", False), (None, False)):
+            self.assertEqual(dr.is_xy_motor(name), yes, name)
+        got = {"stepper_x": self.d(), "stepper_y": self.d(),
+               "stepper_z": self.d(run_current=0.4), "extruder": self.d(type="tmc2209")}
+        self.assertEqual(dr.pair_differences("corexy", got)["level"], dc.OK)
+
+    def test_unread_values_are_left_out_not_reported(self):
+        a, b = self.d(), self.d(run_current=None, microsteps=None)
+        del b["fields"]["intpol"], b["fields"]["hend"]
+        pair = dr.pair_differences("corexy", {"stepper_x": a, "stepper_y": b})
+        self.assertEqual(pair["level"], dc.OK)
+        self.assertNotIn("None", pair["text"])
+
+
 class Pure(unittest.TestCase):
     def test_build_shape_for_every_driver(self):
         for dtype in dc.KLIPPER_OPTIONS:

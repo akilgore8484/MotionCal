@@ -15,28 +15,71 @@ is composed with the current map.
 * Each printer axis maps to the measured axis with the largest peak velocity,
   signed by its direction. Confidence = 1 - second / first, averaged over the
   axes that were measured (not the computed one).
+* A move counts as seen (0.41.0) only when its strongest reading is at least
+  half the commanded speed (SEEN_SHARE) and at least three times what that
+  measured axis' resting noise adds up to over a move that long (SEEN_NOISE;
+  `noise_speed`); both are MotionCal's own choice. Until 0.40.3 a tenth of
+  the commanded speed was enough, and integrated noise alone reads more than
+  that: a sensor that moved with X only, or not at all, could get a map.
+* Neither X nor Y seen: "no motion seen". Only one of them: "unable to
+  determine". Both without a map, with `reason` and `advice` in plain words.
+  Where the noise sets the limit (it is above half the commanded speed) the
+  advice is to move faster, because a real move could be missed there.
 * Two printer axes on the same measured axis: "unable to determine", no
-  suggestion. Every move looks like noise: "no motion seen". A Z move much
-  weaker than the X/Y moves (bed moves in Z) takes Z from gravity when X and Y
+  suggestion. A Z move that was not seen or is much weaker than the X/Y moves (bed moves in Z) takes Z from gravity when X and Y
   agree with it. A mirror image (determinant -1) is reported, with the same
   map, as a wiring/mounting warning.
 * Noise verdict: resting noise RMS against the test acceleration, Fine up to
   30 %, High up to 60 %, Too high above.
+* Mounting tilt (`tilt`, 0.41.0, information only: it never changes the map).
+  For X and Y the direction of the move as the chip sees it is the mean
+  acceleration while the move speeds up minus the mean while it brakes; a
+  constant offset and the resting tilt cancel in that difference. The way
+  back, when the recording holds it, gives a second reading. The tilt of an
+  axis is the angle between that direction and the chip axis the map gives
+  it; Z's is worked out from X and Y (the normal of their plane), because the
+  Z move is too short and too slow to read. Gravity is not used: a chip's
+  resting reading carries an offset of its own that looks like tilt (on the
+  first printer measured gravity read 5.4 degrees off Z where the X and Y
+  moves put Z 2.1 degrees off). The spread between the readings and the
+  resting noise give `noise_deg`. That figure cannot see a toolhead that
+  rocks or twists while it speeds up and brakes: such motion along the other
+  axes is the same out and back and reads as tilt. In test recordings with
+  a quarter of the ringing showing on the other axes a square mount read
+  2.0, 2.0 and 2.4 degrees (X, Y, Z; ringing at 45 Hz, the worst of 30 to
+  120 Hz; single recordings up to 2.8), with noise_deg at 0.6. So the
+  stated uncertainty is never below TILT_FLOOR_DEG, 2.5 degrees (MotionCal's
+  own choice: it covers the averages of that case, not every single
+  recording; a toolhead that rocks twice as much reads 4 to 5 degrees on a
+  square mount, which no figure here can know). A note
+  is added when the tilt reads more than its uncertainty above the angle
+  that puts 10 % of one axis' motion on another (5.7 degrees; MotionCal's
+  own choice).
 
 Capture health per recording: sample rate and gaps, gravity within 20 % of
 9.81 m/s^2 at rest, magnitude stability (0.5 s means vary < 1 % of their mean,
 healthy chips stay under 0.25 %), saturation.
 """
 
+import math
 
 import numpy as np
 
 G = 9806.65
 AX = "xyz"
+SEEN_SHARE = 0.5             # of the commanded speed: the move was seen
+SEEN_NOISE = 3.              # times what the resting noise adds up to
+REST = 0.3                   # s of rest read before and after a move
+USUAL_SPEED = 60.            # the test's own AXES_SPEED and AXES_ACCEL when
+USUAL_ACCEL = 1500.          # none is given (klippy_extras/motioncal.py)
+TILT_SHARE = 0.10            # of one axis' motion on another: worth a note
+TILT_FLOOR_DEG = 2.5         # the stated uncertainty is never below this
+TILT_SEARCH = 0.03           # s: how far sample times may be off the plan
+TILT_MIN_SAMPLES = 20        # per ramp
 FULL_SCALE = 16 * G          # ADXL345 / LIS2DW at their widest range
 
 
-def _baseline(t, a, t0, t1, rest=0.3):
+def _baseline(t, a, t0, t1, rest=REST):
     before = (t >= t0 - rest) & (t < t0)
     after = (t > t1) & (t <= t1 + rest)
     if before.sum() < 5:
@@ -68,6 +111,190 @@ def move_signature(t, xyz, t0, t1, peak_speed):
     return out
 
 
+def noise_speed(noise, dur, dt):
+    """The speed (mm/s, one standard deviation) that resting noise alone adds
+    up to over a move of `dur` seconds. noise: RMS of one measured axis,
+    mm/s^2; dt: seconds between samples. Two parts: the noise during the
+    move, and the noise in the two rest readings `_baseline` takes away."""
+    return noise * math.sqrt(max(dt, 0.) * (dur + dur * dur / (2. * REST)))
+
+
+def _names(axes):
+    return " and ".join(a.upper() for a in axes)
+
+
+def _too_slow(moves, test_accel):
+    v = max(moves[ax][2] for ax in "xy" if ax in moves)
+    low_v, low_a = v < USUAL_SPEED, bool(test_accel) and \
+        test_accel < USUAL_ACCEL
+    return ("The %g mm/s move is too slow to be told from this sensor's own "
+            "noise. Raise the test's speed (AXES_SPEED%s) and, with it, its "
+            "acceleration (AXES_ACCEL, now %g mm/s²%s), then run the test "
+            "again." % (v, ", usually %g" % USUAL_SPEED if low_v else "",
+                        test_accel or 0.,
+                        ", usually %g" % USUAL_ACCEL if low_a else ""))
+
+
+def _not_seen(moves, seen, peaks, bars, noisy, test_accel):
+    """(result, reason, advice) when X and Y were not both seen."""
+    asked = [ax for ax in "xy" if ax in moves]
+    reads = " and ".join("%.0f mm/s in the %s move (it counts as seen from "
+                         "%.0f)" % (peaks.get(ax, 0.), ax.upper(),
+                                    bars.get(ax, 0.)) for ax in asked)
+    reads = "The strongest reading was %s." % reads if asked else ""
+    if not seen:
+        advice = _too_slow(moves, test_accel) if noisy else (
+            "The sensor did not see the toolhead move. Check that it is "
+            "mounted on the part that moves, that this is the right sensor, "
+            "and that the toolhead really moved during the test.")
+        return ("no motion seen", "neither the X nor the Y move was seen",
+                "%s %s" % (advice, reads))
+    missed = [ax for ax in asked if ax not in seen]
+    reason = "only the %s move was seen, not the %s move" % (
+        _names(seen), _names(missed) or "other")
+    advice = _too_slow(moves, test_accel) if noisy else (
+        "A sensor that moves with one axis only cannot give the map for "
+        "both: for example one on the bed, or one on the toolhead of a "
+        "printer whose bed makes the Y moves. The axes_map in printer.cfg "
+        "was not checked.")
+    return "unable to determine", reason, "%s %s" % (advice, reads)
+
+
+def _ramps(t, a, start, dur, ramp):
+    """(mean acceleration while speeding up - mean while braking) / 2 for a
+    move that starts at `start`, and the samples in one ramp."""
+    i0, i1 = np.searchsorted(t, [start, start + ramp])
+    j0, j1 = np.searchsorted(t, [start + dur - ramp, start + dur])
+    if i1 - i0 < TILT_MIN_SAMPLES or j1 - j0 < TILT_MIN_SAMPLES:
+        return None, 0
+    return (a[i0:i1].mean(axis=0) - a[j0:j1].mean(axis=0)) / 2., int(i1 - i0)
+
+
+def move_direction(t, a, t0, t1, peak_speed, accel, until=None):
+    """The acceleration vector of one move as the chip reads it (mm/s^2 per
+    measured axis, pointing the way the move goes), from the move itself
+    and, when it is in the recording, from the way back. Returns the list
+    of readings [(vector, samples per ramp)], at most two."""
+    dur = t1 - t0
+    if not accel or dur <= 0:
+        return []
+    ramp = min(peak_speed / float(accel), dur / 2.)
+    best = None
+    for lag in np.arange(-TILT_SEARCH, TILT_SEARCH + 1e-9, 0.002):
+        d, n = _ramps(t, a, t0 + lag, dur, ramp)
+        if d is not None and (best is None or
+                              np.linalg.norm(d) > np.linalg.norm(best[0])):
+            best = (d, n)
+    if best is None or np.linalg.norm(best[0]) < 0.3 * accel:
+        return []           # no clear move: nothing to read a direction from
+    out = [best]
+    fwd = best[0]
+    size = float(np.linalg.norm(fwd))
+    # the way back: the same move mirrored, somewhere before the next one
+    end = float(t[-1]) if until is None else min(float(until), float(t[-1]))
+    back = None
+    for start in np.arange(t1 + 0.1, end - dur, 0.002):
+        d, n = _ramps(t, a, start, dur, ramp)
+        if d is None:
+            continue
+        along = -float(d @ fwd) / size
+        if back is None or along > back[0]:
+            back = (along, -d, n)
+    if back is not None and back[0] > 0.5 * size:
+        out.append((back[1], back[2]))
+    return out
+
+
+def _angle(v, i):
+    n = float(np.linalg.norm(v))
+    return math.degrees(math.acos(min(1., abs(float(v[i])) / n))) if n else None
+
+
+def tilt(t, xyz, moves, test_accel, found, noise_rms=None):
+    """How far the chip sits tilted from the printer's axes, per axis, in
+    degrees. `found` is the map: printer axis -> (measured axis, sign).
+    Information only. Returns None when X and Y could not both be read."""
+    t = np.asarray(t, float)
+    a = np.asarray(xyz, float)
+    starts = sorted(m[0] for m in moves.values())
+    dirs, axes = {}, {}
+    for ax in ("x", "y"):
+        if ax not in moves or ax not in found:
+            continue
+        t0, t1, vpk, sgn = moves[ax]
+        later = [s for s in starts if s > t0]
+        reads = move_direction(t, a, t0, t1, vpk, test_accel,
+                               until=later[0] if later else None)
+        if not reads:
+            continue
+        units = [d / np.linalg.norm(d) for d, _ in reads]
+        mean = np.mean(units, axis=0)
+        i = AX.index(found[ax][0])
+        deg = _angle(mean, i)
+        spread = (math.degrees(math.acos(max(-1., min(1., float(
+            units[0] @ units[1]))))) if len(units) > 1 else None)
+        floor = None
+        if noise_rms:
+            # noise of one axis, averaged over the ramps that were used
+            per = noise_rms / math.sqrt(3.) / math.sqrt(
+                2. * sum(n for _, n in reads))
+            floor = math.degrees(math.sqrt(2.) * per / float(np.mean(
+                [np.linalg.norm(d) for d, _ in reads])))
+        seen = max([x for x in (floor, spread / 2. if spread is not None
+                                else None) if x is not None] or [0.])
+        # what noise and the two readings show, and never less than what a
+        # rocking toolhead can add unseen (module text)
+        unc = max(seen, TILT_FLOOR_DEG)
+        onto = {}
+        for other in AX:
+            if other != ax and other in found:
+                onto[other] = abs(float(mean[AX.index(found[other][0])])) \
+                    / float(np.linalg.norm(mean))
+        dirs[ax] = mean * (sgn * found[ax][1])
+        axes[ax] = {"deg": deg, "uncertainty_deg": unc, "noise_deg": seen,
+                    "spread_deg": spread,
+                    "readings": len(reads), "onto": onto, "computed": False}
+    if "x" not in axes or "y" not in axes:
+        return None
+    if "z" in found:
+        normal = np.cross(dirs["x"], dirs["y"])
+        if np.linalg.norm(normal) > 0:
+            axes["z"] = {"deg": _angle(normal, AX.index(found["z"][0])),
+                         "uncertainty_deg": max(axes["x"]["uncertainty_deg"],
+                                                axes["y"]["uncertainty_deg"]),
+                         "spread_deg": None, "readings": 0, "onto": {},
+                         "computed": True}
+    limit = math.degrees(math.asin(TILT_SHARE))
+    worst = max(axes, key=lambda k: axes[k]["deg"])
+    share = max([v for k in ("x", "y") for v in axes[k]["onto"].values()]
+                or [0.])
+    sure = max(axes[k]["deg"] - axes[k]["uncertainty_deg"] for k in axes)
+    out = {"axes": axes, "max_deg": axes[worst]["deg"], "worst_axis": worst,
+           "share": share, "limit_deg": limit, "limit_share": TILT_SHARE,
+           "floor_deg": TILT_FLOOR_DEG,
+           # every reading within its uncertainty: square as far as known
+           "square": bool(all(v["deg"] <= v["uncertainty_deg"]
+                              for v in axes.values())),
+           "matters": bool(sure > limit), "note": None}
+    out["text"] = "tilt against the printer's axes: %s" % ", ".join(
+        "%s %.1f°%s" % (k.upper(), axes[k]["deg"],
+                        " (worked out from X and Y)" if axes[k]["computed"]
+                        else " (± %.1f°)" % axes[k]["uncertainty_deg"])
+        for k in AX if k in axes)
+    if out["matters"]:
+        out["note"] = (
+            "the sensor reads as tilted about %.0f° from the printer's axes, "
+            "so up to %.0f %% of the motion along one axis shows up on another. "
+            "Results that add the three axes together (input shaper, the "
+            "belt rating, the vibrations profile) do not change with a tilt. "
+            "Readings along one direction (the motor vibration that phase "
+            "correction measures, the belt figure along each diagonal) pick "
+            "up that share of what happens in the other directions. Mount "
+            "the sensor square to the axes if you can; the axes_map is not "
+            "affected" % (out["max_deg"], 100. * share))
+    return out
+
+
 def analyze(t, xyz, moves, test_accel, current_map="x,y,z", bed_z=None):
     """moves: {"x"/"y"/"z": (t_start, t_end, peak_speed, sign)} forward moves.
     Returns the map found and a suggested axes_map (or the reason there is
@@ -94,10 +321,27 @@ def analyze(t, xyz, moves, test_accel, current_map="x,y,z", bed_z=None):
            "noise_verdict": noise_verdict, "gravity": grav.tolist(),
            "warnings": []}
     peaks = {ax: max(abs(v) for v in s) for ax, s in sig.items()}
-    moved = {ax: p for ax, p in peaks.items()
-             if p > max(2.0, 0.1 * moves[ax][2])}   # real motion, not drift
-    if not moved:
-        out.update(result="no motion seen", suggested=None)
+    # which moves were seen: the strongest reading against half the commanded
+    # speed and against what the noise of that measured axis adds up to
+    dt = float(np.median(np.diff(t))) if len(t) > 1 else 0.
+    each = rest.std(axis=0)
+    bars, noisy = {}, set()     # noisy: X/Y moves where the noise sets the bar
+    for ax, s in sig.items():
+        t0, t1, vpk, _ = moves[ax]
+        i = int(np.argmax(np.abs(s)))
+        half = SEEN_SHARE * vpk
+        floor = SEEN_NOISE * noise_speed(float(each[i]), t1 - t0, dt)
+        bars[ax] = max(half, floor)
+        if ax != "z" and floor > half:
+            noisy.add(ax)
+    moved = {ax: p for ax, p in peaks.items() if p >= bars[ax]}
+    out.update(seen=[ax for ax in AX if ax in moved], seen_from=bars)
+    seen = [ax for ax in "xy" if ax in moved]
+    if len(seen) < 2:
+        result, reason, advice = _not_seen(moves, seen, peaks, bars,
+                                           noisy - set(seen), test_accel)
+        out.update(result=result, suggested=None, reason=reason,
+                   advice=advice)
         return out
     found, conf = {}, {}
     for ax in ("x", "y", "z"):
@@ -125,6 +369,8 @@ def analyze(t, xyz, moves, test_accel, current_map="x,y,z", bed_z=None):
                    found={k: "%s%s" % ("-" if v[1] < 0 else "", v[0])
                           for k, v in found.items()},
                    reason="two printer axes read on the same measured axis")
+        if noisy:
+            out["advice"] = _too_slow(moves, test_accel)
         return out
     if len(found) == 2:      # complete the third from the other two
         missing = next(x for x in AX if x not in found)
@@ -166,6 +412,10 @@ def analyze(t, xyz, moves, test_accel, current_map="x,y,z", bed_z=None):
                computed=computed, confidence=conf, mean_confidence=mean_conf,
                current=current_map, suggested=",".join(new),
                change_needed=not identity)
+    try:        # information only: a failure here must not lose the map
+        out["tilt"] = tilt(t, a, moves, test_accel, found, noise)
+    except Exception:
+        out["tilt"] = None
     return out
 
 

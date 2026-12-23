@@ -1,0 +1,101 @@
+{
+ "note": "written by MotionCal 0.40.3's belts.py from belt_spectra.npz: [score, rating, arithmetic line(, each run's line)]",
+ "scoring": "wobblescope-2",
+ "single": {
+  "seckit_ws_0549_beacon": [
+   45.754238253165724,
+   "Acceptable",
+   "96.1 % similarity x 0.48 (level difference) = 46"
+  ],
+  "seckit_ws_0633_beacon": [
+   0.0,
+   "Issue detected",
+   "81.7 % similarity x 0.50 (level difference) - 11.8 (lone peak, belt A, 93 Hz) - 30.0 (lone peak, belt B, 110 Hz) = 0"
+  ],
+  "seckit_ws_0715_beacon": [
+   95.56383375628144,
+   "Excellent",
+   "95.6 % similarity = 96"
+  ],
+  "seckit_ws_0722_beacon": [
+   0.0,
+   "Issue detected",
+   "82.2 % similarity x 0.43 (level difference) - 13.3 (lone peak, belt A, 93 Hz) - 30.0 (lone peak, belt B, 110 Hz) = 0"
+  ],
+  "seckit_ws_0732_adxl": [
+   74.15105600317005,
+   "Excellent",
+   "94.0 % similarity - 19.9 (lone peak, belt A, 93 Hz) = 74"
+  ],
+  "seckit_ws_0732_beacon": [
+   97.05444342719292,
+   "Excellent",
+   "97.1 % similarity = 97"
+  ],
+  "seckit_ws_0738_adxl": [
+   74.72401770945993,
+   "Excellent",
+   "93.6 % similarity - 18.9 (lone peak, belt A, 93 Hz) = 75"
+  ],
+  "seckit_ws_0738_beacon": [
+   96.92427713249188,
+   "Excellent",
+   "96.9 % similarity = 97"
+  ],
+  "mercury_ws_1218_adxl": [
+   91.79467717303245,
+   "Excellent",
+   "98.7 % similarity x 0.93 (level difference) = 92"
+  ],
+  "seckit_ws_1707_adxl": [
+   64.7830277068052,
+   "Good",
+   "97.2 % similarity x 2/3 (3 peak pairs) = 65"
+  ],
+  "seckit_mc_2044_adxl": [
+   65.41490399130856,
+   "Good",
+   "98.1 % similarity x 2/3 (3 peak pairs) = 65"
+  ],
+  "seckit_mc_0017_adxl": [
+   52.09805310726769,
+   "Acceptable",
+   "90.4 % similarity x 0.68 (level difference) - 9.3 (lone peak, belt B, 128 Hz) = 52"
+  ],
+  "seckit_mc_0017_beacon": [
+   43.01124533072048,
+   "Potential issue",
+   "92.8 % similarity x 0.70 (level difference) x 2/3 (3 peak pairs) = 43"
+  ],
+  "mercury_mc_1907_adxl": [
+   77.1423825133447,
+   "Excellent",
+   "99.6 % similarity x 0.77 (level difference) = 77"
+  ],
+  "mercury_mc_1907_beacon": [
+   59.98689938512369,
+   "Good",
+   "99.2 % similarity x 0.64 (level difference) - 3.7 (lone peak, belt B, 126 Hz) = 60"
+  ]
+ },
+ "repeats": {
+  "seckit_ws_0732_beacon seckit_ws_0738_beacon": [
+   97.00413284437813,
+   "Excellent",
+   "97.0 % similarity = 97",
+   [
+    "97.1 % similarity = 97",
+    "96.9 % similarity = 97"
+   ]
+  ],
+  "seckit_ws_0732_adxl seckit_ws_0738_adxl": [
+   74.46319139120597,
+   "Excellent",
+   "93.9 % similarity - 19.4 (lone peak, belt A, 93 Hz) = 74",
+   [
+    "94.0 % similarity - 19.9 (lone peak, belt A, 93 Hz) = 74",
+    "93.6 % similarity - 18.9 (lone peak, belt A, 93 Hz) = 75"
+   ]
+  ]
+ }
+}

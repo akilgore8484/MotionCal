@@ -96,6 +96,9 @@ th{color:var(--ink2);font-weight:600}td:first-child,th:first-child{text-align:le
 .shlist{max-height:230px;overflow:auto;margin-top:6px}.shlist.off{opacity:.45}
 .shlist tr[data-shrow]{cursor:pointer}.shlist tr.sel{background:var(--btn);font-weight:600}
 .shlist td.mark{width:18px;text-align:center}
+/* a shaper table with the extra column "left after a corner": headings wrap, so that the first column keeps its room */
+tr:has(>th[data-shcoh])>th{white-space:normal;vertical-align:bottom}tr:has(>th[data-shcoh])>th:nth-child(n+5){max-width:76px}tr:has(>th[data-shcoh])>th:nth-child(2){min-width:230px;text-align:left}
+.shsrc{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}.shsrc button[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);font-weight:600}
 /* 0.40.2: the short list (main rows) and "Show all shapers" */
 .shlist.simple{max-height:none}.shlist tr.shhide,.shlist tr.shgrp.shhide{display:none}
 .shwhy{font-weight:400;color:var(--ink2);white-space:normal}.shcau{font-weight:400;color:var(--warn);white-space:normal}
@@ -178,7 +181,12 @@ iframe.rep{width:100%;height:75vh;border:1px solid var(--line);border-radius:8px
 .drv-skip{font-size:12.5px;color:var(--ink2);margin:4px 0 0;padding-left:18px}
 .drv-use{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-top:10px}
 .drv-dlg td,.drv-dlg th{padding:2px 12px 2px 0;font-size:12.5px;text-align:left;border:0}.drv-dlg td.v{font-family:var(--mono)}
+/* [css:sweepmap] */
+.swm{margin-top:8px}.swm-one{margin:8px 0}.swm-cv{display:block;width:100%;max-width:760px;height:auto;border-radius:6px;margin:4px 0 2px}
+.swm-read{min-height:1.4em;white-space:normal}.swm-key{white-space:normal;margin-top:4px}
+.swm-ramp{display:inline-block;width:90px;height:9px;border-radius:3px;vertical-align:middle;margin-right:4px;background:linear-gradient(90deg,var(--inset),var(--s1));border:1px solid var(--line)}
 /* [css:drivers] */
+.drv-pair{margin-bottom:14px;border-left:3px solid var(--warn)}.drv-pair h2 .pill{vertical-align:middle;margin-right:6px}
 .mot{border:1px solid var(--grid);border-radius:10px;padding:10px 12px;background:var(--inset);box-shadow:var(--well,none);white-space:normal;text-align:left}
 .mot-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.mot-head .hbtn{margin-left:0}
 .mot-now{font-weight:600}.mot-now.none{font-weight:400;color:var(--ink2)}
@@ -670,7 +678,7 @@ const F={
  v0:{k:"vib_min_speed",arg:"VIB_MIN_SPEED",label:"Start speed",unit:"mm/s",def:()=>"2 × step",grp:"Speed range"},
  v1:{k:"vib_max_speed",arg:"VIB_MAX_SPEED",label:"End speed",unit:"mm/s",def:()=>300,grp:"Speed range"},
  vst:{k:"vib_speed_step",arg:"VIB_SPEED_STEP",label:"Speed step",unit:"mm/s",def:()=>10,grp:"Speed range"},
- vang:{k:"vib_angles",arg:"VIB_ANGLES",type:"select",label:"Angular resolution",opts:()=>[["0","Along each motor (2 directions)"],["4","every 45°"],["8","every 22.5°"],["16","every 11.25°"]],grp:"Speed range",always:true,skip0:true},
+ vang:{k:"vib_angles",arg:"VIB_ANGLES",type:"select",label:"Angular resolution",opts:()=>[["0","Along each motor (2 directions)"],["8","4 directions, every 45°"],["16","8 directions, every 22.5°"]].concat(+((settings||{}).vib_angles)===4?[["4","X, Y and the motor directions (older setting)"]]:[]),grp:"Speed range",always:true,skip0:true},
  pch:{k:"phase_chip",arg:"CHIP",type:"select",raw:true,label:"Sensor (a phase test records one)",grp:"Setup",always:true,
    opts:()=>[["","printer default"+(S&&S.chip_default?" ("+S.chip_default+")":"")]].concat(((S&&S.chips)||[]).map(c=>[c,c]))},
  vch:{k:"verify_chip",arg:"CHIP",type:"select",raw:true,label:"Sensor (a phase test records one)",grp:"Setup",always:true,
@@ -866,7 +874,7 @@ async function renderLatest(){const box=$("latest");if(!box)return;box.innerHTML
     const axes=["x","y"].filter(ax=>S&&S.shaper&&ax in S.shaper);
     if(axes.length||tests.length){
       const live=axes.length?`<div class="small muted">In use now (read from the printer)</div>`+kv(axes.map(ax=>[ax.toUpperCase(),`<b data-shlive="${ax}">${shNow(ax)}</b><div data-shcfg="${ax}"></div>`])):"";
-      const last=tests.length?`<div class="small muted" style="margin-top:8px">Last test (run ${esc(sh.id)}): lowest vibration found</div>`+kv(tests.map(t=>[t.axis.toUpperCase(),`${esc(t.recommended.shaper.toUpperCase())} ${fq(t.recommended.freq)} Hz · ${fmt(t.recommended.vibrations_pct,1)} % vibr. · ${fmt(t.recommended.max_accel)} max accel`])):`<div class="small muted" style="margin-top:8px">No input shaper test yet.</div>`;
+      const last=tests.length?`<div class="small muted" style="margin-top:8px">Last test (run ${esc(sh.id)}): ${tests.some(shScore)?"the firmware's own pick":"lowest vibration found"}</div>`+kv(tests.map(t=>[t.axis.toUpperCase(),`${esc(t.recommended.shaper.toUpperCase())} ${fq(t.recommended.freq)} Hz · ${shScore(t)?esc(shFigName(t))+" "+fmt(t.recommended.vibrations_pct,2):fmt(t.recommended.vibrations_pct,1)+" % vibr."} ·${fmt(t.recommended.max_accel)} max accel`])):`<div class="small muted" style="margin-top:8px">No input shaper test yet.</div>`;
       card("Input shaper",live+last,2);shLive()}}
   {const h=sensorHtml();if(h)card("Sensors",h)}
   {const ax=runs.find(r=>(r.done||[]).includes("axes"));if(ax){const d=await runData(ax.id).catch(()=>null);const h=axesHtml(d&&d.results&&d.results.axes);if(h)card("Axes map",h+`<div class="small muted">run ${esc(ax.id)}</div>`)}}
@@ -875,7 +883,7 @@ async function renderLatest(){const box=$("latest");if(!box)return;box.innerHTML
     card("Belts",kv(Object.entries(b).map(([c,r])=>[c,`<b class="${beltCls(r.verdict)}">${esc(r.verdict)}</b>${r.health==null?" · no rating":" · similarity "+fmt(100*r.similarity,0)+" %"}`]))+(bs&&bs.agree===false?`<div class="small warn" style="white-space:normal">The sensors do not agree: see the Belts tab.</div>`:""),3)}
   if(vi){const d=await runData(vi.id).catch(()=>null);const v=(d&&d.results&&d.results.vibrations)||{};
     card("Vibrations",kv(Object.entries(v).flatMap(([c,arms])=>Object.entries(arms).map(([a,r])=>[c+(a==="single"?"":" · phase "+a),
-      r.error?esc(r.error):`avoid ${esc((r.avoid||[]).map(x=>x.speed).join(", ")||"none")} mm/s · quiet ${esc((r.speed_ranges||[]).map(x=>x.from+"–"+x.to).join(", ")||"none")}`]))),4)}
+      r.error?esc(r.error):viOverview(r)]))),4)}
   const sv=runs.find(r=>(r.done||[]).includes("motors"));
   if(sv){const d=await runData(sv.id).catch(()=>null);const mo=(d&&d.results&&d.results.motors)||{};
     const rows=Object.entries(mo).map(([m,chips])=>{const all=Object.values(chips||{}),x=all.find(c=>c&&c.primary)||all[0];
@@ -966,6 +974,15 @@ function verSummary(r){const sp=(r.harm.speeds||[]).filter(s=>s.change!=null&&is
   return `Best at ${spd(best.speed)} mm/s (${Math.round(removed(best.change))} % removed), weakest at ${spd(worst.speed)} mm/s (${Math.round(removed(worst.change))} %).`}
 function verHeadline(r){const t=r.harm.total;if(t==null)return '<span class="muted">not measured</span>';
   return t<-0.02?`motor vibration cut by <span class="ok">${Math.round(-100*t)} %</span>`:`motor vibration <span class="bad">not reduced (${pct(t)})</span>`}
+/* 0.41.0: the range of the headline (95 % interval from the scatter between the repeats) and what stands out per
+   harmonic and direction (made worse, not reduced). A result from before 0.41.0 has neither field: nothing is shown. */
+function verRange(r){const h=r.harm||{},ci=h.total_ci,t=h.total;if(!ci||ci[0]==null||ci[1]==null||t==null||!isFinite(ci[0])||!isFinite(ci[1]))return "";
+  const n=h.total_repeats||r.repeats,of=n?` over ${n} repeats`:"";
+  return t<-0.02?`Likely between ${Math.round(-100*ci[1])} and ${Math.round(-100*ci[0])} % (95 % interval${of}).`:`Likely between ${pct(ci[0])} and ${pct(ci[1])} (95 % interval${of}).`}
+function verFindings(r){const fs=(r.findings||[]).filter(f=>f&&f.text);if(!fs.length)return "";
+  const w=fs.filter(f=>f.kind==="worse"),n=fs.filter(f=>f.kind!=="worse");
+  return (w.length?`<p class="bad small" data-finding="worse"><b>Made worse.</b> ${w.map(f=>esc(f.text)).join("; ")}.${r.advice?" "+esc(r.advice):""}</p>`:"")+
+    (n.length?`<p class="muted small" data-finding="nogain">${n.map(f=>esc(f.text)).join("; ")}.</p>`:"")}
 /* Is this verification about the tables the motor uses now? */
 function verStale(m,r){const cur=profiles&&profiles[m]&&profiles[m].current;const a=r.profile&&r.profile.source,b=cur&&cur.source;
   return a&&b&&a!==b?{was:calId(a)||a,now:calId(b)||b}:null}
@@ -983,15 +1000,36 @@ function harmonicGrid(r){const hs=Object.keys(r.per_h||{});if(!hs.length)return 
     <div class="small muted">70 or more: strong. 30 to 70: partial. Around 0: no effect. Negative: worse with correction. A dot: that harmonic is too small at that speed to need correcting.</div>`}
 const STATUS={"accepted":["✓","g-ok","corrected"],"below noise":["·","muted","too small to need correcting"],"weak probe response":["○","g-none","could not be measured well enough: left uncorrected"],
   "inconsistent probes":["✕","g-warn","test passes disagreed: left uncorrected"],"correction too large":["✕","g-warn","needed correction above the safety limit: left uncorrected"],
-  "no improvement":["✕","g-warn","the correction did not help: left uncorrected"],"not measured":["–","muted","not measured (above the sensor's range, or the pass could not be read)"]};
+  "no improvement":["✕","g-warn","the correction did not help enough: left uncorrected"],"not measured":["–","muted","not measured (above the sensor's range, or the pass could not be read)"],
+  "neighbours' value kept":["↔","g-ok","measured, but the value filled in from the neighbouring speeds was kept"]};
 function calGrid(r){const speeds=r.speeds||[];const rows=[];r.harmonics.forEach(h=>["pos","neg"].forEach(d=>{
     rows.push(`<tr><td>${HN[h]||h} harmonic, ${d==="pos"?"forward":"reverse"}</td>`+speeds.map(v=>{const p=(r.points[d]||[]).find(q=>q.speed===v),x=p&&p.harmonics[h];
       if(!x)return '<td class="muted">–</td>';const st=STATUS[x.status]||["?","muted",x.status];
-      const t=x.before_um!=null?`${fmt(x.before_um,3)} µm before${x.status==="accepted"?", "+fmt(x.after_um,3)+" µm after":""}: ${st[2]}`:st[2];
-      return `<td class="${st[1]}" title="${esc(t)}">${st[0]}</td>`}).join("")+`</tr>`)}));
+      const t=(x.before_um!=null?`${fmt(x.before_um,3)} µm before${x.status==="accepted"?", "+fmt(x.after_um,3)+" µm after":""}: ${st[2]}`:st[2])+(x.remeasured?". Measured twice: the first four passes disagreed, so this speed was run once more":"")+calWhy(x);
+      return `<td class="${x.status===FILLED&&x.after_um>=x.before_um?"g-warn":st[1]}" title="${esc(t)}"${x.remeasured?' data-remeasured="1"':""}>${st[0]}${x.remeasured?"²":""}</td>`}).join("")+`</tr>`)}));
   const used=new Set();["pos","neg"].forEach(d=>(r.points[d]||[]).forEach(p=>Object.values(p.harmonics).forEach(x=>used.add(x.status))));
   return `<div class="wrap"><table class="gridt"><tr><th>at mm/s</th>${speeds.map(v=>`<th>${spd(v)}</th>`).join("")}</tr>${rows.join("")}</table></div>
-    <div class="small muted">${Object.entries(STATUS).filter(([k])=>used.has(k)).map(([k,v])=>`<span class="${v[1]} gk">${v[0]}</span> ${esc(v[2])}`).join(" &nbsp; ")}. Hover a cell for its figures.</div>`}
+    <div class="small muted">${Object.entries(STATUS).filter(([k])=>used.has(k)).map(([k,v])=>`<span class="${v[1]} gk">${v[0]}</span> ${esc(v[2])}`).join(" &nbsp; ")}. Hover a cell for its figures.${calTwice(r)}${calScatter(r)}${calFilled(r)}</div>`}
+/* 0.41.0: why a point was or was not kept, for a cell's hover text (fields absent in older results: nothing is added).
+   admitted_by "scatter": only the scatter rule let the point through, and it had to halve the harmonic in a measured pass. */
+function calWhy(x){let t="";const n=v=>v!=null&&isFinite(v);
+  if(x.second_unread)t+=". A second set of passes was run but could not be read: judged on the first four";
+  if(x.admitted_by==="scatter")t+=". Its test passes disagreed by no more than their expected scatter explains, so it had to halve the harmonic in a measured pass to be kept";
+  if(x.status==="no improvement"&&n(x.tried_um)&&n(x.need_um))t+=`. Best pass with a correction: ${fmt(x.tried_um,3)} µm; needed ${fmt(x.need_um,3)} µm or less`;
+  if(x.status===FILLED&&n(x.own_after_um)&&n(x.after_um))t+=`. Its own correction left ${fmt(x.own_after_um,3)} µm; the filled-in value leaves about ${fmt(x.after_um,3)} µm (worked out from this point's readings, not measured)`;
+  return t}
+/* 0.41.0: points that only its rules let in, between two good points: the table keeps the value filled in from those two
+   (r.kept_neighbours; absent in older results). */
+const FILLED="neighbours' value kept",filledOf=pts=>{const n=pts.filter(x=>x.status===FILLED).length;return n?`, ${n} left to the value filled in from the neighbouring speeds`:""};
+function calFilled(r){const n=(r.kept_neighbours||[]).filter(x=>x&&x.speed!=null).length;if(!n)return "";
+  return ` <span data-filled="${n}"><span class="g-ok gk">↔</span> ${n} point${n===1?" was":"s were"} measured and passed, but ${n===1?"lies":"lie"} between two good points, so the value filled in from those was kept.</span>`}
+function calScatter(r){const pts=(r.by_scatter||[]).filter(x=>x&&x.speed!=null);if(!pts.length)return "";
+  const kept=pts.filter(x=>x.status==="accepted").length;
+  return ` <span data-scatter="${pts.length}">${pts.length} point${pts.length===1?"":"s"} whose test passes disagreed by no more than their scatter explains had to halve the harmonic in a measured pass to be kept: ${kept} corrected${filledOf(pts)}.</span>`}
+/* 0.41.0: points measured twice (r.remeasured; absent in older results). */
+function calTwice(r){const pts=(r.remeasured||[]).filter(x=>x&&x.speed!=null);if(!pts.length)return "";
+  const kept=pts.filter(x=>x.status==="accepted").length;
+  return ` <span data-twice="${pts.length}"><span class="gk">²</span> measured twice: ${pts.length} point${pts.length===1?"":"s"} where the first four passes disagreed, ${kept} of them corrected after the second look${filledOf(pts)}${r.extra_passes?" ("+r.extra_passes+" extra passes)":""}.</span>`}
 function calBars(r){const speeds=r.speeds||[];const rss=(v,key)=>{const a=[];["pos","neg"].forEach(d=>{const p=(r.points[d]||[]).find(q=>q.speed===v);if(!p)return;
       let s=0,n=0;Object.values(p.harmonics).forEach(x=>{if(x[key]!=null){s+=x[key]*x[key];n++}});if(n)a.push(Math.sqrt(s))});return a.length?a.reduce((x,y)=>x+y,0)/a.length:null};
   return barChart(speeds.map(spd),[{name:"before",color:"--s0",v:speeds.map(v=>rss(v,"before_um"))},{name:"after calibration",color:"--s1",v:speeds.map(v=>rss(v,"after_um"))}],
@@ -1013,7 +1051,7 @@ async function renderPhase(){const t=$("t-phase");t.innerHTML="";
     Object.entries(res).forEach(([m,r])=>{const c=el("div","card");c.dataset.help="ph_vercard";const sp=r.harm.speeds||[],cats=(r.speeds||sp.map(s=>s.speed));
       const at=(list,v)=>(list||[]).find(s=>s.speed===v)||{};
       const stale=phSel.ver===vers[0].id?verStale(m,r):null;
-      c.innerHTML=`<h2>${esc(m)}: ${verHeadline(r)}</h2><div class="small muted">${esc(verSummary(r))} Measured with the tables from calibration ${esc(calId(r.profile&&r.profile.source)||"?")}.</div>`+
+      c.innerHTML=`<h2>${esc(m)}: ${verHeadline(r)}</h2><div class="small muted">${esc((verRange(r)+" "+verSummary(r)).trim())} Measured with the tables from calibration ${esc(calId(r.profile&&r.profile.source)||"?")}.</div>`+verFindings(r)+
         (stale?`<p class="warn small"><b>Out of date:</b> ${esc(m)} now uses tables from calibration ${esc(stale.now)}. Run “Phase: verify” to measure those.</p>`:"");
       const ser=[{name:phSel.cmp?"this run ("+phSel.ver+")":"removed",color:"--s1",v:cats.map(v=>removed(at(sp,v).change)),lo:cats.map(v=>{const ci=at(sp,v).ci;return ci&&ci[1]!=null?removed(ci[1]):null}),hi:cats.map(v=>{const ci=at(sp,v).ci;return ci&&ci[0]!=null?removed(ci[0]):null})}];
       const cr=cres&&cres[m];if(cr)ser.unshift({name:"earlier ("+phSel.cmp+")",color:"--s0",v:cats.map(v=>removed(at(cr.harm.speeds,v).change))});
@@ -1059,11 +1097,11 @@ async function renderPhase(){const t=$("t-phase");t.innerHTML="";
   Object.entries(res).forEach(([m,r])=>{const c=el("div","card");c.dataset.help="ph_calcard";c.style.margin="10px 0";
     const cur=profiles&&profiles[m]&&profiles[m].current,inUse=cur&&calId(cur.source)===phSel.cal;
     c.innerHTML=`<h2>${esc(m)}</h2><div class="small ${inUse?"muted":"warn"}">${inUse?"These are the tables in use now.":"Not the tables in use now"+(cur?" (those are from calibration "+esc(calId(cur.source)||"?")+")":"")+"."}</div>`+calGrid(r);
-    c.insertAdjacentHTML("beforeend",`<h3>Before and after, as calibration measured it</h3><div class="small muted">All harmonics together, on single passes while calibrating. Section 1 is the independent measurement.</div>`);
+    c.insertAdjacentHTML("beforeend",`<h3>Before and after, as calibration measured it</h3><div class="small muted">All harmonics together, on single passes while calibrating. Section 1 is the independent measurement.${(r.kept_neighbours||[]).length?" Where a filled-in value was kept (↔), “after” is what that value leaves, worked out from the point's own readings.":""}</div>`);
     c.appendChild(calBars(r));
     const rows=[];["pos","neg"].forEach(dd=>Object.entries((r.expected||{})[dd]||{}).forEach(([h,e])=>rows.push([dd==="pos"?"forward":"reverse",(HN[h]||h)+" harmonic",fmt(e.before_um),fmt(e.after_um),`<span class="${e.change<-.3?"ok":"warn"}">${Math.round(removed(e.change))} %</span>`])));
     const st=[];["pos","neg"].forEach(dd=>(r.points[dd]||[]).forEach(p=>st.push([spd(p.speed),dd==="pos"?"forward":"reverse"].concat(r.harmonics.map(h=>{const x=p.harmonics[h];
-      return x.before_um!=null?`${fmt(x.before_um)}→${fmt(x.after_um)} <span class="${x.status==="accepted"?"ok":"muted"}">${esc(x.status==="accepted"?"":x.status)}</span>`:`<span class="muted">${esc(x.status)}</span>`})))));
+      return x.before_um!=null?`${fmt(x.before_um)}→${fmt(x.after_um)} <span class="${x.status==="accepted"?"ok":"muted"}">${esc(x.status==="accepted"?"":x.status===FILLED?"filled-in value kept"+(x.own_after_um!=null?" (its own left "+fmt(x.own_after_um)+")":""):x.status)}</span>${x.remeasured?' <span class="muted">(measured twice)</span>':""}${x.second_unread?'<br><span class="muted small">second set of passes could not be read</span>':""}${x.status==="no improvement"&&x.tried_um!=null&&x.need_um!=null?`<br><span class="muted small">${fmt(x.tried_um)} with the correction, needed ${fmt(x.need_um)} or less</span>`:""}`:`<span class="muted">${esc(x.status)}</span>`})))));
     const det=el("details");det.innerHTML=`<summary>Numbers</summary><h3>Average over all speeds</h3>`+tbl(["Direction","Harmonic","Before µm","After µm","Removed"],rows)+`<h3>Every point (µm before→after)</h3>`+tbl(["mm/s","direction"].concat(r.harmonics.map(h=>(HN[h]||h)+" harmonic")),st);c.appendChild(det);cb.appendChild(c)})}
 
 // ---------------------------------------------------------------- shaper tab
@@ -1088,13 +1126,19 @@ function shHasRec(x){return !!(x&&x.recommend&&x.recommend.id!=null&&(x.options|
    Sources: Klipper's and Kalico's documentation; the community's experience as collected by Reth
    (github.com/The-Original-Reth/Resonance-Stuff), told here in MotionCal's own words. */
 const SH_HELP=`<p><b>Why these rows.</b> MotionCal offers the shaper types in the order Klipper's documentation recommends them: <b>MZV</b> first, <b>EI</b> second, the two “hump” shapers last. It recommends the first type in that list whose fit leaves 5 % of the vibration or less on this printer. The 5 % is the tolerance used in the shaper table of Klipper's documentation; taking it as the line is MotionCal's choice. MZV rounds corners least of these. EI forgives a resonance that shifts (a heavier bed, another spot on the bed, belts that have settled) at the price of more smoothing. 2HUMP_EI and 3HUMP_EI cover several resonances at once and smooth the most.</p>
+<p><b>Left at main peak.</b> The firmware's “vibrations %” is one figure for the whole spectrum, and Klipper and Kalico work it out differently. It can be low while the shaper sits well away from the largest resonance. So each row also shows how much of that one resonance the shaper leaves. MotionCal works it out itself, the same way on every firmware: from the shaper as the installed firmware defines it and from the measured damping, averaged over the peak's frequency ±2 %, because a spectrum places a peak only to about 1.5 Hz. It says nothing about the other peaks, so read the two columns together. When the recommended row leaves more than 10 % of another resonance of the sweep (a significant peak, or a smaller one that makes at least a tenth of the ringing after a corner), a line under the table names it, says how much is left there, and names the row on offer that covers it better, if there is one. That line is information: it changes no recommendation. The 10 % and the tenth are MotionCal's own choices.</p>
+<p><b>The 5 % line is softened.</b> A fit within half a point of the line (4.5 to 5.5 %) is “on the line”: a small change in the measurement would move it across. This softens the edge; it does not remove it: a fit near 4.5 or 5.5 % can still fall on either side from one test to the next. Of the fits on the line and the first one clearly under it, MotionCal takes the first that leaves 6 % or less at the main peak; if none does, the one that leaves least there.</p>
+<p><b>The main peak counts.</b> When the fit that comes first leaves more than 6 % at the main peak, and another row in the table leaves half of that or less with no more smoothing, MotionCal recommends another type from the list instead: of those that are good enough and leave 6 % or less at the main peak, the one that smooths least, and no more than the fit it replaces. The row says which fit was passed over. When no type in the list does that, the recommendation stays and a line under the table names the row that does better at the main peak. MotionCal never moves to more smoothing for this reason. The half point, the 6 %, the half and the ±2 % are MotionCal's own choices, picked from recordings of four printers and from test signals; they are not from Klipper's or Kalico's documentation.</p>
 <p><b>Recommended</b> is that first type, and it is the row selected for you. If no type gets to 5 %, it is the one that leaves the least, and the row says so: a resonance that no shaper covers usually has a mechanical cause. <b>More robust</b> is the next type down the list. <b>Reaches your max_accel</b> is the recommended type at a frequency whose “max accel” still reaches the printer's max_accel; it only appears when the recommended row does not.</p>
-<p><b>ZV is not recommended.</b> It is the narrowest shaper: it cancels little more than the main resonance, and only when the frequency is exactly right. The test measures one spot of the bed on one day, and a printer changes. ZV is still in the full list (<b>Show all shapers</b>), marked in amber, together with ZVD and Kalico's types that its documentation says little about. You can still choose any of them; MotionCal never selects them by itself.</p>
-<p><b>Kalico's smooth shapers</b> (SMOOTH_MZV, SMOOTH_EI, SMOOTH_2HUMP_EI) are smooth versions of the same types. Kalico's documentation calls them generally more effective, with slightly more smoothing. On Kalico each type in the list has a classic and a smooth version. MotionCal takes the one that leaves 5 % or less; when both do, the one with less smoothing. Kalico's own pick is shown under the rows.</p>
+<p><b>ZV is not recommended.</b> It is the narrowest shaper: it cancels little more than the main resonance, and only when the frequency is exactly right. The test measures one spot of the bed on one day, and a printer changes. ZV is still in the full list (<b>Show all shapers</b>), marked in amber, together with ZVD and Kalico's types that its documentation says little about. You can still choose any of them; MotionCal never selects them by itself. The one exception is on Kalico's bleeding-edge branch, where Kalico's own pick is offered as it is (see “Kalico score” below); ZV and SMOOTH_ZV are never offered there either.</p>
+<p><b>Kalico's smooth shapers</b> (SMOOTH_MZV, SMOOTH_EI, SMOOTH_2HUMP_EI) are smooth versions of the same types. Kalico's documentation calls them generally more effective, with slightly more smoothing. They exist on Kalico's bleeding-edge branch. There each type in the list has a classic and a smooth version, and both are candidates.</p>
+<p data-shscorehelp><b>Kalico score.</b> On Kalico's bleeding-edge branch the firmware's own figure is not the share of vibration left. Kalico's code says so: it is a score for comparing shapers. MotionCal checked it on test signals with a known answer: fits that scored 0.00 left 3 to 6 % of the vibration, and fits that scored 3.4 to 4.9 left 13 to 20 %. So on such a printer the column is named <b>Kalico score</b>, and MotionCal does not hold it against the 5 % line. The rows are still Kalico's own fits; what changes is how MotionCal chooses among them. When the firmware's figure cannot be told at all, it is treated as a score too, and the card says so.</p>
+<p data-shcornerhelp><b>Left after a corner.</b> On that branch MotionCal decides by this column. A corner makes every resonance of the toolhead ring, not only the largest peak of the graph, and the graph can mislead: it shows acceleration, in which a low resonance looks small although it leaves the larger ripple on the part. So MotionCal works out what each shaper leaves at every peak the sweep passed through (5 % of the main peak or more) and adds them up, each counted by how much of the ringing after a corner it makes: its damping × the square root of its height × its frequency to the power of −1.5. That follows from how the sweep excites a resonance and how a corner does; the line under the table lists the peaks and their shares. A peak whose own width cannot be read gets the main peak's damping. A resonance of which every fit leaves more than two thirds, such as the printer rocking on its table, is left out of the column; a line under the table names it and says about how much of the ringing comes from it. That much of the ringing stays, whatever the column says. With one peak the column equals “left at main peak”. <b>What it cannot see:</b> a broad resonance hidden under a sharp one, a low resonance too small to be a peak in the graph, anything outside the sweep, and resonances that act on each other (each is taken as one of its own). MotionCal checked it on 128 sets of known resonances. For the recommended shaper it was within 3 points of what a corner left on 109 of them; on 4 of them a resonance that shows no peak of its own left 11 to 23 % although the column said 1 to 3 %. On 50 more, most of them chosen to be hard for it (very low resonances, or ones hidden beside a larger peak), the column said 5.5 % or less on 28 where more than 10 % was left, in the worst cases more than half. So a low figure means the peaks in the graph are dealt with, not that nothing else rings.</p>
+<p><b>Recommended</b> is there, of the fits of MZV, EI, 2HUMP_EI, 3HUMP_EI and their smooth versions that leave 5 % or less after a corner, the one with the least smoothing (equal smoothing: the earlier type, then the classic version; MotionCal compares it one decimal finer than the table shows). When none gets to 5 %, one up to half a point above it is taken the same way. <b>More robust</b> is Kalico's own pick, when it leaves no more than the recommended row plus one point; when it leaves more it is only named under the table. Kalico's pick is sound with one resonance; with several it can leave a good deal more (on 80 sets of known resonances it left more than 10 % on 8). It can be SMOOTH_ZVD_EI or SMOOTH_SI, and the row then carries the note that Kalico's documentation says little about them; it is never ZV or SMOOTH_ZV. If Kalico's own pick is one of the listed types, leaves 5 % or less with no more smoothing than the fit above, and no more than one point more, it is the recommendation itself. <b>Reaches your max_accel</b> is offered only when a fit of the recommended type that reaches max_accel leaves 10 % or less after a corner; otherwise a line under the table says so. If no listed type gets to 5 %, Kalico's own pick is recommended when it does; if it does not either, the fit that leaves least, and the row says to look for a mechanical cause. The 5 % as the line, the half point, the one point, the 10 %, the two thirds and which peaks count are MotionCal's own choices. Stock Klipper and Kalico's main branch are not affected. A result analysed before 0.41.0 keeps the figures and the recommendation it was stored with.</p>
 <p><b>max accel</b> on a row is the acceleration up to which that shaper keeps corner rounding within Klipper's guideline. Above it the printer still prints; fine detail gets softer.</p>
 <p class="small muted">Sources: Klipper's documentation (Resonance Compensation), Kalico's documentation (Bleeding Edge features), and the experience of the Voron community as collected by Reth.</p>`;
 function shRowName(o){return SH_ROLE[o.role]||o.label}
-function shGrpNames(x){return {recommended:"MotionCal's recommendation",klipper:(/^kalico/.test((x&&x.fitted_by)||"")?"Kalico":"Klipper")+"'s choice",accel:"By acceleration: the lowest vibration that still allows it",type:"By shaper type"}}
+function shGrpNames(x){return {recommended:"MotionCal's recommendation",klipper:(/^kalico/.test((x&&x.fitted_by)||"")?"Kalico":"Klipper")+"'s choice",accel:shScore(x)?`By acceleration: the best ${shFigName(x)} that still allows it`:"By acceleration: the lowest vibration that still allows it",type:"By shaper type"}}
 /* the label cell of a row: its name, why it is offered (main rows), a caution (never-recommended types) */
 function shRowCell(o,also){return (o.role&&SH_ROLE[o.role]?`<b>${esc(SH_ROLE[o.role])}</b>`:esc(o.label))+(o.why?`<div class="small shwhy">${esc(o.why)}</div>`:"")+(o.caution?`<div class="small shcau">${esc(o.caution)}</div>`:"")+(also&&(o.also||[]).length?`<div class="small muted">also: ${esc(o.also.join("; "))}</div>`:"")}
 /* the firmware's own pick, said in one line when it is not the recommended row */
@@ -1112,14 +1156,118 @@ function shDefault(x,O){if(shHasRec(x))return O.find(o=>o.id===x.recommend.id);
   if(pa&&k.max_accel<pa-50){const m=O.find(o=>o.group==="accel"&&o.target===pa);if(m)d=m}
   if(shNever(d))d=[k].concat(O).find(o=>!shNever(o))||d;return d}
 function shSnippet(x,o){const ax=x.axis;let t=`[input_shaper]\nshaper_type_${ax}: ${o.shaper}\n${/^smooth_/.test(o.shaper)?"smoother":"shaper"}_freq_${ax}: ${(+o.freq).toFixed(1)}`;
-  const z=x.design_damping!=null?x.design_damping:x.damping;if(z!=null&&z>=0.01&&z<=0.3)t+=`\ndamping_ratio_${ax}: ${(+z).toFixed(3)}`;return t}
+  const z=x.design_damping!=null?x.design_damping:x.damping;if(z!=null&&z>=0.01&&z<=0.3)t+=(shDampBound(x)?`\n# damping: ${(+z).toFixed(3)} or less (the peak is too narrow to measure well)`:"")+`\ndamping_ratio_${ax}: ${(+z).toFixed(3)}`;return t}
+/* 0.41.0: what a row leaves at the main peak (at_peak_pct) has its own column when the result carries it.
+   A result analysed before 0.41.0 has no such figure, and the column is left out. */
+function shHasPk(x,O){return !!(x&&x.at_peak&&(O||[]).some(q=>q.at_peak_pct!=null))}
+function shPkCell(v){return `<td data-shpk>${v==null?"–":fmt(v,1)}</td>`}
+const SH_PKHEAD=`<th data-shpkh title="How much of the main resonance's vibration this shaper leaves">left at main peak %</th>`;
+/* 0.41.0, third round: where the firmware's own figure is a score, a row also carries what it leaves of all the
+   resonances of the sweep together (after_corner_pct; x.after_corner lists them with their weights). It is the
+   figure the recommendation goes by there. No other result has it, and the column is then left out. */
+function shHasCo(x){return !!(x&&x.after_corner)}
+function shCoCell(x,v){return shHasCo(x)?`<td data-shco>${v==null?"–":fmt(v,1)}</td>`:""}
+function shCoHead(x){return shHasCo(x)?`<th data-shcoh title="How much of the ringing after a corner this shaper leaves, all resonances of the sweep together. MotionCal decides by this one.">left after a corner %</th>`:""}
+/* the sentences beside a recommendation: another resonance the row leaves, one no shaper reaches, the setting
+   the printer had, fits left out for their score, and a firmware figure that could not be told */
+const SH_UNKNOWN="MotionCal could not tell what this firmware's own figure for a shaper means. To be on the safe side it is treated as a score, not as the share of vibration left, and does not decide anything here.";
+function shExtraList(x){const r=(x&&x.recommend)||{};return ["other_peak","out_of_reach","keep","left_out"].filter(k=>r[k]&&r[k].text).map(k=>[k,r[k].text])}
+function shExtra(x){return shExtraList(x).map(([k,t])=>`<div class="small shrecnote" data-shextra="${k}">${esc(t)}</div>`).join("")+(x&&x.figure_unknown?`<div class="small warn" data-shunknown style="white-space:normal">${esc(SH_UNKNOWN)}</div>`:"")}
+/* which resonances the figure was worked out from, and how much each counts */
+function shCoPeaks(x){const a=x&&x.after_corner;if(!a)return "";const one=q=>(q.peaks||[]).map(p=>`${fmt(p.freq,1)} Hz ${fmt(100*p.weight,0)} %`).join(", ")+((q.out_of_reach||[]).length?`; not counted: ${q.out_of_reach.map(p=>fmt(p.freq,1)+" Hz").join(", ")}`:"");
+  return a.sensors?a.sensors.map(q=>`${q.chip}: ${one(q)}`).join("; "):one(a)}
+/* the damping is only an upper bound: the peak it was read from is too narrow to measure */
+function shDampBound(x){return !!x&&(x.sensors?x.sensors.some(s=>s.damping_bound):!!(x.damping_detail&&x.damping_detail.resolved===false))}
+/* the line under the recommendation when its row leaves a lot at the main peak */
+function shPeakNote(x){const p=x&&x.recommend&&x.recommend.peak;return p&&p.text?p.text:""}
+/* the damping under a card: with the spectrum's own line width taken out, too narrow for that, or
+   (results from before 0.41.0) as it was read */
+function shDampText(x){const d=x.damping_detail,z=fmt(x.damping,3);
+  if(d&&d.resolved===true&&x.damping_raw!=null)return `Damping ${z} <span data-shdamp="corrected">(from the peak's half-height width, with the spectrum's own line width taken out; read straight off the spectrum: ${fmt(x.damping_raw,3)})</span>`;
+  if(d&&d.resolved===false)return `Damping ${z} or less <span data-shdamp="narrow">(the peak is too narrow to measure well: narrower than the spectrum's own line${d.window_hz!=null?`, ${fmt(d.window_hz,1)} Hz`:""})</span>`;
+  return `Damping ${z} (half-height width)`}
+/* 0.41.0, second round: on a firmware whose own figure is a score and not a share of the vibration (Kalico
+   bleeding edge: x.figure==="score") the column is named "Kalico score", shown with two decimals, and never
+   worded as "vibration left". Any other result, and every result from before, reads as it always did. */
+function shScore(x){return !!(x&&x.figure==="score")}
+function shFigWho(x){return /^kalico/.test((x&&x.fitted_by)||"")?"Kalico":"Firmware"}
+function shFigName(x){return shScore(x)?shFigWho(x)+" score":"vibrations %"}
+function shFigHead(x){return shScore(x)?`<th data-shfigh="score" title="${shFigWho(x)}'s own figure for comparing shapers. It is not the share of vibration left.">${shFigWho(x)} score</th>`:`<th>vibrations %</th>`}
+function shFig(x,v){return fmt(v,shScore(x)?2:1)}
+function shLeast(x){return !!(x&&x.recommend&&x.recommend.rule==="least_smoothing")}
+/* the last sentences under a card's table: what the columns are */
+function shFoot(x,pkc){const hz=pkc&&x.at_peak?fmt(x.at_peak.freq,1):"";
+  if(shScore(x))return `Less left ${shHasCo(x)?"after a corner":"at the main peak"} and lower smoothing are both better; you usually trade one for the other. <span data-shpkfoot data-shscorefoot>“${shFigName(x)}” is ${shFigWho(x)}'s own figure for comparing shapers. It is not the share of vibration left, and MotionCal does not judge by it.${shHasCo(x)?` “Left after a corner” is what the shaper leaves of all the resonances this sweep passed through, each counted by how much it rings after a corner (${esc(shCoPeaks(x))}); MotionCal decides what is good enough from that column.`:""}${pkc?` “Left at main peak” is how much of the largest resonance alone (${hz} Hz) the shaper leaves${shHasCo(x)?"":"; MotionCal decides what is good enough from that column"}.`:""}</span>`;
+  return `Lower vibration and lower smoothing are both better; you usually trade one for the other.${pkc?` <span data-shpkfoot>“vibrations” is the firmware's figure for the whole spectrum; “left at main peak” is how much of the largest resonance alone (${hz} Hz) the shaper leaves.</span>`:""}`}
+function shPeaksText(x){return (x.peaks||[]).map(p=>fmt(p.freq,1)+" Hz"+(p.above_sweep?" (above the swept range, not shaken)":p.at_sweep_end?" (at the end of the swept range, may still be rising)":p.significant?"":" (minor)")).join(", ")}
 
 /* The "In use now" row of each axis table: the live setting, with this run's figures for it when
    the run scored that exact shaper. */
 function shLiveRows(){document.querySelectorAll("tr[data-shnowrow]").forEach(tr=>{const ax=tr.dataset.shnowrow.toLowerCase(),n=S&&S.shaper&&S.shaper[ax];
     const m=n&&(tr.__opts||[]).find(q=>shSame({type:q.shaper,freq:q.freq},n));
-    const h=`<td></td><td style="text-align:left"><b>In use now</b> <span class="small muted">(read from the printer)</span></td>`+(n?`<td><b>${esc(String(n.type).toUpperCase())}</b></td><td><b>${fq(n.freq)}</b></td>`+(m?`<td>${fmt(m.vibrations_pct,1)}</td><td>${fmt(m.smoothing,3)}</td><td>${fmt(m.max_accel)}</td>`:`<td colspan="3" class="small muted">not one of this run's options</td>`):`<td colspan="5" class="warn">off</td>`);
+    const h=`<td></td><td style="text-align:left"><b>In use now</b> <span class="small muted">(read from the printer)</span></td>`+(n?`<td><b>${esc(String(n.type).toUpperCase())}</b></td><td><b>${fq(n.freq)}</b></td>`+(m?`<td>${fmt(m.vibrations_pct,tr.dataset.score?2:1)}</td>${tr.dataset.co?`<td data-shco>${m.after_corner_pct==null?"–":fmt(m.after_corner_pct,1)}</td>`:""}${tr.dataset.pk?shPkCell(m.at_peak_pct):""}<td>${fmt(m.smoothing,3)}</td><td>${fmt(m.max_accel)}</td>`:`<td colspan="${3+(tr.dataset.pk?1:0)+(tr.dataset.co?1:0)}" class="small muted">not one of this run's options</td>`):`<td colspan="${5+(tr.dataset.pk?1:0)+(tr.dataset.co?1:0)}" class="warn">off</td>`);
     if(tr.innerHTML!==h)tr.innerHTML=h})}
+/* 0.41.0, second round: one answer from two sensors. A run that recorded an axis with two sensors carries
+   results.shaper.both[axis] (motioncal/analysis/shaper_fit.py, combine): every row the two sensors' results
+   offer, worked out again on both recordings, with the worse of the two figures, and chosen by the same rule
+   as on a sensor's own card. It gets a card of its own after the sensor cards. "Use…" opens the "Change the
+   input shaper" dialog, which takes this result for the axis. A run with one sensor per axis has no such key
+   and nothing here shows. */
+function shBothChips(x){return (x&&(x.chips||(x.sensors||[]).map(s=>s.chip)))||[]}
+function shBothName(x){const c=shBothChips(x);return (c.length===2?"both sensors":"all "+c.length+" sensors")+" ("+c.join(" + ")+")"}
+function shBothOf(d){return (d&&d.results&&d.results.shaper&&d.results.shaper.both)||{}}
+function shBothOk(x){return !!(x&&x.recommended&&(x.options||[]).length&&shHasRec(x))}
+/* 0.41.0, third round: which result the dialog shows for an axis. shSrcs: the results it can choose from, the
+   one for both sensors first (when it has a recommendation), then each sensor's own. shSrc: what was clicked
+   last on the cards or chosen in the dialog, per run and axis; without a click it is the first of them. */
+let shSrc={};
+function shSrcSet(run,ax,chip){shSrc[run+"/"+String(ax).toLowerCase()]=chip}
+function shSrcs(d,ax){const a=String(ax).toLowerCase(),b=shBothOf(d)[a],out=shBothOk(b)?[b]:[];
+  ((d&&d.results&&d.results.shaper&&d.results.shaper.tests)||[]).forEach(t=>{if(t.axis===a&&t.recommended&&!out.some(q=>q.chip===t.chip))out.push(t)});return out}
+function shSrcName(t){if(t.chip!=="both")return t.chip;const n=shBothChips(t).length;return n===2?"both sensors":"all "+n+" sensors"}
+/* where a row comes from: the sensor whose own fit of that type it is */
+function shBothFrom(q,who){const f=(q&&q.from)||[],o=(q&&q.own)||[];return (f.length?`<div class="small muted" data-shfrom>fit of the ${esc(f.join(" and "))} recording</div>`:"")+(o.length?`<div class="small muted" data-shown>${esc(who||"the firmware")}'s own pick on ${esc(o.join(" and "))}</div>`:"")}
+function shBothCards(t,d,tests){const both=shBothOf(d),errs=(d.results&&d.results.shaper&&d.results.shaper.both_errors)||{};
+  Object.keys(errs).sort().forEach(ax=>t.insertAdjacentHTML("beforeend",`<p class="warn small" data-shbotherr>${esc(ax.toUpperCase())}: no result for both sensors together (${esc(errs[ax])}). The sensor cards above are complete.</p>`));
+  /* each one straight after the last sensor card of its axis */
+  Object.keys(both).sort().forEach(ax=>{const x=both[ax];if(!shBothOk(x))return;const card=shBothCard(d,x,tests.filter(e=>e.axis===ax&&e.freqs&&e.psd));
+    const last=[...t.querySelectorAll(".card[data-shaxis]")].filter(n=>n.dataset.shaxis===ax).pop();if(last)last.after(card);else t.appendChild(card)})}
+function shBothCard(d,x,mine){const ax=x.axis,chips=shBothChips(x),S=x.sensors||[],score=shScore(x),who=shFigWho(x);
+  const c=el("div","card");c.dataset.help="sh_both";c.dataset.shboth=ax;c.style.margin="12px 0";
+  c.innerHTML=`<h2>${esc(ax.toUpperCase())} axis · ${esc(shBothName(x))}</h2><p class="small muted" data-shbothintro style="white-space:normal">One answer for the ${esc(ax.toUpperCase())} axis from ${chips.length===2?"the two sensors":"all the sensors"} above. Every row is a fit of one sensor's recording, worked out again on ${chips.length===2?"both":"every one"}; its figures are the worse of the sensors'. The recommendation is made by the same rule as on a sensor's own card.</p>`;
+  (x.notes||[]).forEach(n=>c.insertAdjacentHTML("beforeend",`<p class="warn" data-shbothnote style="white-space:normal">${esc(n)}</p>`));
+  const colors=["--s1","--s2","--s4","--s3"];
+  const ser=mine.map((e,i)=>{const m=Math.max.apply(null,e.psd)||1;return {name:e.chip,color:colors[i%colors.length],x:e.freqs,y:e.psd.map(v=>v/m),nomark:true}});
+  /* main peaks close together share one label (two would print over each other) */
+  const xm=Math.max.apply(null,mine.map(e=>e.max_freq||0))||0,pk=S.map(s=>+s.main_peak),near=S.length>1&&Math.max.apply(null,pk)-Math.min.apply(null,pk)<0.18*(xm||200);
+  const vl=near?[[Math.max.apply(null,pk),S.map(s=>`${s.chip} ${fmt(s.main_peak,1)}`).join(" · ")+" Hz"]].concat(S.filter(s=>+s.main_peak<Math.max.apply(null,pk)).map(s=>[s.main_peak,""])):S.map(s=>[s.main_peak,`${s.chip} ${fmt(s.main_peak,1)} Hz`]);
+  if(ser.length)c.appendChild(lineChart(ser,{xlabel:"frequency (Hz)",ylabel:"power (each sensor's largest = 1)",xmax:xm||undefined,vlines:vl}));
+  const O=shOptions(x),key=shSel.run+"/"+ax+"/both";if(!(shPick[key]&&O.find(o=>o.id===shPick[key])))shPick[key]=shDefault(x,O).id;
+  const tblBox=el("div"),snipBox=el("div");c.appendChild(tblBox);
+  const draw=()=>{const o=O.find(q=>q.id===shPick[key])||O[0],pa=x.printer_accel,grp=shGrpNames(x),all=shAll;let html="",g=null;
+    const co=shHasCo(x),cur=x.current;
+    const head=`<tr><th></th><th>Option</th><th>Shaper</th><th>Hz</th>${shFigHead(x)}${shCoHead(x)}${SH_PKHEAD}<th>smoothing mm</th><th>max accel</th></tr>`;
+    O.forEach(q=>{if(!(all||q.tier==="main"||q.id===o.id))return;
+      if(q.group!==g){g=q.group;if(all||g!=="recommended")html+=`<tr><td colspan="${co?9:8}" class="muted small" style="text-align:left;padding-top:8px">${esc(all?(grp[g]||g):"Your choice from the full list")}</td></tr>`}
+      html+=`<tr data-o="${q.id}" data-tier="${q.tier==="main"?"main":"all"}" style="cursor:pointer${q.id===o.id?";background:var(--btn)":""}"><td>${q.id===o.id?"●":"○"}</td><td style="text-align:left;white-space:normal">${shRowCell(q,all)}${shBothFrom(q,(x.recommend.firmware_pick||{}).who)}</td><td>${esc(q.shaper.toUpperCase())}</td><td>${fq(q.freq)}</td><td>${shFig(x,q.vibrations_pct)}</td>${shCoCell(x,q.after_corner_pct)}${shPkCell(q.at_peak_pct)}<td>${fmt(q.smoothing,3)}</td><td class="${pa&&q.max_accel<pa-50?"warn":""}">${fmt(q.max_accel)}</td></tr>`});
+    if(cur&&cur.vibrations_pct!=null)html+=`<tr data-shcurrow><td></td><td style="text-align:left" class="muted">Setting when this was measured</td><td>${esc(String(cur.shaper).toUpperCase())}</td><td>${fq(cur.freq)}</td><td>${shFig(x,cur.vibrations_pct)}</td>${shCoCell(x,cur.after_corner_pct)}${shPkCell(cur.at_peak_pct)}<td>${fmt(cur.smoothing,3)}</td><td>${fmt(cur.max_accel)}</td></tr>`;
+    html+=`<tr data-shnowrow="${esc(ax)}" data-pk="1"${co?` data-co="1"`:""}${score?` data-score="1"`:""}></tr>`;
+    const rr=x.recommend,picks=(rr.firmware_picks||[]);let recNote=shExtra(x);
+    if(shPeakNote(x))recNote+=`<div class="small shrecnote" data-shpeaknote>${esc(shPeakNote(x))}</div>`;
+    if(rr.text&&!rr.reaches_accel)recNote+=`<div class="small shrecnote" data-shrectext>${esc(rr.text)}</div>`;
+    if(picks.length)recNote+=`<div class="small shrecnote" data-shfw>${esc((rr.firmware_pick&&rr.firmware_pick.who)||who)}'s own picks: ${picks.map(p=>`${esc(p.chip)} <b>${esc(String(p.shaper).toUpperCase())} ${fq(p.freq)} Hz</b>`).join(" · ")}</div>`;
+    tblBox.innerHTML=`<div class="wrap"><table>${head}${html}</table></div>${recNote}<div class="small muted" data-shbothfoot style="white-space:normal">Click a row to see its config lines. Every figure is the worse of the sensors': ${score?`“${esc(shFigName(x))}” is ${esc(who)}'s own figure for comparing shapers, not the share of vibration left, and MotionCal ${co?`only uses it to leave out a fit that Kalico scores above 5 on either recording; “left after a corner” is what the shaper leaves of all the resonances a sensor's sweep passed through, each counted by how much it rings after a corner (${esc(shCoPeaks(x))}), and MotionCal decides by it`:"does not judge by it"}; `:"“vibrations” is the firmware's figure for the whole spectrum of a recording; "}“left at main peak” is how much of a sensor's largest resonance alone the shaper leaves${S.length?` (${S.map(s=>`${esc(s.chip)}: ${fmt(s.main_peak,1)} Hz`).join(", ")})`:""}; “max accel” is the lower of the two${pa?`, amber when below your max_accel of ${fmt(pa)}`:""}.</div>`;
+    tblBox.querySelectorAll("tr[data-o]").forEach(tr=>tr.onclick=()=>{shPick[key]=tr.dataset.o;shSrcSet(shSel.run,ax,"both");draw()});
+    tblBox.querySelector("tr[data-shnowrow]").__opts=O;shLiveRows();
+    const sn=shSnippet(x,o);snipBox.innerHTML="";snipBox.appendChild(el("pre",null,sn));const cp=el("button","b","Copy for printer.cfg");cp.onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(sn).then(()=>flash("Copied"))};snipBox.appendChild(cp);
+    const use=el("button","b primary","Use…");use.dataset.shbothuse=ax;use.style.marginLeft="8px";use.title="Open “Change the input shaper” with this result for the "+ax.toUpperCase()+" axis";use.onclick=()=>{shSrcSet(shSel.run,ax,"both");offerShaper(shSel.run,false)};snipBox.appendChild(use)};
+  draw();
+  if(S.length)c.insertAdjacentHTML("beforeend",`<div class="small muted" data-shbothpeaks style="white-space:normal">Main peak: ${S.map(s=>`${esc(s.chip)} ${fmt(s.main_peak,1)} Hz (damping ${fmt(s.damping,3)}${s.damping_bound?" or less":""})`).join(" · ")}${x.spread_hz!=null?` · ${fmt(x.spread_hz,1)} Hz apart${x.agree&&x.agree_hz!=null?`, within what the steps of the spectrum explain (${fmt(x.agree_hz,1)} Hz)`:""}`:""}.${x.design_damping!=null?` The shapers on this card are built with damping ${fmt(x.design_damping,3)}${shDampBound(x)?" or less":""}, the mean of the sensors'; a sensor's own card uses its own, so the same row can show slightly different figures there.`:""}</div>`);
+  c.appendChild(snipBox);
+  const det=el("details");det.dataset.shbothall="1";
+  const hd=["Shaper","Hz"].concat(chips.map(ch=>shFigName(x)+" · "+ch),shHasCo(x)?chips.map(ch=>"left after a corner % · "+ch):[],chips.map(ch=>"left at main peak % · "+ch),["smoothing mm","max accel","fit of"]);
+  det.innerHTML="<summary>Every row on each sensor</summary>"+tbl(hd,(x.shapers||[]).map(v=>[esc(v.shaper.toUpperCase()),fq(v.freq)].concat(chips.map((ch,i)=>shFig(x,(v.figs||[])[i])),shHasCo(x)?chips.map((ch,i)=>{const p=(v.after_corners||[])[i];return p==null?"–":fmt(p,1)}):[],chips.map((ch,i)=>{const p=(v.at_peaks||[])[i];return p==null?"–":fmt(p,1)}),[fmt(v.smoothing,3),fmt(v.max_accel),esc((v.from||[]).join(" + "))||"–"])));
+  c.appendChild(det);return c}
 async function renderShaper(){const t=$("t-shaper");t.innerHTML="";
   const list=runs.filter(r=>(r.done||[]).some(x=>x.startsWith("shaper_")));
   if(!list.length){t.innerHTML='<p class="muted">No input shaper test yet.</p>';return}
@@ -1131,9 +1279,9 @@ async function renderShaper(){const t=$("t-shaper");t.innerHTML="";
   if(tests.some(shHasRec)){const tg=el("button","b",shAll?"Show fewer":"Show all shapers");tg.id="shAllTab";tg.type="button";tg.style.margin="8px 0 8px 8px";tg.title=shAll?"Back to the short list: the recommended rows only":"Also list Klipper's own pick, the choices by acceleration and every shaper type";tg.onclick=()=>{shAllSet(!shAll);renderShaper()};t.appendChild(tg)}
   twrCard(t);
   if(d.results&&d.results.shaper&&d.results.shaper.error)t.insertAdjacentHTML("beforeend",`<p class="warn">${esc(d.results.shaper.error)}</p>`);
-  tests.forEach(x=>{const c=el("div","card");c.dataset.help="sh_axis";c.style.margin="12px 0";const rec=x.recommended;c.innerHTML=`<h2>${x.axis.toUpperCase()} axis · ${esc(x.chip)}</h2>`;
+  tests.forEach(x=>{const c=el("div","card");c.dataset.help="sh_axis";c.dataset.shaxis=x.axis;c.style.margin="12px 0";const rec=x.recommended;c.innerHTML=`<h2>${x.axis.toUpperCase()} axis · ${esc(x.chip)}</h2>`;
     if(!rec){c.insertAdjacentHTML("beforeend",`<p class="warn">${esc(x.error||"no fit")}</p>`);t.appendChild(c);return}
-    if(x.fitted_by&&x.fitted_by!=="klipper")c.insertAdjacentHTML("beforeend",`<p class="small muted">Fitted with Kalico's own shaper code${x.fitted_by==="kalico-smooth"?", smooth shapers included":""}. Kalico estimates vibration differently from mainline Klipper, so these percentages are not comparable with a run analysed on mainline.</p>`);
+    if(x.fitted_by&&x.fitted_by!=="klipper")c.insertAdjacentHTML("beforeend",`<p class="small muted">Fitted with Kalico's own shaper code${x.fitted_by==="kalico-smooth"?", smooth shapers included":""}. ${shScore(x)?`<span data-shscorenote>Kalico's figure for a shaper is a score for comparing shapers, not the share of vibration left. So here MotionCal judges each fit by what it leaves ${shHasCo(x)?"after a corner, all resonances of the sweep together":"at the main peak"}, recommends the fit with the least smoothing that leaves 5 % or less, and offers Kalico's own pick as “More robust”${shHasCo(x)?" when it leaves no more than that":""}.</span>`:"Kalico estimates vibration differently from mainline Klipper, so these percentages are not comparable with a run analysed on mainline."}</p>`);
     const ob=before.find(b=>b.axis===x.axis&&b.chip===x.chip);
     const O=shOptions(x);const key=shSel.run+"/"+x.axis+"/"+x.chip;if(!(shPick[key]&&O.find(o=>o.id===shPick[key])))shPick[key]=shDefault(x,O).id;
     const chartBox=el("div"),tblBox=el("div"),snipBox=el("div");c.appendChild(chartBox);c.appendChild(tblBox);
@@ -1142,33 +1290,38 @@ async function renderShaper(){const t=$("t-shaper");t.innerHTML="";
       if(o.response)ser.push({name:`with ${o.shaper.toUpperCase()} ${fq(o.freq)} Hz (selected)`,color:"--s3",x:x.freqs,y:x.psd.map((v,i)=>v*o.response[i]),nomark:true});
       if(x.current&&x.current.response)ser.push({name:`with ${x.current.shaper.toUpperCase()} ${fq(x.current.freq)} Hz (current)`,color:"--s2",dash:true,x:x.freqs,y:x.psd.map((v,i)=>v*x.current.response[i]),nomark:true});
       if(ob&&ob.freqs)ser.push({name:`before (${shSel.before})`,color:"--s4",dash:true,x:ob.freqs,y:ob.psd,nomark:true});
-      chartBox.appendChild(lineChart(ser,{xlabel:"frequency (Hz)",ylabel:"power (normalized)",xmax:x.max_freq,vlines:(x.peaks||[]).filter(p=>p.significant).slice(0,3).map(p=>[p.freq,fmt(p.freq,1)+" Hz"])}));
+      chartBox.appendChild(lineChart(ser,{xlabel:"frequency (Hz)",ylabel:"power (normalized)",xmax:x.max_freq,vlines:(x.peaks||[]).filter(p=>p.significant&&!p.above_sweep&&!p.at_sweep_end).slice(0,3).map(p=>[p.freq,fmt(p.freq,1)+" Hz"])}));
       const pa=x.printer_accel;const grp=shGrpNames(x);let html="",g=null;const hasRec=shHasRec(x),all=!hasRec||shAll;
-      const head=`<tr><th></th><th>Option</th><th>Shaper</th><th>Hz</th><th>vibrations %</th><th>smoothing mm</th><th>max accel</th></tr>`;
+      const pkc=shHasPk(x,O);
+      const co=shHasCo(x),cells=(pkc?8:7)+(co?1:0);
+      const head=`<tr><th></th><th>Option</th><th>Shaper</th><th>Hz</th>${shFigHead(x)}${shCoHead(x)}${pkc?SH_PKHEAD:""}<th>smoothing mm</th><th>max accel</th></tr>`;
       O.forEach(q=>{if(!(all||q.tier==="main"||q.id===o.id))return;      /* short list: the main rows, and the row chosen from the full list */
-        if(q.group!==g){g=q.group;if(all||g!=="recommended")html+=`<tr><td colspan="7" class="muted small" style="text-align:left;padding-top:8px">${esc(all?(grp[g]||g):"Your choice from the full list")}</td></tr>`}
-        html+=`<tr data-o="${q.id}" data-tier="${q.tier==="main"?"main":"all"}" style="cursor:pointer${q.id===o.id?";background:var(--btn)":""}"><td>${q.id===o.id?"●":"○"}</td><td style="text-align:left;white-space:normal">${shRowCell(q,all)}</td><td>${esc(q.shaper.toUpperCase())}</td><td>${fq(q.freq)}</td><td>${fmt(q.vibrations_pct,1)}</td><td>${fmt(q.smoothing,3)}</td><td class="${pa&&q.max_accel<pa-50?"warn":""}">${fmt(q.max_accel)}</td></tr>`});
-      if(x.current&&x.current.vibrations_pct!=null)html+=`<tr><td></td><td style="text-align:left" class="muted">Setting when this was measured</td><td>${esc(x.current.shaper.toUpperCase())}</td><td>${fq(x.current.freq)}</td><td>${fmt(x.current.vibrations_pct,1)}</td><td>${fmt(x.current.smoothing,3)}</td><td>${fmt(x.current.max_accel)}</td></tr>`;
-      html+=`<tr data-shnowrow="${esc(x.axis)}"></tr>`;
-      if(ob&&ob.recommended)html+=`<tr><td></td><td style="text-align:left" class="muted">Klipper's choice before (${esc(shSel.before)})</td><td>${esc(ob.recommended.shaper.toUpperCase())}</td><td>${fq(ob.recommended.freq)}</td><td>${fmt(ob.recommended.vibrations_pct,1)}</td><td>${fmt(ob.recommended.smoothing,3)}</td><td>${fmt(ob.recommended.max_accel)}</td></tr>`;
-      const rr=hasRec?x.recommend:null,fw=shFwLine(x);let recNote="";
+        if(q.group!==g){g=q.group;if(all||g!=="recommended")html+=`<tr><td colspan="${cells}" class="muted small" style="text-align:left;padding-top:8px">${esc(all?(grp[g]||g):"Your choice from the full list")}</td></tr>`}
+        html+=`<tr data-o="${q.id}" data-tier="${q.tier==="main"?"main":"all"}" style="cursor:pointer${q.id===o.id?";background:var(--btn)":""}"><td>${q.id===o.id?"●":"○"}</td><td style="text-align:left;white-space:normal">${shRowCell(q,all)}</td><td>${esc(q.shaper.toUpperCase())}</td><td>${fq(q.freq)}</td><td>${shFig(x,q.vibrations_pct)}</td>${shCoCell(x,q.after_corner_pct)}${pkc?shPkCell(q.at_peak_pct):""}<td>${fmt(q.smoothing,3)}</td><td class="${pa&&q.max_accel<pa-50?"warn":""}">${fmt(q.max_accel)}</td></tr>`});
+      if(x.current&&x.current.vibrations_pct!=null)html+=`<tr><td></td><td style="text-align:left" class="muted">Setting when this was measured</td><td>${esc(x.current.shaper.toUpperCase())}</td><td>${fq(x.current.freq)}</td><td>${shFig(x,x.current.vibrations_pct)}</td>${shCoCell(x,x.current.after_corner_pct)}${pkc?shPkCell(x.current.at_peak_pct):""}<td>${fmt(x.current.smoothing,3)}</td><td>${fmt(x.current.max_accel)}</td></tr>`;
+      html+=`<tr data-shnowrow="${esc(x.axis)}"${pkc?` data-pk="1"`:""}${co?` data-co="1"`:""}${shScore(x)?` data-score="1"`:""}></tr>`;
+      if(ob&&ob.recommended)html+=`<tr><td></td><td style="text-align:left" class="muted">Klipper's choice before (${esc(shSel.before)})</td><td>${esc(ob.recommended.shaper.toUpperCase())}</td><td>${fq(ob.recommended.freq)}</td><td>${shFig(ob,ob.recommended.vibrations_pct)}</td>${shCoCell(x,ob.recommended.after_corner_pct)}${pkc?shPkCell(ob.recommended.at_peak_pct):""}<td>${fmt(ob.recommended.smoothing,3)}</td><td>${fmt(ob.recommended.max_accel)}</td></tr>`;
+      const rr=hasRec?x.recommend:null,fw=shFwLine(x);let recNote=rr?shExtra(x):"";
+      if(rr&&shPeakNote(x))recNote+=`<div class="small shrecnote" data-shpeaknote>${esc(shPeakNote(x))}</div>`;
       if(rr&&rr.text&&!rr.reaches_accel)recNote+=`<div class="small shrecnote" data-shrectext>${esc(rr.text)}</div>`;
       if(fw)recNote+=`<div class="small shrecnote" data-shfw>${fw}${all||shFwMain(x)?"":` · <button type="button" class="shlink" data-shsee>see all shapers</button>`}</div>`;
-      tblBox.innerHTML=`<div class="wrap"><table>${head}${html}</table></div>${recNote}<div class="small muted">Click a row to see it on the chart. “max accel” is the acceleration up to which Klipper's smoothing rule holds for that shaper${pa?`; amber is below your max_accel of ${fmt(pa)}`:""}. Lower vibration and lower smoothing are both better; you usually trade one for the other.</div>`;
-      tblBox.querySelectorAll("tr[data-o]").forEach(tr=>tr.onclick=()=>{shPick[key]=tr.dataset.o;draw()});
+      tblBox.innerHTML=`<div class="wrap"><table>${head}${html}</table></div>${recNote}<div class="small muted">Click a row to see it on the chart. “max accel” is the acceleration up to which Klipper's smoothing rule holds for that shaper${pa?`; amber is below your max_accel of ${fmt(pa)}`:""}. ${shFoot(x,pkc)}</div>`;
+      tblBox.querySelectorAll("tr[data-o]").forEach(tr=>tr.onclick=()=>{shPick[key]=tr.dataset.o;shSrcSet(shSel.run,x.axis,x.chip);draw()});
       tblBox.querySelectorAll("[data-shsee]").forEach(b=>b.onclick=()=>{shAllSet(true);renderShaper()});
       tblBox.querySelector("tr[data-shnowrow]").__opts=O;shLiveRows();
-      const sn=shSnippet(x,o);snipBox.innerHTML="";const pre=el("pre",null,sn);snipBox.appendChild(pre);const cp=el("button","b","Copy for printer.cfg");cp.onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(sn).then(()=>flash("Copied"))};snipBox.appendChild(cp)};
+      const sn=shSnippet(x,o);snipBox.innerHTML="";const pre=el("pre",null,sn);snipBox.appendChild(pre);const cp=el("button","b","Copy for printer.cfg");cp.onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(sn).then(()=>flash("Copied"))};snipBox.appendChild(cp);
+      /* 0.41.0: an axis with more than one sensor: this card's rows, with this card's damping, straight into the dialog */
+      if(shSrcs(d,x.axis).length>1){const use=el("button","b","Use…");use.dataset.shuseone=x.axis+"|"+x.chip;use.style.marginLeft="8px";use.title=`Open “Change the input shaper” with the ${x.chip}'s own result for the ${x.axis.toUpperCase()} axis`;use.onclick=()=>{shSrcSet(shSel.run,x.axis,x.chip);offerShaper(shSel.run,false)};snipBox.appendChild(use)}};
     draw();
     c.insertAdjacentHTML("beforeend",`<div class="small">${phaseStateText(phaseState(d,"shaper_"+x.axis))}</div>`);
     if(x.excitation)c.insertAdjacentHTML("beforeend",`<div class="small muted">${excText(x.excitation)}</div>`);
-    c.insertAdjacentHTML("beforeend",`<div class="small muted">Damping ${fmt(x.damping,3)} (half-height width) · peaks ${esc((x.peaks||[]).map(p=>fmt(p.freq,1)+" Hz"+(p.significant?"":" (minor)")).join(", "))}</div>`);
+    c.insertAdjacentHTML("beforeend",`<div class="small muted" data-shdampline>${shDampText(x)} · peaks ${esc(shPeaksText(x))}</div>`);
     c.insertAdjacentHTML("beforeend",hintsHtml(x.hints));
-    (x.warnings||[]).forEach(w=>c.insertAdjacentHTML("beforeend",`<p class="warn">${esc(w)}</p>`));
+    captureAdd(c,x);(x.warnings||[]).forEach(w=>c.insertAdjacentHTML("beforeend",`<p class="warn">${esc(w)}</p>`));
     (x.excluded||[]).forEach(e=>c.insertAdjacentHTML("beforeend",`<p class="warn">${esc(e.shaper.toUpperCase())} left out: ${esc(e.reason)}</p>`));
     c.appendChild(snipBox);
-    const det=el("details");det.innerHTML="<summary>Every shaper</summary>"+tbl(["Shaper","Hz","vibrations %","smoothing mm","max accel"],(x.shapers||[]).map(v=>[esc(v.shaper.toUpperCase()),fq(v.freq),fmt(v.vibrations_pct,1),fmt(v.smoothing,3),fmt(v.max_accel)]));c.appendChild(det);
-    t.appendChild(c)})}
+    const det=el("details");const epk=shHasPk(x,x.shapers);det.innerHTML="<summary>Every shaper</summary>"+tbl(["Shaper","Hz",shFigName(x)].concat(shHasCo(x)?["left after a corner %"]:[],epk?["left at main peak %"]:[],["smoothing mm","max accel"]),(x.shapers||[]).map(v=>[esc(v.shaper.toUpperCase()),fq(v.freq),shFig(x,v.vibrations_pct)].concat(shHasCo(x)?[v.after_corner_pct==null?"–":fmt(v.after_corner_pct,1)]:[],epk?[v.at_peak_pct==null?"–":fmt(v.at_peak_pct,1)]:[],[fmt(v.smoothing,3),fmt(v.max_accel)])));c.appendChild(det);c.appendChild(sweepMapBox(d,shSel.run,[{axis:x.axis,chip:x.chip,repeat:1}]));
+    t.appendChild(c)});shBothCards(t,d,tests);shLiveRows()}      /* the cards are in the page now: fill every "In use now" row */
 
 // ---------------------------------------------------------------- belts tab
 /* A belt result has no health figure when its runs disagree: no rating is given then. */
@@ -1184,9 +1337,118 @@ function beltSetupDiff(a,b){a=a||{};b=b||{};const out=[];
   if(a.point&&b.point&&Math.max(Math.abs(a.point[0]-b.point[0]),Math.abs(a.point[1]-b.point[1]))>5)out.push(`at ${beltPoint(b)} against ${beltPoint(a)}`);
   return out.join(", ")}
 /* How a belt score came about, from the steps the analysis kept. */
+/* The belt rating rule of this version (belts.py SCORING), the same since 0.22.0. "motioncal-3" and "motioncal-4" are rules tried while 0.41.0 was built and never released. */
+const BELT_SCORING="wobblescope-2";
 function beltHow(r){const a=r.arithmetic;if(!a)return "";const p=[fmt(a.similarity_pct,1)+" % similarity"];
-  if(a.level_factor<1)p.push(fmt(a.level_factor,2)+" (level difference)");if(a.pair_factor<1)p.push("2/"+a.pairs+" ("+a.pairs+" peak pairs)");
+  if(a.level_factor<1)p.push(fmt(a.level_factor,2)+" (level difference)");
+  if(a.pair_factor<1)p.push("2/"+a.pairs+" ("+a.pairs+" peak pairs)");
   let t=p.join(" × ");(a.unpaired||[]).forEach(u=>{t+=" − "+fmt(u.points,1)+" (lone peak, belt "+u.belt+", "+fmt(u.hz,0)+" Hz)"});return t+" = "+fmt(a.result,0)}
+/* [js:capture] ---- Lost samples in a sweep recording (0.41.0). The analysis gives an input shaper result
+   and a belt result `capture_notes`: plain lines, present only when a sweep was recorded twice or the
+   recording that was used still lost samples, or the sensor's driver counted many buffer overflows
+   (motioncal/sensors.py capture_note, overflow_note). A line that warns
+   contains "read the result with care"; the others are information. Results from earlier versions have
+   no such field and get no line. ---- */
+const CAP_HELP=`<p><b>Lost samples.</b> An accelerometer sends a few thousand readings a second. When some never arrive (a loose or long cable, a busy CAN bus or USB link, a host short of time), the recording has a hole. Two things then go wrong. The part of the sweep that ran during the hole was not measured. And every frequency reads too low by the share of the time that is missing: with 3 seconds missing of 65, a 76 Hz resonance read 72.5 Hz in MotionCal up to 0.40.3 (Klipper's own shaper calibration works the sample rate out the same way).</p>
+<p><b>What MotionCal does.</b> Right after each sweep it looks at the time stamps. If more than 1 sample in 1000 is missing, it records that sweep once more, once only. If the second recording is complete for every sensor, it is used for all of them, so that two sensors are analysed from the same sweep; otherwise each sensor keeps the recording that lost less. The 1 in 1000 is MotionCal's own choice: a Beacon drops single samples now and then, about 1 in 30,000 in the recordings MotionCal was developed with, and that changes nothing. The analysis also takes a hole out of the frequency scale, so everything that was measured sits at its true frequency.</p>
+<p><b>Reading the line.</b> “The second recording is complete” is information: the result is as good as any other. “Samples were lost in this recording” is a warning: both recordings had holes, and a resonance at the frequencies named may be missing from the result or read wrongly. A peak listed next to such a band (within about 2 Hz in MotionCal's test signals) may be the edge of the hole and not a resonance. When the holes are many and short, no band is named; a peak can then still read lower or at another frequency (by 1.5 Hz with 20 holes of 0.2 s in a test signal), and a small extra peak can be the edge of a hole. Check the sensor's cable and plugs and what else the host is doing (camera streams, uploads), then run the test again. The Sensor check shows whether a sensor loses data while the printer stands still.</p>
+<p><b>What it cannot tell.</b> Why the samples were lost. And when the sensor chip's own buffer ran over, the time stamps show no hole: the loss is then found by counting the samples against the clock, and where in the sweep it happened is known only roughly. That count finds a buffer that ran over once or a few times. One that runs over again and again through the whole sweep is not found: the time stamps then follow the samples that did arrive, nothing is recorded again, and every frequency reads low by the share that is missing.</p>
+<p><b>Buffer overflows counted by the driver.</b> The only sign of that last case is the count of buffer overflows that the sensor's driver keeps. MotionCal shows a caution line when that count is large for the sweep: when the count, taken as 16 samples each, comes to more than 1 sample in 1000 of the recording (27 or more in a sweep of 131 seconds at 3200 samples a second), and is more than the 2 that a single overrun counts. This rule is MotionCal's own choice; it was worked out for the ADXL345; other sensor chips count in their own way. The driver counts possible overflows (the chip's buffer was full or nearly full when it was read), not lost samples, so the line cannot say how many samples are missing or where, and it does not start a second recording. A single overrun counts 2 and shows no line, although in a test signal one that fell right on a resonance moved that peak by 1.6 Hz. A line like this means: check the sensor's wiring and what else the host is doing, and run the Sensor check. The Sensor check reports the buffer overflows it sees while the printer stands still; if it reports any, put that right before trusting a sweep.</p>`;
+function captureAdd(card,r){const n=(r&&r.capture_notes)||[];if(!card||!n.length)return;const d=el("div","cap-notes");d.dataset.capture=String(n.length);
+  d.innerHTML=n.map((t,i)=>`<p data-fld class="${/read the result with care/.test(String(t))?"warn":"small muted"}" style="white-space:normal;margin:6px 0">${esc(String(t).replace(/\.\s*$/,""))}.${i===0?fieldHelp("capture"):""}</p>`).join("");
+  card.appendChild(d);wireFieldHelp(d)}
+/* [js:sweepmap] ---- Sweep map (0.41.0): frequency over time of each recorded sweep, under the input shaper and
+   belt results, collapsed. The analysis stores one small grid per recording in results.sweep_maps
+   (motioncal/analysis/sweepmap.py: one byte per cell, 0 = no data, 1..255 = log power over four decades below the
+   strongest cell). One hue, from the card's well to the first series colour, taken from the theme when drawn.
+   A picture only: nothing on the page is decided from it. ---- */
+/* HELP is defined further down; the text is entered there as HELP.sweep_map (see [js:drivers]) */
+const SWM_HELP={t:"Reading a sweep map",h:`<p>The recording of one sweep as a picture: <b>time</b> runs across, <b>frequency</b> runs up, and the colour is stronger where the sensor saw more vibration at that frequency at that moment. Each column is about one second, each row 2.5 Hz, the three sensor axes added together.</p>
+<ul><li><b>The rising line is the sweep itself.</b> The test shakes the toolhead at a frequency that climbs steadily, and the sensor sees that frequency. It should be one straight, unbroken line from the bottom left to the dashed line at the sweep's top frequency.</li>
+<li><b>Where the line gets stronger</b>, the sweep is passing a resonance: the same frequencies as the peaks in the chart above.</li>
+<li><b>Fainter lines that climb two or three times as fast</b> are overtones of the sweep. Faint ones are usual.</li>
+<li><b>A band that stays at one frequency</b> all the way across is something that vibrates whatever the test is exciting: a fan, or a part that keeps ringing.</li>
+<li><b>A hatched stripe</b> means samples are missing there. <b>A kink or a step</b> in the rising line means the sweep ran slow or paused in that stretch.</li>
+<li><b>A short loss can be invisible here.</b> Each column looks at about 0.6 s out of every second or so of the sweep, so samples lost for less than about a second can fall between two columns and leave no stripe. The place to look is the line about lost samples on the result's card (it appears when a sweep was recorded again or still has a gap): that line counts every missing sample.</li></ul>
+<p><b>What it cannot tell.</b> MotionCal draws no verdict from this picture in this version; it is here for you to look at. The colour covers a 10,000-fold range of power below the strongest cell of <i>this</i> map, so two maps cannot be compared by brightness. It is coarse: a peak's exact frequency is read from the chart, not from here. Move the pointer over the map to read time, frequency and level of a cell.</p>`};
+const swmOpen=new Set(),swmHelp=new Set();
+const swmKey=(axis,chip,rep)=>axis+"|"+chip+"|"+(rep||1);
+function swmRgb(name){const c=document.createElement("canvas").getContext("2d");c.fillStyle="#888";c.fillStyle=cssv(name);const m=/^#([0-9a-f]{6})$/i.exec(c.fillStyle);
+  if(m){const n=parseInt(m[1],16);return [n>>16&255,n>>8&255,n&255]}const r=/rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(c.fillStyle);return r?[+r[1],+r[2],+r[3]]:[136,136,136]}
+function swmCells(m){if(m._cells)return m._cells;let s="";try{s=atob(m.data||"")}catch(e){s=""}
+  if(s.length!==m.rows*m.cols)return null;const a=new Uint8Array(s.length);for(let i=0;i<s.length;i++)a[i]=s.charCodeAt(i);Object.defineProperty(m,"_cells",{value:a,enumerable:false});return a}
+const SWM={L:46,R:8,T:8,B:22,W:760,H:250,MINH:170};
+/* The map is drawn at the width it is shown at, times the screen's pixel ratio, and drawn again when that width
+   changes, so its 11 px labels are 11 px on every screen (review of 0.41.0: a 760 px picture shown 318 px wide on a
+   phone had labels under 5 px). cv._w / cv._h: the size drawn for, in CSS pixels; cv._swm: the map. */
+function swmFit(cv){const m=cv&&cv._swm;if(!m)return false;const shown=cv.isConnected?(cv.clientWidth||(cv.parentElement&&cv.parentElement.clientWidth)||0):0;
+  const w=Math.max(200,Math.min(SWM.W,Math.round(shown||SWM.W))),h=Math.max(SWM.MINH,Math.round(w*SWM.H/SWM.W)),dpr=Math.max(1,Math.min(3,window.devicePixelRatio||1));
+  if(cv._w===w&&cv._h===h&&cv._dpr===dpr)return true;
+  cv._w=w;cv._h=h;cv._dpr=dpr;cv.style.height=h+"px";cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr);return swmDraw(cv,m)}
+const swmRO=window.ResizeObserver?new ResizeObserver(es=>es.forEach(e=>{if(e.target.isConnected)swmFit(e.target);else swmRO.unobserve(e.target)})):null;
+window.addEventListener("resize",()=>document.querySelectorAll("canvas.swm-cv").forEach(swmFit));
+function swmDraw(cv,m){const cells=swmCells(m);if(!cv||!cells)return false;const ctx=cv.getContext("2d"),dpr=cv._dpr||1,W=cv._w||cv.width,H=cv._h||cv.height,{L,R,T,B}=SWM,pw=W-L-R,ph=H-T-B;
+  const lo=swmRgb("--inset"),hi=swmRgb("--s1"),ink=cssv("--ink2");ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+  const off=document.createElement("canvas");off.width=m.cols;off.height=m.rows;const ox=off.getContext("2d"),img=ox.createImageData(m.cols,m.rows);
+  for(let r=0;r<m.rows;r++)for(let c=0;c<m.cols;c++){const v=cells[r*m.cols+c],p=((m.rows-1-r)*m.cols+c)*4,x=v?(v-1)/254:0;
+    img.data[p]=lo[0]+(hi[0]-lo[0])*x;img.data[p+1]=lo[1]+(hi[1]-lo[1])*x;img.data[p+2]=lo[2]+(hi[2]-lo[2])*x;img.data[p+3]=255}
+  ox.putImageData(img,0,0);ctx.imageSmoothingEnabled=true;ctx.drawImage(off,L,T,pw,ph);
+  /* columns without data: hatched, so a gap is not mistaken for silence */
+  const cw=pw/m.cols;ctx.save();ctx.strokeStyle=ink;ctx.lineWidth=1;
+  for(let c=0;c<m.cols;c++){if(cells[c]!==0)continue;const x=L+c*cw;ctx.fillStyle=cssv("--card");ctx.fillRect(x,T,cw+0.5,ph);
+    ctx.save();ctx.beginPath();ctx.rect(x,T,cw+0.5,ph);ctx.clip();ctx.globalAlpha=0.6;for(let y=T-cw;y<T+ph+cw;y+=6){ctx.beginPath();ctx.moveTo(x-1,y+cw+1);ctx.lineTo(x+cw+1,y-1);ctx.stroke()}ctx.restore()}
+  ctx.restore();
+  ctx.strokeStyle=cssv("--line");ctx.lineWidth=1;ctx.strokeRect(L+0.5,T+0.5,pw-1,ph-1);
+  ctx.fillStyle=ink;ctx.font="11px system-ui";ctx.textBaseline="middle";ctx.textAlign="right";
+  const top=m.top_hz||m.rows*m.row_hz,fy=f=>T+ph-(f/top)*ph;
+  for(let f=0;f<=top+0.01;f+=50)ctx.fillText(f+" Hz",L-5,Math.min(T+ph-5,Math.max(T+5,fy(f))));
+  if(m.fmax&&m.fmax<top){ctx.save();ctx.setLineDash([4,4]);ctx.strokeStyle=ink;ctx.globalAlpha=0.7;ctx.beginPath();ctx.moveTo(L,fy(m.fmax));ctx.lineTo(L+pw,fy(m.fmax));ctx.stroke();ctx.restore();
+    ctx.textAlign="left";ctx.textBaseline="bottom";ctx.fillText("sweep top "+fmt(m.fmax,0)+" Hz",L+5,fy(m.fmax)-2)}
+  /* time labels: the closest spacing that leaves each about 44 px */
+  ctx.textBaseline="alphabetic";const dur=m.seconds||m.cols*m.col_seconds,step=[5,10,30,60,120,300].find(s=>s>=(dur>90?30:dur>40?10:5)&&pw*s/dur>=44)||600;
+  for(let s=0;s<=dur+0.01;s+=step){const x=L+(s/dur)*pw;ctx.textAlign=s===0?"left":"center";ctx.fillText(s+" s",Math.min(W-R-12,x),H-6)}
+  return true}
+function swmRead(cv,m,e){const cells=swmCells(m);if(!cells)return "";const b=cv.getBoundingClientRect(),{L,R,T,B}=SWM,W=cv._w||cv.width,H=cv._h||cv.height,sx=W/b.width,sy=H/b.height;
+  const x=(e.clientX-b.left)*sx-L,y=(e.clientY-b.top)*sy-T,pw=W-L-R,ph=H-T-B;if(x<0||y<0||x>=pw||y>=ph)return "";
+  const c=Math.min(m.cols-1,Math.floor(x/pw*m.cols)),r=Math.min(m.rows-1,Math.floor((1-y/ph)*m.rows)),v=cells[r*m.cols+c];
+  const where=`at ${fmt((c+0.5)*m.col_seconds,0)} s, ${(r*m.row_hz).toFixed(1)} to ${((r+1)*m.row_hz).toFixed(1)} Hz`;
+  if(!v)return where+": no data (samples missing in this stretch)";
+  const down=(m.range_decades||4)*(1-(v-1)/254);
+  return where+": "+(down<0.05?"the strongest cell of this map":v<=1?"1/"+fmt(Math.pow(10,m.range_decades||4),0)+" of the strongest, or less":"about 1/"+(Math.pow(10,down)<100?fmt(Math.pow(10,down),1):Math.round(Math.pow(10,down)))+" of the strongest")}
+/* The collapsed "Sweep map" block for a result. items: [{label, axis, chip, repeat}] (axis as the recording has it:
+   x, y, or a/b for the belt sweeps). Returns an element; never throws on a result without maps. */
+function sweepMapBox(d,runId,items){const det=el("details","swm"),maps=d&&d.results&&d.results.sweep_maps,id=runId+"/"+items.map(i=>swmKey(i.axis,i.chip,i.repeat)).join(",");
+  det.dataset.sweepmap=id;det.innerHTML=`<summary>Sweep map</summary>`;const body=el("div","swm-body");det.appendChild(body);
+  const fill=()=>{if(body.dataset.done)return;body.dataset.done="1";
+    if(!maps){const res=(d&&d.results)||{},err=(res.errors||[]).map(String).find(e=>/^sweep_maps:/.test(e));
+      /* three different reasons for "no map": left out while the printer moves (Klipper hands the run out without them), the map step failed in a 0.41.0 analysis (the key is there, empty), or an analysis from before 0.41.0 (no key) */
+      body.innerHTML=res.sweep_maps_left_out?`<div class="small muted" data-swm-none="moving" style="white-space:normal">The sweep maps are left out while the printer is moving, to keep what Klipper has to send small. Reload the page when the printer has stopped to see them.</div>`
+        :("sweep_maps" in res)?`<div class="small warn" data-swm-none="failed" style="white-space:normal">The sweep maps could not be made when this run was analysed${err?" ("+esc(err.replace(/^sweep_maps:\s*/,""))+")":""}. The results above do not depend on them. To try again: MOTIONCAL_ANALYZE RUN=${esc(runId)}.</div>`
+        :`<div class="small muted" data-swm-none="old" style="white-space:normal">This result was analysed before 0.41.0, so it has no sweep map. Re-analyse with MOTIONCAL_ANALYZE RUN=${esc(runId)} to get one.</div>`;return}
+    const head=el("div","small muted");head.style.whiteSpace="normal";
+    head.innerHTML=`Time across, frequency up; stronger colour is more vibration. The rising line is the sweep itself. A picture to look at: MotionCal draws no verdict from it. <button type="button" class="hbtn" data-swm-help title="What is this?" aria-label="Help: reading a sweep map">ⓘ</button>`;
+    body.appendChild(head);const hb=el("div");body.appendChild(hb);
+    const help=()=>{hb.innerHTML="";head.querySelector("[data-swm-help]").classList.toggle("on",swmHelp.has(id));if(!swmHelp.has(id))return;
+      const b=el("div","helpbox");b.innerHTML=`<div class="row" style="justify-content:space-between"><b>${esc(SWM_HELP.t)}</b><button type="button" class="hx" title="Close">×</button></div>${SWM_HELP.h}`;
+      b.querySelector(".hx").onclick=()=>{swmHelp.delete(id);help()};hb.appendChild(b)};
+    head.querySelector("[data-swm-help]").onclick=()=>{if(swmHelp.has(id))swmHelp.delete(id);else swmHelp.add(id);help()};help();
+    items.forEach(it=>{const m=maps[swmKey(it.axis,it.chip,it.repeat)],box=el("div","swm-one");
+      if(it.label||(m&&m.empty_cols))box.insertAdjacentHTML("beforeend",`<div class="small">${it.label?`<b>${esc(it.label)}</b>`:""}${m&&m.empty_cols?` <span class="muted">${it.label?"· ":""}${m.empty_cols} of ${m.cols} columns have no data</span>`:""}</div>`);
+      if(!m||!swmCells(m)){box.insertAdjacentHTML("beforeend",`<div class="small muted" data-swm-missing>No sweep map for this recording.</div>`);body.appendChild(box);return}
+      const cv=document.createElement("canvas");cv._swm=m;cv.className="swm-cv";cv.dataset.swm=swmKey(it.axis,it.chip,it.repeat);
+      cv.setAttribute("role","img");cv.setAttribute("aria-label",`Sweep map${it.label?" of "+it.label:""}: frequency from 0 to ${fmt(m.top_hz,0)} Hz against ${fmt(m.seconds,0)} seconds of the sweep`);
+      const out=el("div","small muted swm-read","Move the pointer over the map to read a cell.");
+      cv.onpointermove=e=>{const t=swmRead(cv,m,e);out.textContent=t?t.charAt(0).toUpperCase()+t.slice(1)+".":"Move the pointer over the map to read a cell."};
+      cv.onpointerleave=()=>{out.textContent="Move the pointer over the map to read a cell."};
+      box.appendChild(cv);box.appendChild(out);body.appendChild(box);swmFit(cv);if(swmRO)swmRO.observe(cv);else requestAnimationFrame(()=>swmFit(cv))});
+    body.insertAdjacentHTML("beforeend",`<div class="small muted swm-key"><span class="swm-ramp" aria-hidden="true"></span> weaker → stronger, over a 10,000-fold range of power below the strongest cell of each map · hatched: no data</div>`)};
+  det.addEventListener("toggle",()=>{if(det.open){swmOpen.add(id);fill()}else swmOpen.delete(id)});
+  if(swmOpen.has(id)){det.open=true;fill()}
+  return det}
+/* the belt card's maps: recording "b" is belt A, "a" is belt B (as analyze_belts), one per run */
+function beltSweepMaps(d,runId,chip,r){const lab=r.labels||{a:"+X-Y",b:"+X+Y"},n=r.repeats||1,items=[];
+  for(let k=1;k<=n;k++)[["b","A",lab.a],["a","B",lab.b]].forEach(([axis,name,dir])=>items.push({axis,chip,repeat:k,label:`Belt ${name} (${String(dir).replace("-","−")})${n>1?", run "+k:""}`}));
+  return sweepMapBox(d,runId,items)}
 let beSel={run:null,before:""};
 /* ---- belt tension calculator ----------------------------------------------------
    A plucked belt span is a vibrating string: f = sqrt(T / mu) / (2 L), so T = mu (2 L f)^2.
@@ -1225,19 +1487,22 @@ async function renderBelts(){const t=$("t-belts");t.innerHTML="";const list=runs
   if(bs&&bs.rows){const c=el("div","card");c.style.margin="12px 0";c.id="beltSensors";c.dataset.help="be_sensors";
     c.innerHTML=`<h2>The sensors side by side</h2>`+tbl(["Sensor","Rating","Shape similarity"],bs.rows.map(x=>[esc(x.chip),`<b class="${beltCls(x.verdict)}">${esc(x.verdict)}</b>`,fmt(100*(x.similarity||0),0)+" %"]))+
       (bs.note?`<p class="${bs.agree?"small muted":"warn"}">${esc(bs.note.charAt(0).toUpperCase()+bs.note.slice(1))}.</p>`:"")+
-      `<div class="small muted">All sensors recorded the same sweeps, so any difference between them comes from the sensors and their mounts, not from the belts.</div>`;t.appendChild(c)}
+      (bs.different_sweeps?"":`<div class="small muted">All sensors recorded the same sweeps, so any difference between them comes from the sensors and their mounts, not from the belts.</div>`);t.appendChild(c)}
   Object.entries(b).forEach(([chip,r])=>{const c=el("div","card");c.dataset.help="be_result";c.style.margin="12px 0";const rated=r.health!=null,reps=r.repeats||1;
     c.innerHTML=`<h2><span class="${beltCls(r.verdict)}">${esc(r.verdict)}</span> · ${rated?"similarity "+fmt(100*r.similarity,1)+" %":"no rating"} <span class="muted small">${esc(chip)}${rated&&reps>1?" · mean of "+reps+" runs of each belt":""}</span></h2>`;
     const lab=r.labels||{a:"+X+Y",b:"+X-Y"};const same=x=>JSON.stringify((x&&x.labels)||null)===JSON.stringify(r.labels||null);
     const how=beltHow(r);if(how)c.insertAdjacentHTML("beforeend",`<div class="small muted" data-how>How the score comes about: ${esc(how)}.</div>`);
+    /* 0.41.0: the score with the level factor left out, only where a level difference lowered it. A second figure to compare with, not a verdict. */
+    if(rated&&r.without_level&&r.without_level.text)c.insertAdjacentHTML("beforeend",`<div class="small muted" data-without style="white-space:normal">${esc(r.without_level.text)}.</div>`);
     if(r.stability){const st=r.stability;
       c.insertAdjacentHTML("beforeend",`<div class="small ${st.stable?"muted":"warn"}" data-stab style="white-space:normal">Run against run: belt A's curves match <b>${fmt(100*Math.max(0,st.a.r),1)} %</b>, belt B's <b>${fmt(100*Math.max(0,st.b.r),1)} %</b> (${fmt(100*st.threshold,0)} % or more counts as agreeing).</div>`+
         tbl(["Run","Rating by itself","Similarity","How the score comes about"],(r.repeat_scores||[]).map(x=>[x.run,esc(x.verdict),fmt(100*x.similarity,0)+" %",esc((x.arithmetic||"").replace(/ x /g," × ").replace(/ - /g," − "))])))}
     if(!rated){/* nothing below is a finding when the runs disagree */}
+    else if(r.level&&r.level.text)c.insertAdjacentHTML("beforeend",`<div class="small muted" data-level="${r.arithmetic&&r.arithmetic.level_factor<1?"counted":"plain"}" style="white-space:normal">Level: ${esc(r.level.text).replace(/(\d)x /g,"$1× ")}.</div>`);
     else if(r.level&&r.level.state==="found"&&r.level.figure<0.8)c.insertAdjacentHTML("beforeend",`<div class="small muted">Level: the belt ${esc(r.level.stronger)} sweep has a median of <b>${fmt(r.level.ratio,1)}×</b> the other's power from ${fmt(r.level.from_hz,0)} to ${fmt(r.level.to_hz,0)} Hz (matched means up to 1.25×). This lowers the score; it is not a tension reading. Tension shows in the peak frequencies.</div>`);
     else if(r.level&&r.level.state!=="unavailable")c.insertAdjacentHTML("beforeend",`<div class="small muted">Level: the two sweeps match within 25 % in every 30 Hz stretch.</div>`);
     c.insertAdjacentHTML("beforeend",`<div class="small muted">${excText(r.sweep)}</div>`);
-    if(r.scoring!=="wobblescope-2"&&r.directional)c.insertAdjacentHTML("beforeend",`<div class="small warn">Scored with an earlier version of the rules (before 0.22.0). Re-analyse with MOTIONCAL_ANALYZE RUN=${esc(beSel.run)} for the current scoring.</div>`);
+    if(r.scoring!==BELT_SCORING&&r.directional)c.insertAdjacentHTML("beforeend",`<div class="small warn" data-earlier-rules>Scored with an earlier version of the rules${/^motioncal-/.test(r.scoring||"")?"":" (before 0.22.0)"}. Re-analyse with MOTIONCAL_ANALYZE RUN=${esc(beSel.run)} for the current scoring.</div>`);
     if(r.directional)c.insertAdjacentHTML("beforeend",`<div class="small muted">Similarity: Pearson correlation of the summed X+Y+Z spectra.</div>`);
     else c.insertAdjacentHTML("beforeend",`<div class="small warn">Analysed with the older belt method (other labels, diagonal-only spectra). Re-analyse with MOTIONCAL_ANALYZE RUN=${esc(beSel.run)} for the current numbers.</div>`);
     let ser=[{name:"belt A ("+lab.a.replace("-","−")+")",color:"--s1",x:r.freqs,y:r.psd_a,nomark:true},{name:"belt B ("+lab.b.replace("-","−")+")",color:"--s2",x:r.freqs,y:r.psd_b,nomark:true}];
@@ -1246,17 +1511,101 @@ async function renderBelts(){const t=$("t-belts");t.innerHTML="";const list=runs
     let o=ob[chip];if(!rated)o=null;if(o&&!same(o)){c.insertAdjacentHTML("beforeend",`<div class="small muted">The “before” run uses a different belt method, so it is not overlaid.</div>`);o=null}
     if(o&&o.freqs){ser.push({name:"A before",color:"--s1",dash:true,x:o.freqs,y:o.psd_a,nomark:true});ser.push({name:"B before",color:"--s2",dash:true,x:o.freqs,y:o.psd_b,nomark:true})}
     c.appendChild(lineChart(ser,{xlabel:"frequency (Hz)",ylabel:"power",vlines:rated?(r.pairs||[]).map(p=>[(p.a_hz+p.b_hz)/2,p.label]):[]}));
-    if(rated&&(r.pairs||[]).length)c.insertAdjacentHTML("beforeend",tbl(["Peak pair","A Hz","B Hz","Δ Hz","height Δ (of highest)"],r.pairs.map(p=>[esc(p.label),fmt(p.a_hz,1),fmt(p.b_hz,1),fmt(p.diff_hz,1),fmt(p.height_diff_pct,0)+" %"])));
-    (r.notes||[]).forEach(n=>c.insertAdjacentHTML("beforeend",`<p class="warn">${esc(n)}</p>`));
+    /* 0.41.0: "Δ Hz read finer" is each pair's distance read between the spectrum's points (a_fine_hz, b_fine_hz), shown only, never scored; results without it keep the five columns */
+    if(rated&&(r.pairs||[]).length){const finer=r.pairs.every(p=>p.a_fine_hz!=null&&p.b_fine_hz!=null);
+      c.insertAdjacentHTML("beforeend",tbl(["Peak pair","A Hz","B Hz","Δ Hz"].concat(finer?["Δ Hz read finer"]:[],["height Δ (of highest)"]),r.pairs.map(p=>[esc(p.label),fmt(p.a_hz,1),fmt(p.b_hz,1),fmt(p.diff_hz,1)].concat(finer?[fmt(p.b_fine_hz-p.a_fine_hz,1)]:[],[fmt(p.height_diff_pct,0)+" %"]))))}
+    captureAdd(c,r);(r.notes||[]).forEach(n=>c.insertAdjacentHTML("beforeend",`<p class="warn">${esc(n)}</p>`));
     c.insertAdjacentHTML("beforeend",hintsHtml(r.hints));
     if(rated){c.insertAdjacentHTML("beforeend","<h3>Cross-belt comparison</h3>");c.appendChild(crossBelt(r,lab));
       c.insertAdjacentHTML("beforeend",`<div class="small muted">Each point is one frequency: belt A's power across, belt B's up. Belts that respond alike stay on the dashed ideal line; inside the shaded zone is good. The marks are each paired peak, read on belt A and on belt B.</div>`)}
     if(o){c.insertAdjacentHTML("beforeend",`<p class="small muted">Before (${esc(beSel.before)}): ${esc(o.verdict)}, ${beltHealth(o)}</p>`);
+      /* a rating by other rules is not like for like, and re-analysing is what makes it so */
+      if(o.scoring!==r.scoring){const stale=[[beSel.before,o],[beSel.run,r]].filter(x=>x[1].scoring!==BELT_SCORING).map(x=>"MOTIONCAL_ANALYZE RUN="+x[0]);
+        c.insertAdjacentHTML("beforeend",`<p class="small warn" data-rulesdiff style="white-space:normal">This test and ${esc(beSel.before)} were scored by different versions of the rules, so a different rating need not be a change in the belts. Re-analyse what the older version scored with ${esc(stale.join(" and "))}, then compare.</p>`)}
       const df=beltSetupDiff(o.sweep,r.sweep);if(df)c.insertAdjacentHTML("beforeend",`<p class="small warn" data-setupdiff>This test and ${esc(beSel.before)} were made differently (${esc(df)}). The mode and the test point both change the result, so the two are not like for like.</p>`)}
+    c.appendChild(beltSweepMaps(d,beSel.run,chip,r));
     t.appendChild(c)});
   t.appendChild(beltCalcCard())}
 
 // ---------------------------------------------------------------- vibrations tab
+/* 0.41.0: the vibrations result in words. A result stored by 0.40.3 or earlier has none of the new fields
+   (avoid_basis, rising, one_pass, scatter, too_narrow, kinematics): viNew() is false for it and renderVib
+   shows it as before. The report says the same in motioncal/analysis/vibrations.py (avoid_text, ...). */
+const VI_MOTOR={a:"motor A",b:"motor B",x:"the X motor",y:"the Y motor"};
+function viNew(v){return !!(v&&v.avoid_basis)}
+function viJoin(a){return a.length<2?a.join(""):a.slice(0,-1).join(", ")+" and "+a[a.length-1]}
+function viNum(x){return String(Math.floor(+x+0.5))}
+function viWhere(angles){const a=[...new Set((angles||[]).map(x=>Math.round(((+x%180)+180)%180*1000)/1000))].sort((p,q)=>p-q);
+  if(a.length===2&&a[0]===45&&a[1]===135)return "on both diagonals";if(a.length===2&&a[0]===0&&a[1]===90)return "along X and Y";
+  const n={0:"along X",90:"along Y",45:"on the 45° diagonal",135:"on the 135° diagonal"};
+  return a.length===1?(n[a[0]]||("at "+a[0]+"°")):"at "+viJoin(a.map(x=>x+"°"))}
+function viMotors(ms){const e=Object.entries(ms||{}).sort((p,q)=>p[0]<q[0]?-1:1);if(!e.length)return "";
+  const names=e.map(([m])=>VI_MOTOR[m]||("motor "+m.toUpperCase()));
+  if(new Set(e.map(([,s])=>viNum(s))).size===1){
+    const who=e.length===1?names[0]:names.every(n=>n.startsWith("motor "))?"motors "+viJoin(names.map(n=>n.slice(6))):"the "+viJoin(names.map(n=>n.slice(4,-6)))+" motors";
+    return who+" at "+viNum(e[0][1])+" mm/s"}
+  return viJoin(e.map(([,s],i)=>names[i]+" at "+viNum(s)+" mm/s"))}
+/* one speed to avoid: where it was measured, the motor and its speed, and where else that motor speed is reached */
+function viAvoidLine(e,lo,hi){let s=`<b>${esc(viNum(e.speed))} mm/s</b>`;if(!(e.angles||[]).length)return s;
+  s+=" "+esc(viWhere(e.angles));const mt=viMotors(e.motor_speeds);if(mt)s+=": "+esc(mt);
+  if(e.ratio)s+=", "+(+e.ratio).toFixed(1)+" times the level around it";s+=".";
+  if(e.from!=null&&e.to!=null&&e.to>e.from)s+=` Rough from ${esc(viNum(e.from))} to ${esc(viNum(e.to))} mm/s.`;
+  (e.same_motor_speed||[]).forEach(q=>{const w=esc(viWhere(q.angles)),sp=esc(viNum(q.speed));
+    s+=q.in_range?` <span class="muted">The same motor speed ${w}: ${sp} mm/s${viTwin(q)}.</span>`
+      :` <span class="muted">The same motor speed ${w} would be ${sp} mm/s, ${hi==null||q.speed>hi?"above":"below"} the tested range.</span>`});
+  if((e.seen_at||[]).length)s+=` <span class="muted">Seen again ${esc(viWhere(e.seen_at.map(x=>x.angle)))}, at the same motor speed.</span>`;
+  return s}
+/* after the review of 0.41.0 (development notes 0.41.0, VIB2): what is known about the other direction with the same motor
+   speed; the small peaks inside the quiet level; the scatter; the steady out/back difference; the motor row's label.
+   Results made before these rules (no "rules": 2) lack the fields and get nothing from these helpers. */
+function viTwin(q){return q.seen?" (seen there too)":q.measured===false?" (not measured)":q.measured?" (measured: no peak there)":""}
+function viSmall(v){const sp=v.small_peaks||[];if(!sp.length)return "";
+  return "Small peaks inside the quiet level, not speeds to avoid: "+viJoin(sp.map(p=>viNum(p.speed)+" mm/s "+viWhere(p.angles)+" ("+(+p.ratio).toFixed(1)+" times the level around it)"))+"."}
+function viScatter(v){return v.scatter!=null?viNum(100*v.scatter)+" %":v.scatter_assumed?"15 % assumed (no speed has two passes)":""}
+function viTravel(v){const tr=v.travel_ratio;if(!tr||v.scatter_assumed)return "";const all=Object.entries(tr),got=all.filter(x=>x[1]).map(x=>[+x[0],+x[1]]).sort((p,q)=>p[0]-q[0]);
+  if(!got.length)return "no steady difference";const rs=got.map(g=>g[1]);
+  if(got.length>4)return `back pass ${Math.min(...rs).toFixed(2)} to ${Math.max(...rs).toFixed(2)} times the out pass on ${got.length} of ${all.length} directions`;
+  let s="back pass "+viJoin(got.map(g=>g[1].toFixed(2)+" times "+viWhere([g[0]]))).replace(" times "," times the out pass ");
+  if(got.length<all.length)s+="; no steady difference on the other"+(all.length-got.length>1?"s":"");return s}
+function viMotorLabel(m,p){return "Motor "+m.toUpperCase()+" "+(p.too_narrow?"strongest tone":"resonance")}
+function viRising(v){const r=v.rising||{},out=[];
+  if(r.top)out.push(`Still rising at the top of the tested range (${viNum(r.top.speed)} mm/s) ${viWhere(r.top.angles)}; test higher to see where it peaks.`);
+  if(r.bottom)out.push(`Rising toward the bottom of the tested range (${viNum(r.bottom.speed)} mm/s) ${viWhere(r.bottom.angles)}; test lower to see where it peaks.`);
+  return out}
+function viMotorText(p){if(!("too_narrow" in p))return `${fmt(p.resonance_hz,1)} Hz, damping ${fmt(p.damping,3)}`;
+  if(p.resonance_hz==null)return "–";const s=(+p.resonance_hz).toFixed(1)+" Hz";
+  if(p.damping!=null)return s+", damping "+(+p.damping).toFixed(3);
+  if(!p.too_narrow)return s+", width not clear";
+  return (p.peak_speed_share||0)>=0.5?s+`, from ${viNum(p.peak_speed)} mm/s (a tone at one speed, not a resonance: no damping)`:s+" (a narrow tone, too narrow to measure as a resonance)"}
+/* the Overview card's line; "still rising" only for results that say so (0.41.0 on) */
+function viOverview(r){const av=(r.avoid||[]).map(x=>x.speed).join(", "),q=(r.speed_ranges||[]).map(x=>x.from+"–"+x.to).join(", "),top=r.rising&&r.rising.top;
+  return `avoid ${esc(av||"none")}${av?" mm/s":""}${top?" · still rising at "+esc(viNum(top.speed))+" mm/s":""} · quiet ${esc(q||"none")}`}
+function viWorst(v){if(v.energy_vs_speed_worst)return v.energy_vs_speed_worst;const m=Object.values(v.measured||{});
+  return m.length?v.speeds.map((_,i)=>Math.max(...m.map(r=>r[i]))):v.energy_vs_speed}
+/* the curves the speeds to avoid were found on: one line per measured direction (up to four; beyond that the
+   worst measured direction alone), with the other arm or the earlier run dashed in the same colours */
+function viSeries(v,other,olab){const keys=Object.keys(v.measured||{}).sort((a,b)=>a-b);if(!keys.length)return null;
+  const cx=["corexy","limited_corexy"].includes(String(v.kinematics||"").trim().toLowerCase()),mot=cx?{45:"A",135:"B"}:{0:"X",90:"Y"};
+  const nm=k=>(+k)+"°"+(mot[(+k)%180]?" (motor "+mot[(+k)%180]+")":""),cols=["--s1","--s3","--s4","--s5"];
+  if(keys.length>4){const ser=[{name:"worst measured direction",color:"--s1",x:v.speeds,y:viWorst(v)}];
+    if(other)ser.push({name:"worst measured direction, "+olab,color:"--s2",dash:true,x:other.speeds,y:viWorst(other)});return ser}
+  const ser=keys.map((k,i)=>({name:nm(k),color:cols[i],x:v.speeds,y:v.measured[k]}));
+  if(other){const om=other.measured||{};
+    if(keys.length<=2&&keys.every(k=>om[k]))keys.forEach((k,i)=>ser.push({name:(+k)+"°, "+olab,color:cols[i],dash:true,x:other.speeds,y:om[k]}));
+    else ser.push({name:"worst measured direction, "+olab,color:"--s2",dash:true,x:other.speeds,y:viWorst(other)})}
+  return ser}
+function viAvoidHtml(v){const lo=v.speeds[0],hi=v.speeds[v.speeds.length-1];
+  /* a block of its own above the table, so the sentences wrap at any window width */
+  let h=`<div data-vi-block style="white-space:normal;max-width:84ch;margin:2px 0 12px"><div class="muted" style="margin-bottom:3px">Speeds to avoid</div>`;
+  h+=(v.avoid||[]).length?`<div data-vi-avoid>${v.avoid.map(e=>`<div style="margin:0 0 4px">${viAvoidLine(e,lo,hi)}</div>`).join("")}</div>`:`<div data-vi-avoid>none found</div>`;
+  const nt=v.notes||{};if(nt.passes)h+=`<div data-vi-passes class="warn" style="margin-top:6px">${esc(nt.passes)}</div>`;
+  const sm=viSmall(v);if(sm)h+=`<div data-vi-small class="muted" style="margin-top:6px">${esc(sm)}</div>`;
+  const rise=viRising(v);if(rise.length)h+=`<div data-vi-rising style="margin-top:6px">${rise.map(s=>`<div>${esc(s)}</div>`).join("")}</div>`;
+  if((v.one_pass||[]).length)h+=`<div data-vi-onepass class="muted" style="margin-top:6px">${esc("Not clear in every pass, so not counted: "+viJoin(v.one_pass.map(p=>viNum(p.speed)+" mm/s "+viWhere([p.angle])))+".")}</div>`;
+  /* the quiet ranges belong to the same advice: said here, with the reason when there is none (results with "notes") */
+  if(v.notes){const q=(v.speed_ranges||[]).map(r=>r.from+"–"+r.to+" mm/s").join(", ");
+    h+=`<div data-vi-quiet style="margin-top:6px"><span class="muted">Quiet speed ranges:</span> ${esc(q||nt.ranges||"none")}${nt.above_range?`<div class="muted">${esc(nt.above_range)}</div>`:""}</div>`}
+  return h+"</div>"}
 let viSel={run:null,before:"",arm:null};
 async function renderVib(){const t=$("t-vib");t.innerHTML="";const list=runs.filter(r=>(r.done||[]).includes("vibrations"));
   if(!list.length){t.innerHTML='<p class="muted">No vibrations profile yet.</p>';return}
@@ -1271,19 +1620,26 @@ async function renderVib(){const t=$("t-vib");t.innerHTML="";const list=runs.fil
     {const ho={xlabel:"speed (mm/s)",ylabel:"angle (°)",unit:"mm²/s⁴",kind:v.kind};c.appendChild(heatmap(v.speeds,v.angles,v.surface,ho))}
     const meas=[...new Set(v.angles.filter((a,i)=>v.kind[i]==="measured"))];
     c.insertAdjacentHTML("beforeend",`<div class="small muted">Measured angles ${esc(meas.join(", "))}°; the rest computed from the motor profiles.</div>`);
-    const ser=[{name:"energy",color:"--s1",x:v.speeds,y:v.energy_vs_speed}];
+    const nw=viNew(v);let ser=[{name:"energy",color:"--s1",x:v.speeds,y:v.energy_vs_speed}];
     let other=null,olab="";if(arm==="on"&&arms.off){other=arms.off;olab="phase correction off"}else if(arm==="off"&&arms.on){other=arms.on;olab="phase correction on"}
     const ob=OB[chip]&&(OB[chip][arm]||OB[chip].single||OB[chip].on);if(ob&&!ob.error){other=other||ob;olab=olab||("before ("+viSel.before+")")}
     if(other)ser.push({name:olab,color:"--s2",dash:true,x:other.speeds,y:other.energy_vs_speed});
+    if(nw)ser=viSeries(v,other,olab)||ser;
     const ys=ser.flatMap(s=>s.y).filter(y=>y>0),logy=ys.length&&Math.max(...ys)/Math.min(...ys)>30;
-    c.appendChild(lineChart(ser,{xlabel:"speed (mm/s)",ylabel:"vibration energy",logy,vlines:(v.avoid||[]).slice(0,4).map(a=>[a.speed,"avoid "+a.speed])}));
+    c.appendChild(lineChart(ser,{xlabel:"speed (mm/s)",ylabel:"vibration energy",logy,vlines:(v.avoid||[]).slice(0,nw?8:4).map(a=>[a.speed,(nw?"":"avoid ")+a.speed])}));
+    if(nw)c.insertAdjacentHTML("beforeend",`<div class="small muted" data-vi-note style="white-space:normal;margin:-8px 0 10px">Each measured direction's own curve${(v.avoid||[]).length?"; the dashed vertical lines are the speeds to avoid":""}.</div>`);
     const sa=[{name:"energy",color:"--s1",x:v.angles,y:v.energy_vs_angle,nomark:true}];if(other)sa.push({name:olab,color:"--s2",dash:true,x:other.angles,y:other.energy_vs_angle,nomark:true});
     c.appendChild(lineChart(sa,{xlabel:"angle (°)",ylabel:"vibration energy",logy}));
-    const rows=[["Speeds to avoid",esc((v.avoid||[]).map(a=>a.speed+" mm/s").join(", ")||"none")],["Quiet speed ranges",esc((v.speed_ranges||[]).map(r=>r.from+"–"+r.to+" mm/s").join(", ")||"none")],
+    if(nw)c.insertAdjacentHTML("beforeend",viAvoidHtml(v));
+    const rows=[...(nw?[]:[["Speeds to avoid",esc((v.avoid||[]).map(a=>a.speed+" mm/s").join(", ")||"none")]]),...(nw&&v.notes?[]:[["Quiet speed ranges",esc((v.speed_ranges||[]).map(r=>r.from+"–"+r.to+" mm/s").join(", ")||"none")]]),
       ["Good angle ranges",esc((v.angle_ranges||[]).map(r=>r.from+"–"+r.to+"°").join(", ")||"none")],["Symmetry",v.symmetry_pct!=null?fmt(v.symmetry_pct,0)+" %":"–"]];
-    Object.entries(v.motor_profiles||{}).forEach(([m,p])=>rows.push(["Motor "+m.toUpperCase()+" resonance",`${fmt(p.resonance_hz,1)} Hz, damping ${fmt(p.damping,3)}`]));
+    if(nw&&viScatter(v))rows.push(["Pass-to-pass scatter",esc(viScatter(v))]);
+    if(nw&&viTravel(v))rows.push(["Out and back",esc(viTravel(v))]);
+    Object.entries(v.motor_profiles||{}).forEach(([m,p])=>rows.push([viMotorLabel(m,p),esc(viMotorText(p))]));
     if(other){const a=v.energy_vs_speed.reduce((x,y)=>x+y,0),b=other.energy_vs_speed.reduce((x,y)=>x+y,0);if(b)rows.push(["Change against "+olab,pct(a/b-1,1)])}
-    c.insertAdjacentHTML("beforeend",kv(rows));(v.warnings||[]).forEach(w=>c.insertAdjacentHTML("beforeend",`<p class="warn">${esc(w)}</p>`));t.appendChild(c)})}
+    c.insertAdjacentHTML("beforeend",kv(rows));(v.warnings||[]).forEach(w=>c.insertAdjacentHTML("beforeend",`<p class="warn">${esc(w)}</p>`));
+    if(!nw)c.insertAdjacentHTML("beforeend",`<div class="small muted" data-vi-old style="white-space:normal">Worked out by MotionCal 0.40.3 or earlier: the speeds to avoid come from the average over all angles, and the highest speed tested can be listed as one. Re-analyse with MOTIONCAL_ANALYZE RUN=${esc(viSel.run)} for the rules of 0.41.0.</div>`);
+    t.appendChild(c)})}
 
 // ---------------------------------------------------------------- history tab
 /* Texts stored with a run by MotionCal 0.40.2 or earlier can carry the old note about where a test had been run,
@@ -1407,13 +1763,20 @@ function shSame(a,b){return !!a&&!!b&&String(a.type).toLowerCase()===String(b.ty
 // ---------------------------------------------------------------- sensor check
 /* The result of the last sensor check, in words: is it answering, how fast, and what that carries. */
 /* The axes map test's answer per sensor: is the sensor's axes_map in printer.cfg right? */
+/* Mounting tilt of the sensor (0.41.0; results before that have none): information, never a verdict on the map. */
+function axesTilt(r){const t=r&&r.tilt;if(!t||!t.axes)return "";
+  const parts=["x","y","z"].map(k=>{const a=t.axes[k];if(!a||a.deg==null)return "";
+    return `${k.toUpperCase()} <b>${fmt(a.deg,1)}°</b>`+(a.computed?" (worked out from X and Y)":a.uncertainty_deg!=null?` (± ${fmt(a.uncertainty_deg,1)}°)`:"")}).filter(Boolean);
+  if(!parts.length)return "";
+  return `<div class="small muted" data-tilt style="white-space:normal">Mounting tilt against the printer's axes: ${parts.join(", ")}.${t.square?" Every reading is within its ±: square as far as this test can tell.":t.share!=null?` At most ${fmt(100*t.share,0)} % of one axis' motion shows on another.`:""}</div>`+
+    (t.note?`<div class="small warn" data-tilt-note style="white-space:normal">${esc(t.note.charAt(0).toUpperCase()+t.note.slice(1))}.</div>`:"")}
 function axesHtml(res){const names=Object.keys(res||{});if(!names.length)return "";
   return kv(names.map(n=>{const r=res[n]||{};
-    if(r.result!=="ok"&&!r.suggested)return [esc(n),`<b class="warn">No answer</b><div class="small" style="white-space:normal">${esc((r.warnings||[]).join("; ")||r.error||"the test could not tell the axes apart")}</div>`];
+    if(r.result!=="ok"&&!r.suggested)return [esc(n),`<b class="warn">No answer</b><div class="small" style="white-space:normal">${esc(r.advice?`${String(r.reason||r.result||"").replace(/^./,c=>c.toUpperCase())}. ${r.advice}`:(r.warnings||[]).join("; ")||r.error||"the test could not tell the axes apart")}</div>`];
     const conf=r.mean_confidence!=null?`confidence ${fmt(100*r.mean_confidence,0)} %`:"",noise=r.noise_verdict?`noise ${esc(String(r.noise_verdict).toLowerCase())}`:"";
     const sub=`<div class="small muted" style="white-space:normal">${[`printer.cfg has axes_map: ${esc(r.current||"x, y, z")}`,conf,noise].filter(Boolean).join(" · ")}</div>`;
     return [esc(n),(r.change_needed?`<b class="bad">Needs changing</b><div class="small" style="white-space:normal">Set <code>axes_map: ${esc(r.suggested)}</code> in [${esc(n)}], restart Klipper and run the test again.</div>`
-      :`<b class="ok">Correct</b>`)+sub+((r.warnings||[]).length?`<div class="small warn" style="white-space:normal">${esc(r.warnings.join("; "))}</div>`:"")]}))}
+      :`<b class="ok">Correct</b>`)+sub+axesTilt(r)+((r.warnings||[]).length?`<div class="small warn" style="white-space:normal">${esc(r.warnings.join("; "))}</div>`:"")]}))}
 function sensorHtml(){const r=S&&S.sensor_check;if(!r||!(r.chips||[]).length)return "";
   const fm=r.sweep_fmax||135,p=r.period_mm;
   const rows=r.chips.map(c=>{if(!c.ok)return [esc(c.chip),`<b class="bad">Not working</b><div class="small" style="white-space:normal">${esc(c.error||"no data")}</div>`];
@@ -1443,8 +1806,8 @@ function shLive(){document.querySelectorAll("[data-shlive]").forEach(n=>{const h
   if(typeof shLiveRows==="function")shLiveRows()}
 let shDlg=null;            // {runId, d, axes:{X:{t,O,use,id}}}: the whole state of the open dialog
 function shPlan(st){const out=[];Object.keys(st.axes).sort().forEach(ax=>{const a=st.axes[ax];if(!a.use)return;const o=a.O.find(q=>q.id===a.id);if(!o)return;
-    const z=a.t.damping;out.push({ax,type:String(o.shaper).toLowerCase(),freq:(+o.freq).toFixed(1),damping:(z!=null&&z>=0.01&&z<=0.3)?(+z).toFixed(3):null,label:o.label,max_accel:o.max_accel})});return out}
-function shPlanText(plan){return plan.map(p=>`<b>${p.ax}: ${esc(p.type.toUpperCase())} ${esc(p.freq)} Hz</b>${p.damping?` (damping ${esc(p.damping)})`:""}`).join(" &nbsp;·&nbsp; ")}
+    const z=a.t.damping;out.push({ax,type:String(o.shaper).toLowerCase(),freq:(+o.freq).toFixed(1),damping:(z!=null&&z>=0.01&&z<=0.3)?(+z).toFixed(3):null,bound:shDampBound(a.t),label:o.label,max_accel:o.max_accel})});return out}
+function shPlanText(plan){return plan.map(p=>`<b>${p.ax}: ${esc(p.type.toUpperCase())} ${esc(p.freq)} Hz</b>${p.damping?` (damping ${esc(p.damping)}${p.bound?" or less":""})`:""}`).join(" &nbsp;·&nbsp; ")}
 /* Which rows of the dialog show. Every row is in the page from the start (the Tower column hangs its
    tick boxes on them once); the short list hides the rest. A row chosen or ticked in the full list
    stays in view after "Show fewer", under its own heading. An axis whose result has no
@@ -1462,6 +1825,9 @@ function shDlgRefresh(){const st=shDlg;if(!st)return;const plan=shPlan(st),maxA=
   document.querySelectorAll("#shRows tr[data-shrow]").forEach(tr=>{const [ax,id]=tr.dataset.shrow.split("|"),on=st.axes[ax].id===id;tr.classList.toggle("sel",on);tr.firstElementChild.textContent=on?"●":"○"});
   Object.keys(st.axes).forEach(ax=>{const a=st.axes[ax];document.querySelector(`[data-shuse="${ax}"]`).checked=a.use;document.querySelector(`[data-shlist="${ax}"]`).classList.toggle("off",!a.use)});
   plan.forEach(p=>{const a=st.axes[p.ax],rr=a.rec?a.t.recommend:null;
+    if(rr&&rr.id===a.id)shExtraList(a.t).filter(([k])=>k!=="left_out").forEach(([k,t])=>notes.push(`<p class="shrecnote" data-shextra="${p.ax}|${k}">${p.ax}: ${esc(t)}</p>`));
+    if(a.t.figure_unknown)notes.push(`<p class="warn" data-shunknown="${p.ax}">${p.ax}: ${esc(SH_UNKNOWN)}</p>`);
+    if(rr&&rr.id===a.id&&shPeakNote(a.t))notes.push(`<p class="shrecnote" data-shpeaknote="${p.ax}">${p.ax}: ${esc(shPeakNote(a.t))}</p>`);   /* 0.41.0: the recommended row leaves a lot at the main peak */
     if(rr&&rr.id===a.id&&rr.text&&!rr.reaches_accel)notes.push(`<p class="shrecnote" data-shrectext="${p.ax}">${p.ax}: ${esc(rr.text)}</p>`);   /* the recommended row: the result's own plain sentence */
     else if(maxA&&p.max_accel&&p.max_accel<maxA)notes.push(`<p class="warn">${p.ax}: ${esc(p.type.toUpperCase())} ${esc(p.freq)} Hz keeps smoothing acceptable only up to about ${fmt(p.max_accel)} mm/s²; your max_accel is ${fmt(maxA)}.</p>`);
     const ps=phaseState(st.d,"shaper_"+p.ax.toLowerCase());
@@ -1478,31 +1844,44 @@ async function offerShaper(runId,auto){
   if(auto){try{if(localStorage.getItem(askedKey(runId)))return}catch(e){}}
   let d;try{d=await runData(runId)}catch(e){if(!auto)flash(e.message,true);return}
   if($("shDlg").open)return;
-  const tests=((d.results&&d.results.shaper&&d.results.shaper.tests)||[]).filter(t=>t.recommended);
-  const by={};tests.forEach(t=>{const ax=t.axis.toUpperCase();if(!by[ax])by[ax]=t});
+  /* 0.41.0: an axis recorded with two sensors has three results: both together, and each sensor's own. The
+     dialog starts on the one a row or "Use…" was clicked for, without a click on both together (or the first) */
+  const by={};["x","y"].forEach(a=>{const L=shSrcs(d,a);if(L.length)by[a.toUpperCase()]=L});
   const axes=Object.keys(by).sort();if(!axes.length){if(!auto)flash("This run has no input shaper result to save.",true);return}
   if(auto){try{localStorage.setItem(askedKey(runId),"1")}catch(e){}}
   const st={runId,d,axes:{}};
-  axes.forEach(ax=>{const t=by[ax],O=shOptions(t),k=shPick[runId+"/"+t.axis+"/"+t.chip];const o=(k&&O.find(q=>q.id===k))||shDefault(t,O);st.axes[ax]={t,O,use:true,id:o.id,rec:shHasRec(t)}});
+  axes.forEach(ax=>{const L=by[ax],want=shSrc[runId+"/"+ax.toLowerCase()];st.axes[ax]={srcs:L,use:true};shDlgTake(st,ax,L.find(t=>t.chip===want)||L[0])});
   shDlg=st;
   $("shRun").textContent="From run "+runId+(auto?" (just finished)":"")+". Click the row you want for each axis. The green box shows exactly what will be sent.";
   const box=$("shRows");box.innerHTML="";
-  axes.forEach(ax=>{const a=st.axes[ax],grp=SHGRP(a.t);let g=null,rows="";
-    a.O.forEach(q=>{if(q.group!==g){g=q.group;rows+=`<tr class="shgrp" data-shgrp="${ax}|${esc(g)}"><td colspan="8" class="muted small" style="text-align:left;padding-top:8px">${esc(grp[g]||g)}</td></tr>`}
-      rows+=`<tr data-shrow="${ax}|${esc(q.id)}" data-tier="${q.tier==="main"?"main":"all"}" data-grp="${esc(q.group)}" tabindex="0"><td class="mark">○</td><td style="text-align:left;white-space:normal">${shRowCell(q,false)}</td><td>${esc(q.shaper.toUpperCase())}</td><td>${fq(q.freq)}</td><td>${fmt(q.vibrations_pct,1)}</td><td>${fmt(q.smoothing,3)}</td><td>${fmt(q.max_accel)}</td><td class="twr-c" data-twr="${ax}|${esc(q.id)}"></td></tr>`});
-    const sec=el("div","shax");
-    sec.innerHTML=`<div class="row" style="gap:14px"><label><input type="checkbox" data-shuse="${ax}" checked> <b>Change ${ax}</b></label><span class="small muted">in use now: <span data-shlive="${ax.toLowerCase()}">${shNow(ax)}</span></span></div>
-      <div class="shlist" data-shlist="${ax}"><table><tr><th></th><th>Option</th><th>Shaper</th><th>Hz</th><th>vibrations %</th><th>smoothing mm</th><th>max accel</th><th class="twr-h" title="Tick up to three rows per axis to compare them on one test print (see the box below)">Tower</th></tr>${rows}</table></div>${shFwLine(a.t)?`<div class="small shrecnote" data-shfw="${ax}">${shFwLine(a.t)}${shFwMain(a.t)?"":`<span data-shsee> · <button type="button" class="shlink">see all shapers</button></span>`}</div>`:""}`;
-    box.appendChild(sec)});
-  const vb=$("shView");vb.innerHTML=axes.some(ax=>st.axes[ax].rec)?`<div class="shviewbar" data-fld><button class="b" type="button" id="shAllBtn"></button>${fieldHelp("sh_list")}<span class="small muted" id="shAllHint" style="flex:1 1 300px"></span></div>`:"";
+  axes.forEach(ax=>{const sec=el("div","shax");sec.dataset.shsec=ax;box.appendChild(sec);shDlgAxis(st,ax,sec)});
+  const vb=$("shView");vb.innerHTML=axes.some(ax=>st.axes[ax].srcs.some(shHasRec))?`<div class="shviewbar" data-fld><button class="b" type="button" id="shAllBtn"></button>${fieldHelp("sh_list")}<span class="small muted" id="shAllHint" style="flex:1 1 300px"></span></div>`:"";
   wireFieldHelp(vb);if($("shAllBtn"))$("shAllBtn").onclick=()=>{shAllSet(!shAll);shVis(st)};
-  box.querySelectorAll("[data-shsee] button").forEach(b=>b.onclick=()=>{shAllSet(true);shVis(st)});
-  box.querySelectorAll("tr[data-shrow]").forEach(tr=>{const pick=()=>{const [ax,id]=tr.dataset.shrow.split("|");st.axes[ax].id=id;st.axes[ax].use=true;shDlgRefresh()};
-    tr.onclick=pick;tr.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();pick()}}});
-  box.querySelectorAll("[data-shuse]").forEach(c=>c.onchange=()=>{st.axes[c.dataset.shuse].use=c.checked;shDlgRefresh()});
   shDlgRefresh();twrAttach(st);shVis(st);
   const dlg=$("shDlg");dlg.showModal();
   box.querySelectorAll("tr.sel").forEach(tr=>tr.scrollIntoView({block:"nearest"}))}
+/* one axis of the dialog takes result t: its rows, its damping, the row chosen on that card (or its recommended one) */
+function shDlgTake(st,ax,t){const a=st.axes[ax],O=shOptions(t),k=(a.picked&&a.picked[t.chip])||shPick[st.runId+"/"+t.axis+"/"+t.chip],o=(k&&O.find(q=>q.id===k))||shDefault(t,O);
+  a.t=t;a.O=O;a.id=o.id;a.rec=shHasRec(t)}
+/* where the rows shown come from, in words */
+function shSrcText(t){const z=t.damping!=null?`, damping ${fmt(t.damping,3)}${shDampBound(t)?" or less":""}`:"";
+  return t.chip==="both"?`judged on ${shBothName(t)}${z}`:`judged on the ${t.chip}'s recording alone${z}`}
+function shDlgAxis(st,ax,sec){const a=st.axes[ax],grp=SHGRP(a.t),pkc=shHasPk(a.t,a.O),co=shHasCo(a.t),wide=8+(pkc?1:0)+(co?1:0);let g=null,rows="";
+    a.O.forEach(q=>{if(q.group!==g){g=q.group;rows+=`<tr class="shgrp" data-shgrp="${ax}|${esc(g)}"><td colspan="${wide}" class="muted small" style="text-align:left;padding-top:8px">${esc(grp[g]||g)}</td></tr>`}
+      rows+=`<tr data-shrow="${ax}|${esc(q.id)}" data-tier="${q.tier==="main"?"main":"all"}" data-grp="${esc(q.group)}" tabindex="0"><td class="mark">○</td><td style="text-align:left;white-space:normal">${shRowCell(q,false)}${a.t.chip==="both"?shBothFrom(q,(a.t.recommend.firmware_pick||{}).who):""}</td><td>${esc(q.shaper.toUpperCase())}</td><td>${fq(q.freq)}</td><td>${shFig(a.t,q.vibrations_pct)}</td>${shCoCell(a.t,q.after_corner_pct)}${pkc?shPkCell(q.at_peak_pct):""}<td>${fmt(q.smoothing,3)}</td><td>${fmt(q.max_accel)}</td><td class="twr-c" data-twr="${ax}|${esc(q.id)}"></td></tr>`});
+    const many=a.srcs.length>1;
+    sec.innerHTML=`<div class="row" style="gap:14px"><label><input type="checkbox" data-shuse="${ax}" checked> <b>Change ${ax}</b></label>${many?`<span class="shsrc" role="group" aria-label="${ax}: which result to show" data-shsrc="${ax}"><span class="small muted">Rows from</span>${a.srcs.map(t=>`<button type="button" class="b" data-chip="${esc(t.chip)}" aria-pressed="${t===a.t}">${esc(shSrcName(t))}</button>`).join("")}</span>`:""}<span class="small muted">in use now: <span data-shlive="${ax.toLowerCase()}">${shNow(ax)}</span></span></div>${many?`<div class="small muted" data-shbothsrc="${ax}" style="margin-top:4px;white-space:normal">${esc(shSrcText(a.t))}</div>`:""}
+      <div class="shlist" data-shlist="${ax}"><table><tr><th></th><th>Option</th><th>Shaper</th><th>Hz</th>${shFigHead(a.t)}${shCoHead(a.t)}${pkc?SH_PKHEAD:""}<th>smoothing mm</th><th>max accel</th><th class="twr-h" title="Tick up to three rows per axis to compare them on one test print (see the box below)">Tower</th></tr>${rows}</table></div>${shFwLine(a.t)?`<div class="small shrecnote" data-shfw="${ax}">${shFwLine(a.t)}${shFwMain(a.t)?"":`<span data-shsee> · <button type="button" class="shlink">see all shapers</button></span>`}</div>`:""}`;
+  sec.querySelectorAll("[data-shsee] button").forEach(b=>b.onclick=()=>{shAllSet(true);shVis(st)});
+  sec.querySelectorAll("tr[data-shrow]").forEach(tr=>{const pick=()=>{a.id=tr.dataset.shrow.split("|")[1];a.picked=Object.assign(a.picked||{},{[a.t.chip]:a.id});a.use=true;shDlgRefresh()};
+    tr.onclick=pick;tr.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();pick()}}});
+  sec.querySelector("[data-shuse]").onchange=e=>{a.use=e.target.checked;shDlgRefresh()};
+  /* another result for this axis: its rows and its damping take the place of the ones shown. Tower ticks belong
+     to the rows they were set on, so those of this axis are taken off */
+  sec.querySelectorAll("[data-shsrc] button").forEach(b=>b.onclick=()=>{const t=a.srcs.find(q=>q.chip===b.dataset.chip);if(!t||t===a.t)return;
+    const had=((st.twr&&st.twr[ax])||[]).length;shSrcSet(st.runId,ax,t.chip);shDlgTake(st,ax,t);a.use=true;shDlgAxis(st,ax,sec);shDlgRefresh();twrAttach(st);
+    if(had){st.twrMsg=`The Tower ticks on ${ax} were set on other rows and were taken off.`;twrRefresh(st)}
+    shVis(st);const now=sec.querySelector(`[data-shsrc] button[aria-pressed="true"]`);if(now)now.focus()})}
 $("shDlg").addEventListener("close",()=>{shDlg=null});
 /* a tick in the Tower column keeps its row in the short list; the tick boxes stop their own clicks, so listen on the way down */
 $("shRows").addEventListener("click",()=>setTimeout(()=>shVis(shDlg),0),true);
@@ -1521,7 +1900,7 @@ async function shSendPlan(plan,save){if(refuseOffline())return;
      otherwise onto the list and the whole list saved */
   const direct=save&&!pendingNow().length&&!incAny();
   const a={};plan.forEach(p=>{a[p.ax+"_TYPE"]=p.type;a[p.ax+"_FREQ"]=p.freq;if(p.damping)a[p.ax+"_DAMPING"]=p.damping});if(direct)a.SAVE=1;else a.QUEUE=1;a.REQ=req;
-  shWatch={req,save,queued:!direct,at:Date.now(),plan:plan.map(p=>({ax:p.ax,type:p.type,freq:p.freq,damping:p.damping}))};shKeep();shResult();
+  shWatch={req,save,queued:!direct,at:Date.now(),plan:plan.map(p=>Object.assign({ax:p.ax,type:p.type,freq:p.freq,damping:p.damping},p.bound?{bound:true}:{}))};shKeep();shResult();
   try{await ep("run",{command:"shaper_apply",args:a});if(save&&!direct)await saveAllPending(req)}
   catch(e){shWatch.error=String(e.message||e);shKeep();shResult()}
   setTimeout(poll,800)}
@@ -1530,13 +1909,13 @@ async function shSendPlan(plan,save){if(refuseOffline())return;
 function shResult(){const box=$("shResult");if(!box)return;const r=S&&S.shaper_last,w=shWatch;let seen="";try{seen=localStorage.getItem("motioncal.shaperSeen")||""}catch(e){}
   const mine=r&&w&&r.req===w.req;let cls="",html="";
   const list=a=>Object.keys(a||{}).sort().map(ax=>`<b>${ax.toUpperCase()}: ${shText(a[ax])}</b>`).join(" &nbsp;·&nbsp; ");
-  const sentTxt=w?shPlanText(w.plan):"";
+  const sentTxt=w?(w.plan.length||!w.list?shPlanText(w.plan):"The waiting list"):"";
   if(w&&w.error){cls="bad";html=`<b>Not sent.</b> ${esc(w.error)}. Nothing was changed. You asked for ${sentTxt}.`}
   else if(w&&!mine){const age=Date.now()-w.at;
     if(age<120000){cls="warn";html=`Sent ${sentTxt}. Waiting for the printer to ${w.save?"restart and ":""}report the shaper back…`}
     else if(age<3600000){cls="bad";html=`<b>No confirmation from the printer.</b> ${sentTxt} was sent ${Math.round(age/60000)} min ago and the printer has not reported it back. In use now: X ${shNow("x")}, Y ${shNow("y")}.`}}
   else if(r&&(mine||r.time*1000>Date.now()-3600000)){
-    const wrong=mine&&w.plan.some(p=>{const q=r.asked[p.ax.toLowerCase()];return !q||String(q.type).toLowerCase()!==p.type||Math.abs(+q.freq-+p.freq)>0.06})||(mine&&Object.keys(r.asked).length!==w.plan.length);
+    const wrong=mine&&w.plan.some(p=>{const q=r.asked[p.ax.toLowerCase()];return !q||String(q.type).toLowerCase()!==p.type||Math.abs(+q.freq-+p.freq)>0.06})||(mine&&!w.list&&Object.keys(r.asked).length!==w.plan.length);
     if(wrong){cls="bad";html=`<b>The printer received something different from what this page sent.</b> Sent: ${sentTxt}. Received: ${list(r.asked)}. Please report this.`}
     else if(r.state==="saved"){cls="ok";html=`<b>Saved and confirmed.</b> After the restart the printer reports ${list(r.now)}, as asked.`}
     else if(r.state==="applied"){cls="ok";html=pendingNow().some(p=>p.kind==="shaper")?`<b>In use now, waiting to be saved</b> (read back from the printer): ${list(r.asked)}. Save the waiting list at the top of the page when you are done.`:`<b>In use until the next restart</b> (read back from the printer): ${list(r.asked)}. Not saved to printer.cfg.`}
@@ -1580,8 +1959,9 @@ async function cfgSend(command,args,mode){if(refuseOffline())return;const req=ne
   cfgResult();setTimeout(poll,800)}
 async function saveAllPending(req){const inc=await incGate();   /* lines in included files: shown and agreed to first */
   if(inc===false){if(cfgSent)cfgSent.save=false;if(shWatch&&shWatch.save){shWatch.save=false;shKeep()}return false}
-  req=req||newReq();const hasShaper=pendingNow().some(p=>p.kind==="shaper")||(shWatch&&shWatch.queued);
-  cfgSent={req,at:Date.now(),save:true};if(hasShaper){shWatch={req,save:true,at:Date.now(),plan:(shWatch&&shWatch.plan)||[]};shKeep()}
+  /* list: the whole waiting list is saved, so the printer may report more shaper axes than the last dialog sent */
+  req=req||newReq();const mine=!!shWatch&&shWatch.req===req,hasShaper=pendingNow().some(p=>p.kind==="shaper")||(mine&&shWatch.queued);
+  cfgSent={req,at:Date.now(),save:true};if(hasShaper){shWatch={req,save:true,list:true,at:Date.now(),plan:(mine&&shWatch.plan)||[]};shKeep()}
   await ep("run",{command:"save_pending",args:Object.assign({REQ:req},inc)})}
 let pendSig="";
 function renderPending(){const bar=$("pendBar");if(!bar)return;const p=pendingNow();
@@ -1694,7 +2074,8 @@ tab_belts:{t:"Belts",h:`<p>On a CoreXY printer two belts share the work, and the
 <p>The calculator at the bottom turns a plucked belt's note into tension, for setting the belts by ear.</p>`},
 tab_vib:{t:"Vibrations",h:`<p>A map of how much the toolhead vibrates at each speed and direction of travel. The test drives the toolhead back and forth at a series of speeds along several angles and keeps only the steady-speed parts of each move, so acceleration does not count.</p>
 <p><b>Reading it.</b> Speed runs across, direction up. Bright cells are speeds and directions where the machine shakes most; dark is calm. A bright vertical band is a speed that is rough in every direction, usually a motor resonance. A band along one angle points to something on that path (a belt, an idler, one motor).</p>
-<p><b>Using it.</b> Pick print speeds (especially for outer walls) in dark areas. Measured angles are drawn from data; the rest are computed from the motors' own profiles.</p>`},
+<p><b>Using it.</b> Pick print speeds (especially for outer walls) in dark areas. Measured angles are drawn from data; the rest are computed from the motors' own profiles.</p>
+<p><b>Under the map</b> each sensor's card lists the speeds to avoid, found on the measured directions' own curves, with the direction and motor each belongs to; says when the vibration was still rising at the top or the bottom of the tested range (test further to see where it peaks); names small peaks that lie inside the quiet level; and gives quiet speed ranges, with the reason when there is none, and each motor's strongest tone or resonance. A speed to avoid is always rougher, on the worst measured direction, than any speed inside a quiet range. The ⓘ on a card explains every line and the limits used.</p>`},
 tab_history:{t:"History",h:`<p>Every run MotionCal has made, newest first, with its report and a zip of all its raw data. The zip is what to share when asking for help: it lets someone else see exactly what you see.</p>
 <p><b>Compare</b> two measurement runs to get one report with both side by side, for example before and after tightening a belt. Compare only runs made with the same settings.</p>`},
 status:{t:"Status",h:`<p>Whether Klipper is ready, whether the printer is homed, and what MotionCal is doing now, with its progress. A test needs the printer homed and idle.</p><p><b>Stop</b> ends a MotionCal test at the next safe point and keeps what was recorded. For anything urgent use the red emergency stop at the top: it halts motors and heaters at once, and the printer then needs a firmware restart.</p>`},
@@ -1708,25 +2089,36 @@ ov_phasever:{t:"Phase verification",h:`<p>The independent check of phase correct
 ov_phasecal:{t:"Phase calibration",h:`<p>What the last calibration measured for each motor, and how much it expected to remove at full strength. Verification is the check that counts; calibration's own figures come from single passes.</p>`},
 ov_shaper:{t:"Input shaper",h:`<p>The shaper in use now (read from the printer) and what the last input shaper test recommended. If they differ, the Input shaper tab explains the choices and can apply one.</p>`},
 ov_sensors:{t:"Sensors",h:`<p>Each accelerometer MotionCal found: whether it answers, how many samples a second it sends, and the highest frequency it can measure at that rate. A sensor that drops samples or reads gravity wrong gives poor results everywhere else: fix that first.</p>`},
-ov_axes:{t:"Axes map",h:`<p>Whether the accelerometer's directions match the printer's. A sensor mounted turned or upside down needs an <code>axes_map</code> line in its config so that its X is the printer's X. With a wrong map the input shaper measures the wrong axis and the belt test compares the wrong directions.</p>`},
+ov_axes:{t:"Axes map",h:`<p>Whether the accelerometer's directions match the printer's. A sensor mounted turned or upside down needs an <code>axes_map</code> line in its config so that its X is the printer's X. With a wrong map the input shaper measures the wrong axis and the belt test compares the wrong directions.</p>
+<p><b>No answer.</b> A move counts as seen only when the sensor reads at least half its speed, and at least three times what the sensor's own noise at rest adds up to over a move that long. Both limits are MotionCal's own choice. When the X and Y moves are not both seen, no map is given and the card says why: the move was too slow to be told from the noise (raise the test's speed and, with it, its acceleration), the sensor did not see the toolhead move, or it moves with one axis only. The last one is how a sensor on the bed behaves, and also one on the toolhead of a printer whose bed makes the Y moves: this test cannot check the map of such a sensor.</p>
+<p><b>Mounting tilt.</b> A map can be right while the sensor still sits a few degrees off square. The tilt line gives, for X and Y, the angle between the direction the toolhead really moved and the sensor axis the map gives it, read from the sensor while the move speeds up and while it brakes, out and back. Z is worked out from X and Y, because the test's Z move is too short and slow to read. <b>The ± figure</b> is never below 2.5°. The sensor's noise and how well the way out and the way back agree would give about half a degree, but they cannot see a toolhead that rocks or twists while it speeds up and brakes: that moves the sensor along the other axes too, the same on the way out and on the way back, and reads as tilt. In MotionCal's test signals, with a quarter of the ringing showing on the other axes, a square sensor read 2.0 to 2.4° on average and 2.8° at most; the 2.5° is MotionCal's own choice, set just above those averages. A toolhead that rocks twice as much reads 4 to 5° on a square sensor, and nothing in this test can tell, so take the ± as the least the reading can be off, not as a promise. A tilt within its ± is square as far as this test can tell. The sensor's reading at rest (gravity) is not used: a chip's own resting offset looks like tilt.</p>
+<p>A tilt puts part of one axis' motion on another: 2° about 3.5 %, 5.7° 10 %. Results that add the three axes together (input shaper, the belt rating, the vibrations profile) do not change with it. Readings along one direction (the motor vibration that phase correction measures, the belt figure along each diagonal) pick up that share from the other directions. A note appears when the tilt reads more than its ± above 5.7°, the angle that puts 10 % on another axis (MotionCal's own choice). The tilt never changes the suggested <code>axes_map</code>.</p>`},
 ov_belts:{t:"Belts",h:`<p>The latest belt comparison for each sensor: the rating and how alike the two belts' curves are. <i>Runs disagree</i> means a repeat of the same test gave a different response: something changes from run to run, usually a loose part. Open the Belts tab for the curves and what to check.</p>`},
-ov_vib:{t:"Vibrations",h:`<p>The calmest and roughest speeds from the latest vibrations map. Use the Vibrations tab to choose print speeds.</p>`},
+ov_vib:{t:"Vibrations",h:`<p>The speeds to avoid and the quiet speed ranges from the latest vibrations test, and whether the vibration was still rising at the highest speed tested (then the test cannot say where it peaks). Use the Vibrations tab to choose print speeds and to see which direction and motor each speed belongs to.</p>`},
 ov_survey:{t:"Motor survey",h:`<p>Each motor's own vibration pattern measured with phase correction off, at the speed where it is worst. It shows how much there is to correct. A motor far worse than its neighbour can point to a driver setting or a worn motor.</p>`},
 ph_working:{t:"1. Is it working?",h:`<p>From a verification run: each speed is driven several times with the correction off and on, interleaved so that warm-up and drift affect both alike. Comparing the two is the honest test of the correction.</p><p><b>What to expect.</b> A good calibration removes most of the motor's pattern at low and middle speeds. At high speed the pattern is small to begin with, and both readings sit near the measuring noise (shown as <i>at the noise floor</i>): no difference can be seen there, which is not a fault.</p><p>If a speed gets worse with correction on, run Phase: verify again before acting: single speeds vary between runs. If it stays worse, recalibrate.</p>`},
 ph_removed:{t:"Share of the motor's vibration removed",h:`<p>Per motor speed: how much of the motor's pattern the correction took away. 100 % would be all of it; 0 means no change; below 0 means worse. The thin line is the likely range given the repeats: where it is wide, the figure is uncertain.</p>`},
 ph_shakes:{t:"How much the motor shakes the toolhead",h:`<p>The size of the motor's pattern at each speed, without and with correction, in micrometres. The bars show where the pattern matters: usually most at low speed, small at high speed either way. A large percentage at a speed where both bars are tiny matters little on prints.</p>`},
-ph_vercard:{t:"Verification result",h:`<p>One motor's verification. The headline is the share of the motor's pattern removed over all measured speeds. Below it: by speed, the share removed and the size of the pattern with and without correction. <b>By harmonic</b> splits it up; <b>All vibration</b> shows everything the sensor felt, not only the motor's pattern.</p><p><i>Out of date</i> means the motor now uses tables from a later calibration than the ones this run measured.</p>`},
+ph_vercard:{t:"Verification result",h:`<p>One motor's verification. The headline is the share of the motor's pattern removed over all measured speeds. Below it: by speed, the share removed and the size of the pattern with and without correction. <b>By harmonic</b> splits it up; <b>All vibration</b> shows everything the sensor felt, not only the motor's pattern.</p><p><b>Likely between …</b> is the 95 % range of the headline. The same figure is worked out for each repeat of the test on its own, and the range comes from how much those differ (Student's t on a log scale, centred on the headline). Three repeats give a wide range; more repeats (the Repeats option of Phase: verify) narrow it. It says how sure the measurement is, not how the correction behaves on another day. It also cannot see below the measurement's own noise: where the corrected pattern is already down at that noise, the reading with the correction on cannot go lower, so the headline shows less reduction than there really is, and the range does not make up for that. Results from before 0.41.0 have no range.</p><p><b>Made worse</b> names a harmonic that is larger with the correction on than off in one direction, over all speeds together, by more than twice the scatter between the repeats (MotionCal's own limit). The range given with it is the change with that much scatter allowed either way, which is narrower than a 95 % range. With three repeats this rule names a harmonic that did not change at all about once in eleven, for each harmonic and direction it looks at, so run Phase: verify again first; if it stays, recalibrate. Where the table was built by an older MotionCal version the line says so. If that version built tables by other rules than today's (before 0.21.3) and the calibration's readings are still on the printer, the line names <code>MOTIONCAL_PHASE ACTION=REBUILD</code>, which builds the table again from the same readings by the current rules; for a later table that command would change nothing, and it is not named. <i>Not reduced</i> is the weaker finding: the table corrects that harmonic, yet less than a tenth of it went away, and the repeats do not say clearly whether it got better or worse.</p><p><i>Out of date</i> means the motor now uses tables from a later calibration than the ones this run measured.</p>`},
 ph_applied:{t:"2. At which speeds is it applied?",h:`<p>For each motor, the speeds where each harmonic is corrected. A solid bar is full strength; a fading bar is the correction being eased off. Where a bar stops, that harmonic is not corrected at higher speeds, usually because calibration could not measure it reliably there (it is small at speed anyway).</p><p><b>Restore the previous tables</b> undoes the last calibration if it made things worse; the current tables become the previous ones, so you can switch back.</p>`},
 ph_profile:{t:"A motor's tables",h:`<p>Which harmonics this motor corrects and over which speeds, from the calibration named at the top. <b>Table values</b> shows the size of the correction itself, in thousandths of a radian of the motor's electrical angle; dashed lines are the reverse direction. The 1st harmonic is often one steady value over all speeds: it comes from a constant offset between the motor's two coil currents.</p>`},
-ph_found:{t:"3. What did calibration find?",h:`<p>Calibration tries a correction for each harmonic at each speed, measures the result, and keeps it only where it is measurable, repeatable and actually helps. The grid shows what was kept and why the rest was not: <i>below noise</i> (too small to measure), <i>inconsistent probes</i> (repeats disagreed), <i>weak probe response</i> (the test correction barely changed anything).</p><p>A few gaps are normal. Many gaps at low speed can mean a loose sensor or a noisy toolhead.</p>`},
-ph_calcard:{t:"A motor's calibration",h:`<p>What calibration kept for this motor, speed by speed and harmonic by harmonic, and the size of the pattern before and after as calibration saw it. These figures come from single passes while calibrating; section 1 is the independent check.</p>`},
-ph_beforeafter:{t:"Before and after",h:`<p>All harmonics together, as calibration measured them on its single passes. Useful to see the shape; for the real effect use the verification in section 1.</p>`},
+ph_found:{t:"3. What did calibration find?",h:`<p>Calibration tries a correction for each harmonic at each speed, measures the result, and keeps it only where it is measurable, repeatable and actually helps. The grid shows what was kept and why the rest was not: <i>below noise</i> (too small to measure), <i>inconsistent probes</i> (the test passes disagreed with each other by more than their own scatter explains), <i>weak probe response</i> (the test correction barely changed anything).</p><p><b>²: measured twice.</b> Where the first four passes at a speed disagree on a harmonic of 0.5 µm or more (MotionCal's own limit), the baseline and the three test corrections are run once more in the same calibration, and the point is judged on all eight passes together. One odd pass then no longer costs the point. If the eight still disagree, the point stays uncorrected. This adds four passes at that speed, shared by both directions. Calibrations from before 0.41.0 have no such points.</p><p><b>Points that had to halve the harmonic.</b> The test passes of a point never agree exactly. Up to 0.40.3 a point was dropped when they missed one straight-line answer by more than two fixed limits. Since 0.41.0 it is not dropped for a miss that is within 2.5 times the scatter single passes are expected to show at that harmonic and frequency. A point that gets through only by that rule is less sure than the others, so more is asked of it: its correction is kept only if a measured pass with it leaves at most half of the harmonic (every other point: 80 % or less, or a reading down at the noise). Both figures are MotionCal's own choice. The line under the grid says how many such points there were and how many were kept; a cell's hover text gives the best pass and what was needed.</p><p><b>↔: the filled-in value was kept.</b> Between two measured speeds the table fills in the value from both of them. A point of the kinds above (measured twice, or let in for its scatter) that lies between two speeds with a good point of the same harmonic and direction is measured, but does not change the table: the filled-in value stays, as in MotionCal up to 0.40.3. On the recorded calibrations that value left less vibration than such a point's first answer in 28 of 35 cases, mostly by a little. Such a point is used only below the slowest or above the fastest good point, where there is nothing to fill in from. The hover text gives what the point's own correction left (measured) and what the filled-in value leaves (worked out from the point's readings; Phase: verify measures the table). At a speed where the frame resonates the filled-in value can leave clearly more than the point's own correction did; the two figures show it. The 1st harmonic is stored as one value for all speeds, so there every kept point counts as one reading.</p><p>A few gaps are normal. Many gaps at low speed can mean a loose sensor or a noisy toolhead.</p>`},
+ph_calcard:{t:"A motor's calibration",h:`<p>What calibration kept for this motor, speed by speed and harmonic by harmonic, and the size of the pattern before and after as calibration saw it. These figures come from single passes while calibrating; section 1 is the independent check.</p><p>A <b>²</b> in the grid marks a point that was measured twice; the line under the grid says how many there were and how many of them were corrected after the second look. A <b>↔</b> marks a point that was measured, but where the value filled in from the neighbouring speeds was kept (see "What did calibration find?").</p>`},
+ph_beforeafter:{t:"Before and after",h:`<p>All harmonics together, as calibration measured them on its single passes. Useful to see the shape; for the real effect use the verification in section 1. Where a filled-in value was kept (↔ in the grid), "after" is worked out from the point's readings, not measured.</p>`},
 ph_average:{t:"Average over all speeds",h:`<p>Per direction and harmonic: the average size of the pattern before and after correction, and the share removed.</p>`},
-ph_points:{t:"Every point",h:`<p>Each speed and direction: the pattern before→after for each harmonic, in micrometres, and the reason where a point was not kept.</p>`},
+ph_points:{t:"Every point",h:`<p>Each speed and direction: the pattern before→after for each harmonic, in micrometres, and the reason where a point was not kept. <i>Measured twice</i>: the first four passes disagreed, so that speed was run once more. <i>Filled-in value kept</i>: the point was measured, but the value filled in from the neighbouring speeds was kept. The figure after the arrow is what that value leaves, worked out from the point's readings; what the point's own correction left stands beside it. Where a correction was tried and not kept, the entry gives the best pass with a correction and what it had to reach (see "What did calibration find?").</p>`},
+sh_both:{t:"One answer from two sensors",h:`<p><b>What this card is.</b> This run recorded the axis with two sensors, for example an ADXL345 and the accelerometer of a probe. Each sensor has its own card above with its own recommendation, and the two need not agree: the sensors sit in different places on the toolhead and each sees the machine a little differently. This card gives one answer for both.</p>
+<p><b>How it is worked out.</b> MotionCal takes every row the sensor cards offer: each shaper type's fit from each recording, the firmware's own picks and the other rows of their full lists. A row is one shaper at one frequency. It is worked out again on both recordings by the installed firmware's own code, and at each sensor's main peak. The row then shows the worse of the two results: the larger firmware figure, the larger share left at a main peak, the lower max accel. Nothing is fitted anew and no third spectrum is made. <b>Every row on each sensor</b>, at the bottom of the card, shows the sensors' figures side by side.</p>
+<p><b>The recommendation</b> is made by the same rule as on a sensor's own card (see that card's help), applied to these worse-of-both figures. A shaper type now has a fit from each sensor; they count as two versions of the type, and of those that are good enough on both, the one with less smoothing is taken. On Kalico's bleeding-edge branch that comes to: of the fits that leave 5 % or less after a corner on both sensors (each with its own resonances), the one with the least smoothing; and <b>More robust</b> is the one of Kalico's own picks that does better on the sensor where it does worse. There one more thing counts: a fit that Kalico itself scores above 5 on either recording is not considered, because a resonance too broad to show as a peak does show in that score. The line under the table names the fits this left out. The 5 is MotionCal's own choice. On stock Klipper the firmware's figure is the share of vibration left and decides already, so nothing is left out there.</p>
+<p><b>One damping.</b> The printer takes one damping ratio per axis, so the shapers on this card are built with the mean of the sensors' dampings. A sensor's own card uses its own damping, which is why the same row can show slightly different smoothing or max accel there.</p>
+<p><b>When the sensors disagree.</b> The main peaks of the sensors are compared. A spectrum places a peak only to the nearest step, about 1.5 Hz, so one step apart means nothing. More than one and a half steps apart (about 2.3 Hz; MotionCal's own choice) gets a line on the card: the sensors may not be seeing the same resonance, and it is worth checking how each one is mounted before trusting either. When no row is good enough on both sensors the card says so; the sensor cards still show what suits each sensor alone.</p>
+<p><b>What it cannot tell.</b> “Left at main peak” looks at one resonance per sensor. A row can be good at both main peaks and still leave another peak that one sensor sees; a line under the table says so when that is more than 10 %. On Kalico's bleeding-edge branch “left after a corner” takes in every peak each sensor's sweep passed through, but not a broad resonance hidden under a sharp one. A row that Kalico scores much worse on one sensor than on the other is worth a look at that sensor's card. No sensor is the nozzle: this avoids a choice that suits one sensor and fails the other, it does not measure the print.</p>
+<p><b>Use…</b> opens “Change the input shaper” with this card's rows for the axis; <b>Use…</b> on a sensor's own card opens it with that sensor's rows. At the top of each axis the dialog has the choice <b>both sensors</b> or one of them, and shows the rows and the damping of the one chosen. The button at the top of the tab opens it on the card whose row you clicked last, or on both sensors when you clicked none. What is sent is what the dialog shows.</p>`},
 sh_axis:{t:"Reading an input shaper result",h:`<p><b>The graph.</b> Frequency across, the machine's response up. Ideally there is one clear peak: the toolhead ringing on its belts. Its frequency is what the shaper must cancel. The coloured lines show how much vibration each shaper leaves at each frequency.</p>
-<p><b>The table.</b> For each choice: the shaper type and frequency, the vibration it leaves (lower is better), the <i>smoothing</i> it adds (how much sharp corners are rounded; lower is better) and the highest acceleration that keeps smoothing acceptable. The table starts as a short list: the recommended rows only. <b>Show all shapers</b>, above the cards, adds the firmware's own pick, the choices by acceleration and every shaper type; <b>Show fewer</b> goes back. A row you chose from the full list stays in view. A result made before 0.40.2 has no recommendation and always shows its whole list.</p>
+<p><b>The table.</b> For each choice: the shaper type and frequency, the vibration it leaves over the whole spectrum (lower is better; on Kalico's bleeding-edge branch this column is the “Kalico score” instead, see below), how much of the main peak it leaves (results from 0.41.0 on; on that branch also “left after a corner”, all resonances together), the <i>smoothing</i> it adds (how much sharp corners are rounded; lower is better) and the highest acceleration that keeps smoothing acceptable. The table starts as a short list: the recommended rows only. <b>Show all shapers</b>, above the cards, adds the firmware's own pick, the choices by acceleration and every shaper type; <b>Show fewer</b> goes back. A row you chose from the full list stays in view. A result made before 0.40.2 has no recommendation and always shows its whole list.</p>
 ${SH_HELP}
-<p><b>Damping ratio</b> is how quickly the ringing dies away, read from the peak's width. On a Voron-style CoreXY it is usually 0.03–0.06. A much broader peak often means something loose or binding.</p>
+<p><b>Damping ratio</b> is how quickly the ringing dies away, read from the width of the main peak at half its height. The spectrum has a line width of its own, about 2 Hz, because it is made from stretches of about 0.65 s; that makes a narrow peak look wider than it is. MotionCal measures that line by giving the firmware's own spectrum code a pure tone, and takes it out. The value read straight off the spectrum is shown beside it; it is what versions before 0.41.0 reported, 2 to 20 % higher on the eight recordings this was checked on. A peak narrower than the line itself is “too narrow to measure well”: the plain value is kept, and the real damping is lower than shown. The damping is the damping_ratio line of the config lines below. On a Voron-style CoreXY it is usually 0.03–0.06. A much broader peak often means something loose or binding.</p>
+<p><b>Peaks above the swept range.</b> The fit looks at frequencies up to 1.5 times the top of the sweep, as the firmware's own does, but nothing up there was shaken. A peak there is listed as “above the swept range, not shaken”, gets no marker on the graph and is not taken as the main peak while there is one inside the sweep. The same goes for a bump in the last bin or so under the top of the sweep (about 2 Hz): the response may still have been rising when the sweep stopped, and the end of the sweep then cuts it into something that looks like a peak. It is listed as “at the end of the swept range, may still be rising”, and a warning says to run the test with a higher top frequency.</p>
 <p><b>Shapes worth knowing</b> (rules of thumb, not certainties):</p><ul>
 <li><b>Two peaks of similar height</b> close together: often unequal belt tension or a loose toolhead part. Check the belt test.</li>
 <li><b>Low-frequency humps</b> (below about 25 Hz): something not moving freely (binding, a belt riding on an idler's flange, dry rails), or the printer rocking on its table. Try it on the floor.</li>
@@ -1735,8 +2127,12 @@ ${SH_HELP}
 <li><b>A spike near 100 Hz</b> in both the X test and the belt test: a worn or pitted X rail has done this.</li>
 <li><b>Ragged noise everywhere</b>: fans running, a loose sensor, or a cable tugging the toolhead.</li></ul>
 <p>The graph can be wrong too, for example with a loosely mounted sensor. When a result looks odd, a test print settles it.</p>`},
-be_sensors:{t:"The sensors side by side",h:`<p>When more than one accelerometer recorded the same belt test, each gives its own rating. They felt the same motion, so a difference between them comes from where and how each is mounted, not from the belts. Neither is the "true" one.</p><p>Same rating: trust it. Different ratings: the result is borderline. If only one sensor sees the runs disagree, look at that sensor's mount first.</p>`},
-be_result:{t:"Reading a belt result",h:`<p><b>The rating</b> (Excellent, Good, Acceptable, Potential issue, Likely issue, Issue detected) comes from a fixed set of scoring rules (written out in the release notes, docs/release-notes.md). <b>Shape similarity</b> is how closely the two belts' curves match, 100 % being identical. <b>How the score comes about</b> shows the arithmetic: similarity, reduced when one belt responds much more strongly over a stretch of frequencies, scaled when there are more than two peak pairs, and less a penalty for each peak found on one belt only.</p>
+be_sensors:{t:"The sensors side by side",h:`<p>When more than one accelerometer recorded the same belt test, each gives its own rating. They felt the same motion, so a difference between them comes from where and how each is mounted, not from the belts. Neither is the "true" one.</p><p>Same rating: trust it. Different ratings: the result is borderline. If only one sensor sees the runs disagree, look at that sensor's mount first.</p><p>One exception: when a sweep was recorded twice because samples were lost, each sensor keeps the recording that lost less, so two sensors can have been judged on different recordings. The line under the table then says so, and a difference can come from the recordings as well.</p>`},
+be_result:{t:"Reading a belt result",h:`<p><b>The rating</b> (Excellent, Good, Acceptable, Potential issue, Likely issue, Issue detected) comes from a fixed set of scoring rules (written out in the release notes, docs/release-notes.md). <b>Shape similarity</b> is how closely the two belts' curves match, 100 % being identical. <b>How the score comes about</b> shows the arithmetic: similarity, times a level factor (below), scaled when there are more than two peak pairs, and less a penalty for each peak found on one belt only.</p>
+<p><b>Level.</b> The line that starts with <i>Level</i> says whether one belt's path responds more strongly than the other over a 30 Hz stretch, and by how much (up to 1.25× counts as matched). This is always shown. A level difference by itself is <b>not a tension reading</b>: belt tension moves a peak's frequency, so one path can respond more strongly with both belts at the same tension (the sensor's position, the belt paths, a part that only one diagonal excites). It does lower the score, by the factor marked <i>level difference</i> in the arithmetic: that is Wobblescope's rule, and MotionCal follows it so that both tools rate a recording the same way.</p>
+<p><b>Without the level difference.</b> When a level difference lowered the score, this line shows the same score with that factor left out. It is a second figure to compare with, not a better one: nothing in the test says which of the two describes your belts. If they are far apart, look at the peak pairs, because a frequency difference is what tension changes.</p>
+<p><b>Read finer.</b> The spectrum has a point about every 1.5 Hz, and <i>A Hz</i>, <i>B Hz</i> and <i>Δ Hz</i> in the table are each peak's highest point. <i>Δ Hz read finer</i> places each peak between the points (the top of a curve through the highest point and its two neighbours). It is shown only and does not enter the score; the <i>Level</i> line uses it to say whether the peaks line up. On test signals with peaks up to 6 Hz apart it is right within 0.1 Hz; on a peak with a flat top it takes the middle, so there it is less certain. On real recordings two runs of the same belts read the same peak within 0.2 Hz half the time and up to 0.9 Hz apart at worst, which is why up to 1 Hz counts as lined up (MotionCal's own choice). A belt's frequency goes with the square root of its tension, so 1 Hz is a tension difference of about 3.4 % on a 60 Hz peak and 1.8 % at 110 Hz.</p>
+<p><b>What this cannot tell.</b> Read the rating as a comparison between your own tests, not as a measurement of tension.</p>
 <p><b>The curves.</b> Belt A is the +X−Y diagonal, belt B the +X+Y. Numbered lines mark matching peaks on the two belts. <b>Peak pairs</b> lists them: the frequency difference shows a tension difference (under about 3 Hz is fine); the height difference matters less.</p>
 <p><b>Two runs of each belt.</b> The test sweeps each belt twice. If the two runs of a belt match, the rating comes from their average. If they do not, there is no rating (<i>Runs disagree</i>): the machine responded differently from one run to the next with nothing changed, which points to something loose (toolhead, sensor mount, gantry) rather than to tension.</p>
 <p><b>What to do.</b> Tighten the looser belt (the one with the lower peak frequency) in small steps and test again. Before chasing tension, check that both belts run square on their idlers and that the toolhead's screws are tight. Several small peaks are not a problem by themselves; the belt test is mainly a relative-tension check, and the axis test confirms an issue.</p>`},
@@ -1745,8 +2141,20 @@ be_calc:{t:"Belt tension calculator",h:`<p>A belt span vibrates like a guitar st
 <p><b>Getting a good reading:</b> motors off; move the toolhead so the span is the length you use each time; pluck gently near the middle; ignore readings that jump (a harmonic). Take three and use the one that repeats.</p>
 <p><b>Targets.</b> Use your printer's own figure where it gives one: Voron, for example, asks for about 110 Hz over a 150 mm span on 6 mm belts, which is about 2 lbf. What matters most on a CoreXY is that both belts match.</p>
 <p><b>Accuracy.</b> The belt's weight per metre differs between brands; 6 mm GT2 is taken as 8.3 g/m (it reproduces Voron's figure) and 9 mm as 1.5 times that. For your own belt, weigh a metre of it and choose <i>Other</i>.</p>`},
-vi_chip:{t:"Reading the vibrations map",h:`<p>Speed across, direction of travel up (0° is along X, 90° along Y). Each cell's colour is how strongly the toolhead vibrates at steady speed; hover for the number. Bright vertical bands are speeds rough in every direction, usually a motor resonance; a bright row is a direction with a problem on its path.</p>
-<p>Choose print speeds in dark areas, especially for outer walls. If the run measured with phase correction off and on, switch between them to see the difference.</p>`},
+vi_chip:{t:"Reading the vibrations map",h:`<p>Speed across, direction of travel up (0° is along X, 90° along Y). Each cell's colour is how strongly the toolhead vibrates at steady speed; hover for the number. A bright vertical band is a speed that is rough in every direction; a bright row is a direction with a problem on its path; a motor that is rough at one speed shows as a bright patch on its own direction and again, at a 1.41 times higher speed, between the motor directions.</p>
+<p>Choose print speeds in dark areas, especially for outer walls. If the run measured with phase correction off and on, switch between them to see the difference.</p>
+<p><b>The chart under the map</b> has one line for each measured direction (with more than four directions, the worst of them at each speed). These are the curves the speeds to avoid are found on; nothing is smoothed.</p>
+<p><b>One yardstick.</b> Everything the card advises is judged on the worst measured direction at each speed, against one line: the <b>quiet level</b>. It is the lowest value of that curve plus 30 % of its span, and the span is taken without the peaks, so that one large peak does not make every other speed look quiet. It is never under 1 + 4 times the scatter times the lowest value: speeds that cannot be told from the quietest are quiet too. So a speed to avoid is always rougher, on the worst direction, than any speed inside a quiet range.</p>
+<p><b>Peaks.</b> A speed is a peak when it lies inside the tested range, on a measured direction's own curve, and stands at least 1.5 times above the level around it, by more than 4 times the pass-to-pass scatter, and in every pass. "The level around it" is taken on each side from the speeds between the peak and the next higher speed (their middle value); the higher side counts. On a curve that rises anyway, the nearest three speeds are used instead, so that a bump is measured against the speeds just beside it; where three speeds or fewer decide, the margin is 5 times the scatter. A steep front followed by a slow fall is a peak too: when a speed stands at least 2 times above the three speeds before it, the side after it only has to come down clear of the scatter. Next to an end of the range, where only one speed lies beyond, being clear of the scatter is enough on that side. Neighbouring speeds that are as high as the peak within the scatter belong to it ("Rough from … to …"). These limits are MotionCal's own choice.</p>
+<p><b>Speeds to avoid</b> are the peaks above the quiet level. <b>Small peaks</b> are peaks at or under it: a narrow bump, but the toolhead still shakes less there than at speeds the card does not call quiet. They are named, not warned about, and may lie inside a quiet range. A broad rough stretch, many speeds wide, is not a peak: it shows in the chart and by the quiet ranges leaving it out, not in the list.</p>
+<p>Each line says where the peak was measured, which motor turns there and how fast, how far it stands out, and where else that motor turns just as fast. On a CoreXY printer a diagonal move is driven by one motor alone, which then runs 1.41 times as fast as the toolhead; a move along X or Y uses both motors at the toolhead's speed. So a motor that is rough at one speed shows on its diagonal at one toolhead speed and along X and Y at a speed 1.41 times higher. When that speed lies outside the tested range, the line says so. That other speed is arithmetic: <b>(not measured)</b> means the test did not run in that direction, so nothing was seen there either way; <b>(seen there too)</b> means a peak was found there, and it is not listed a second time. With more directions measured, a peak that is the same motor at the same motor speed is noted in the same line ("Seen again at …"), so one rough motor speed gives one entry. On other printers each motor drives its own axis, and the same motor speed is reached 1.41 times faster on a diagonal.</p>
+<p><b>Still rising.</b> A curve that is highest at the top of the tested range and still climbing there has not shown where it peaks, so the top speed is not called a speed to avoid. Raise the end speed and test again to see. "Still climbing" means that a straight line through the second half of the tested speeds rises by more than twice the scatter and through the last third by more than the scatter, or that the last speed alone stands clear of the three before it; a level stretch that was reached earlier is not reported. The same holds at the lowest speed tested. These limits are MotionCal's own choice.</p>
+<p><b>Not clear in every pass.</b> Every speed is run twice, out and back. A peak counts only when each of its passes, on its own, stands at least half of the required margin above the level around it (1.25 times when the margin is 1.5). A speed where the mean does and one pass does not is named and not counted, and is kept out of the quiet ranges. When no speed has two passes, the card says so: no pass could be checked against a repeat, and the list is less certain.</p>
+<p><b>Pass-to-pass scatter.</b> The typical difference between the passes at one speed (the median over all speeds and directions, as a share of their mean). A peak has to stand clear of it. It holds whatever differs between two runs of the same speed: the test's noise and anything on the machine that does not repeat. When no speed has two passes, 15 % is assumed and the card says "assumed" (MotionCal's own choice, the upper end of what its test printers showed).</p>
+<p><b>Out and back.</b> The two passes at a speed run in opposite directions. When the back pass reads higher (or lower) than the out pass at three quarters or more of a direction's speeds, that is a steady difference of the machine, not scatter: its typical size is shown (back pass as a multiple of the out pass) and taken out before the scatter is worked out. Otherwise the line says "no steady difference". At least 8 speeds with two passes are needed (MotionCal's own choice).</p>
+<p><b>Quiet speed ranges</b> are stretches of at least two tested speeds at or under the quiet level on the worst measured direction. A range never holds, begins or ends on a speed to avoid, a neighbour as high as one within the scatter, a speed not clear in every pass, or an end that is still rising. A stretch of just two tested speeds with a speed to avoid directly on both sides is not offered. This test counts vibration up to 1000 Hz. Where a third or more of a speed's vibration lies above that, the speed is not called quiet either if it is above the quiet level with that part counted too; the card names such speeds. When there is no range, the card gives the reason. <b>Good angle ranges</b> use the 30 % rule on the map, so every angle other than the measured ones is computed from the motors' profiles, not measured.</p>
+<p><b>Motor strongest tone / motor resonance.</b> The frequency at which that motor's direction vibrates most over all speeds. The spectrum for this is taken over the whole steady part of each pass. A line narrower than two steps of that spectrum (about 4 Hz with the usual half-second passes; the limit is MotionCal's own choice) is a <b>tone</b>: most often the tone the motor makes at one speed, not a resonance of the machine. The row then reads "strongest tone", names the speed when more than half of it comes from one speed, and gives no damping. A line wide enough to measure is a <b>resonance</b>, with its damping from its width at half power after the widening that the analysis itself adds is removed; that figure is good to about a quarter of its value. Take either as a pointer, not a tuning value: a second sensor on the same moves can pick another line as the strongest.</p>
+<p><b>What this cannot tell.</b> Only the measured directions and the tested speeds are data: a narrow peak between two tested speeds, or anything outside the tested range, is not seen. Vibration above the counted frequency range (1000 Hz) is not in the figures. With one pass per speed nothing can be checked against a repeat. A speed to avoid says where the toolhead shakes most at steady speed, not why.</p>`},
 hi_runs:{t:"Runs",h:`<p>Every run with what it measured and its headline result. <b>Report</b> opens the full report; <b>zip</b> downloads all its raw data, which is what to share when asking for help. Choose two measurement runs at the top to compare them.</p>`},
 hi_compare:{t:"Comparisons",h:`<p>Reports comparing two runs, made with the Compare button. Each shows both runs' results side by side.</p>`},
 hi_report:{t:"Report",h:`<p>The selected report, shown here. It holds every figure and chart of the run and can be printed or saved from its own page.</p>`},
@@ -1836,10 +2244,10 @@ aac:"The acceleration of the axes map test's moves: high enough for the sensor t
 tv:"The speed between tests and test points.",
 vsz:"The longest move the vibrations test makes. Longer gives more steady-speed time at high speed but needs more room.",
 vac:"The acceleration used to reach each speed. It does not count in the result; only the steady-speed part is measured.",
-v0:"The lowest speed measured.",
-v1:"The highest speed measured.",
+v0:"The lowest speed measured. If a result says the vibration is rising toward the bottom of the tested range, lower this and test again.",
+v1:"The highest speed measured. If a result says the vibration is still rising at the top of the tested range, raise this and test again.",
 vst:"The gap between measured speeds. Smaller finds narrow resonances but takes longer.",
-vang:"How many directions are measured. More directions give a finer map and take longer.",
+vang:"How many directions are measured. Each one is driven back and forth. More directions give a finer map and take longer: the time grows with the number of directions, so 4 take about twice as long as 2.",
 pch:"Which accelerometer phase calibration listens with. One with a firm mount close to the nozzle works best; the same one should be used for verification.",
 vch:"Which accelerometer verification listens with. Empty: the one calibration used.",
 phm:"Which parts of the motor's pattern to correct: the 1st, 2nd and 4th harmonic. All three is the usual choice.",
@@ -1870,13 +2278,14 @@ l_tol:"How far the motors may be off after homing again before it counts as lost
 l_len:"Length of the stress strokes. They run in the middle of the bed with at least 40 mm to spare on every side.",
 tag:"A short label for this run (letters, digits, _.-), such as hot or cold. The Trends card compares tagged runs.",
 sh_list:SH_HELP,
+capture:CAP_HELP,
 };
 /* test dialogs */
 const AH={
 home:"Homes all axes (G28). Every moving test needs it.",
 acc:"Five seconds with the toolhead still: checks that each accelerometer answers, how many samples a second it sends, and that it reads gravity correctly. Run it first on a new setup or after changing a sensor.",
 axes:"Moves the toolhead briefly along X, Y and Z and checks that the sensor's directions match the printer's. If they do not, it tells you the axes_map line to add.",
-pcal:"Drives each motor through a range of speeds, tries small corrections and keeps those that measurably reduce the motor's vibration pattern. It then saves them as the motor's tables and switches them on. Run Phase: verify afterwards.",
+pcal:"Drives each motor through a range of speeds, tries small corrections and keeps those that measurably reduce the motor's vibration pattern. It then saves them as the motor's tables and switches them on. A speed where the test passes disagree on a harmonic of 0.5 µm or more is measured once more, which adds four passes at that speed; the console says when it happens. On the recordings this was checked against (19 motor runs of 11 calibrations), that was 0 to 3 speeds per motor and under a minute; if it happened at every speed it would add four to five minutes per motor. Run Phase: verify afterwards.",
 pver:"The independent check: each speed is driven with the correction off and on, in turn, several times, and the motor's vibration compared. Nothing is changed.",
 sh:"Shakes the toolhead along X and Y through a range of frequencies and finds the ringing frequency of each axis. You then choose a shaper on the Input shaper tab.",
 belts:"Shakes the toolhead along each belt's diagonal (one motor at a time), twice each, and compares the two belts. About 9 minutes with the defaults.",
@@ -2369,7 +2778,7 @@ async function renderDrivers(){const t=$("t-drivers"),seq=++drvSeq;
     ${d.order.length?"":`<p class="warn">No motor with a TMC driver that MotionCal can read was found.</p>`}
     ${(d.others||[]).length?`<p class="small muted" style="margin:0 0 6px">No TMC driver to read on: ${esc(d.others.join(", "))}. These motors can still be measured.</p>`:""}${exdIntro(d)}
     ${anyCool?`<label class="small"><input type="checkbox" id="drvKeepCool" ${keep?"checked":""}> Keep CoolStep on the motors where it is active now (MotionCal's proposal switches it off otherwise)</label>`:""}
-    ${anyHyst?`<label class="small" style="display:block;margin-top:4px"><input type="checkbox" id="drvHyst" ${drvHyst?"checked":""}> TMC2660 drivers: also set the hysteresis from the datasheet's lower-limit formula <span class="muted">(off by default: it is a starting point for the measured driver test, not a measured optimum)</span></label>`:""}</div>`+rs.map(drvCard).join("");
+    ${anyHyst?`<label class="small" style="display:block;margin-top:4px"><input type="checkbox" id="drvHyst" ${drvHyst?"checked":""}> TMC2660 drivers: also set the hysteresis from the datasheet's lower-limit formula <span class="muted">(off by default: it is a starting point for the measured driver test, not a measured optimum)</span></label>`:""}</div>`+drvPair(d)+rs.map(drvCard).join("");
   const kc=$("drvKeepCool");if(kc)kc.onchange=()=>{drvCool=kc.checked;renderDrivers()};
   const hy=$("drvHyst");if(hy)hy.onchange=()=>{drvHyst=hy.checked;renderDrivers()};
   t.querySelectorAll("[data-drv-use]").forEach(b=>b.onclick=()=>drvUse(b.dataset.drvUse));
@@ -2408,6 +2817,21 @@ setInterval(()=>{if(tab!=="drivers"||document.hidden||!S||$("xsDlg").open)return
   const sig=JSON.stringify([(S.waiting||[]).map(x=>x.key+"|"+x.title),S.cfg_last?[S.cfg_last.req,S.cfg_last.state]:0,ready()]);
   if(sig!==drvSig){const first=drvSig==="";drvSig=sig;if(!first)renderDrivers()}},1500);
 /* [js:drivers] */
+/* ---- CoreXY (0.41.0): the X and Y motors' drivers against each other. The report carries `pair` only on
+   CoreXY (motioncal/driver_report.py, pair_differences); a card is shown only when something differs. ---- */
+HELP.sweep_map=SWM_HELP;
+Object.assign(HELP,{
+drv_pair:{t:"The CoreXY motors' drivers differ",h:`<p>On a CoreXY printer <b>both motors drive both axes</b>. A move along X or Y turns the two motors together; a diagonal move turns one of them alone. So the two motors should be driven the same way.</p>
+<p>This card appears when their drivers are <b>not</b> set alike. It compares the driver type, the run current, the microsteps, interpolation, the chopper mode (SpreadCycle or StealthChop, and StealthChop's speed limit where it is on) and the chopper timing (toff, tbl, hstrt, hend, tpfd), as the drivers hold them right now. On a printer with four X/Y motors (AWD) all four are compared. Run currents less than 0.01 A apart count as the same (MotionCal's own choice). A setting that one of the drivers does not have is left out.</p>
+<p><b>Why it matters.</b> Motors that are driven differently pull and vibrate differently. The two diagonals then stop behaving alike, and a difference between belt A and belt B in the belt test, or between the two motors in the vibrations test, can come from the drivers instead of the belts or the mechanics.</p>
+<p><b>What to do.</b> Unless you set them differently on purpose, give both the same values in printer.cfg (the <code>[tmc… stepper_x]</code> and <code>[tmc… stepper_y]</code> sections, and <code>microsteps</code> in <code>[stepper_x]</code> and <code>[stepper_y]</code>). With the TMC Autotune plugin, check that both motors have the same <code>motor</code> and tuning goal. This check only compares; it does not say which of the two values is the better one, and it changes nothing.</p>
+<p>On a Cartesian printer each motor drives its own axis, so different settings are normal and this check is not made.</p>`}});
+function drvPair(d){const p=d&&d.pair;if(!p||p.level!=="warn"||!(p.differences||[]).length)return "";
+  const ms=p.motors||[];
+  return `<div class="card drv-pair" id="drvPair" data-help="drv_pair"><h2><span class="pill warn">Warning</span> ${esc(p.title||"The CoreXY motors' drivers are set differently")}</h2>
+    ${tbl(["What differs"].concat(ms),p.differences.map(x=>[esc(x.what.charAt(0).toUpperCase()+x.what.slice(1))].concat(ms.map(m=>`<b>${esc((x.values||{})[m]==null?"–":x.values[m])}</b>`))))}
+    <p class="small" style="white-space:normal;margin:8px 0 0">${esc(p.why||"")}</p>
+    ${(p.not_compared||[]).length?`<p class="small muted" style="margin:6px 0 0">Not compared (no TMC driver MotionCal can read): ${esc(p.not_compared.join(", "))}.</p>`:""}</div>`}
 /* ---- motor picker (0.40.0): fills every <div id="motPicker" data-stepper="…"> the Drivers view leaves.
    data-motor on that div (optional) names the list motor in use now. The list and the check of typed-in
    values come from the printer (motioncal/motors.py); choosing sends the web command driver_motor. ---- */
@@ -2945,7 +3369,7 @@ setInterval(()=>{if(tab!=="homing"||document.hidden||!S)return;homFormCheck();if
    ringing, and the label about where the tower had been printed and the card's two pills are gone. */
 const TWR_ROMAN=["","I","II","III"],TWR_MAX=3,TWR_REF=6,TWR_H=60,TWR_FAINT=0.03,TWR_CLEAR=0.05;
 let twrForm=null,twrFormFor=null,twrPlanC=null,twrPlanAt=0,twrSel={x:null,y:null},twrSelFor=null;
-let twrKeep={},twrShowAt=0;      /* ticks per run (they outlive the dialog); when the card was last asked into view */
+let twrKeep={},twrSrc={},twrShowAt=0;      /* ticks per run (they outlive the dialog); when the card was last asked into view */
 Object.assign(FH,{
  twr_box:"A shaper test recommends a shaper from measurements, but you only see what it does to a print by printing. This writes one test print that uses a different pair of shapers in each band, so you can compare them side by side on one part.<br><br>Tick up to three rows per axis in the <b>Tower</b> column. Band I uses the first tick of X and the first tick of Y, band II the second, band III the third. If one axis has fewer ticks, its last one repeats; an axis with no ticks keeps the shaper in use now. The bottom 6 mm are printed with the shaper off, as a reference.<br><br>The print uses one acceleration for all bands and switches pressure advance off, so that only the shaper differs. Your shaper, pressure advance and limits are put back when the print ends or is cancelled. This is optional: the three buttons below work without it.",
  twr_material:"Temperatures and part fan for the test print. The presets are starting points: PLA 220 / 60 with the fan at 100 %, PETG 250 / 70 at 50 %, ASA / ABS 265 / 100 at 30 %. Change any value, or choose Custom and type your own. A value above the max_temp in your config is refused.",
@@ -2974,15 +3398,16 @@ function twrBandNotes(st){const out=[],X=twrOpts(st,"X"),Y=twrOpts(st,"Y"),n=Mat
     else if(L.length<n)out.push(`${ax} has ${L.length} ticked row${L.length===1?"":"s"} for ${n} bands, so its last one repeats.`)});return out}
 function twrStack(L){return `<div class="twr-stack">${L.map(b=>`<div class="twr-band b${b.ref?0:b.n}" style="min-height:${b.ref?24:42}px"><span class="z">${b.z?`${(+b.z[0]).toFixed(1)} to ${(+b.z[1]).toFixed(1)} mm`:""}</span><span class="n">${b.ref?"Reference":"Band "+TWR_ROMAN[b.n]}${twrTicks(b.ref?0:b.n)}</span><span class="s">${b.ref?"no shaper":`X ${twrSh(b.x)}<br>Y ${twrSh(b.y)}`}</span></div>`).join("")}</div>`}
 /* the tick column: called by offerShaper once its rows exist */
-function twrAttach(st){const kept=twrKeep[st.runId]||{},had=ax=>(kept[ax]||[]).filter(id=>st.axes[ax]&&st.axes[ax].O.some(q=>q.id===id)).slice(0,TWR_MAX);
+function twrAttach(st){const kept=twrKeep[st.runId]||{},from=twrSrc[st.runId],had=ax=>(from&&st.axes[ax]&&from[ax]!==st.axes[ax].t.chip?[]:kept[ax]||[]).filter(id=>st.axes[ax]&&st.axes[ax].O.some(q=>q.id===id)).slice(0,TWR_MAX);
   st.twr={X:had("X"),Y:had("Y")};st.twrMsg="";          /* the ticks of this run come back when the dialog is opened again */
-  document.querySelectorAll("#shRows td[data-twr]").forEach(td=>{const [ax,id]=td.dataset.twr.split("|");
+  document.querySelectorAll("#shRows td[data-twr]").forEach(td=>{const [ax,id]=td.dataset.twr.split("|");if(td.firstElementChild)return;      /* the other axis' cells have theirs already */
     const b=el("button","twr-t");b.type="button";b.title="Compare this one on the tower print";b.setAttribute("aria-pressed","false");b.setAttribute("aria-label","Tower print: "+ax+" row");
     b.onclick=e=>{e.stopPropagation();twrToggle(st,ax,id)};b.onkeydown=e=>e.stopPropagation();td.onclick=e=>e.stopPropagation();td.appendChild(b)});
   twrRefresh(st)}
 function twrToggle(st,ax,id){const L=st.twr[ax],i=L.indexOf(id);st.twrMsg="";
   if(i>=0)L.splice(i,1);else if(L.length>=TWR_MAX)st.twrMsg=`Three rows per axis at most. Untick one on ${ax} first.`;else L.push(id);
-  twrKeep[st.runId]={X:st.twr.X.slice(),Y:st.twr.Y.slice()};twrRefresh(st)}
+  const src={};Object.keys(st.axes).forEach(k=>src[k]=st.axes[k].t.chip);      /* whose rows the ticks are on */
+  twrKeep[st.runId]={X:st.twr.X.slice(),Y:st.twr.Y.slice()};twrSrc[st.runId]=src;twrRefresh(st)}
 function twrRefresh(st){const box=$("twrBox");if(!box)return;
   document.querySelectorAll("#shRows td[data-twr]").forEach(td=>{const [ax,id]=td.dataset.twr.split("|"),i=st.twr[ax].indexOf(id),b=td.firstElementChild;if(!b)return;
     b.textContent=i>=0?String(i+1):"";b.setAttribute("aria-pressed",i>=0?"true":"false")});

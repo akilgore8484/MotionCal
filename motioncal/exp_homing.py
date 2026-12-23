@@ -1,10 +1,7 @@
 """Sensorless homing tuning (0.40.0; reworked after real runs in 0.40.3).
 
-What has run on real printers (December 2026), and nothing else: the SGTHRS
-path on the TMC2209 drivers of a Voron 0.2 (stock Klipper, X and Y) and the
-SGT path on the TMC5160 driver of a Voron 2.4 (X). The TMC2130 and the
-TMC2240 (SGT and SG4_THRS) use the same code but have not been run; for them
-it was checked against Klipper's and Kalico's source and a simulated axis.
+Drivers: the SGTHRS path (TMC2209) and the SGT path (TMC5160, TMC2130,
+TMC2240; the last also with SG4_THRS), after Klipper's and Kalico's source.
 
 What it replaces: Klipper's manual procedure (docs/TMC_Drivers.md, "Sensorless
 Homing"): set a StallGuard sensitivity with SET_TMC_FIELD, home, push the

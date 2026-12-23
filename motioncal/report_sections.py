@@ -8,6 +8,7 @@ correction off and on).
 
 from .report import chart, esc, fmt, table
 from . import shaper_pick
+from .analysis import vibrations as _vib
 
 
 def _pct(x, nd=0):
@@ -81,6 +82,20 @@ def health_notes(h):
     return "<span class='%s'>%s</span>" % (cls, esc("; ".join(h["notes"])))
 
 
+def capture_lines(r):
+    """0.41.0: the plain lines of an input shaper or belt result about lost
+    samples (a sweep recorded twice; a recording that still has a gap).
+    Results from earlier versions have none: nothing is written."""
+    out = []
+    for n in r.get("capture_notes") or []:
+        # a warning when the recording that was used lost samples itself;
+        # plain information when the second recording was complete
+        lost = "read the result with care" in str(n)
+        out.append("<p class='%s' data-capture>%s.</p>" % (
+            "warn" if lost else "sub", esc(str(n).rstrip("."))))
+    return "".join(out)
+
+
 # -- axes map ------------------------------------------------------------------------
 def sec_axes(res):
     ax = res.get("axes")
@@ -90,7 +105,9 @@ def sec_axes(res):
     for chip, a in ax.items():
         if a.get("result") != "ok":
             p.append("<p><b class='warn'>%s</b>: %s %s</p>" % (
-                esc(chip), esc(a.get("result")), esc(a.get("reason", ""))))
+                esc(chip), esc(a.get("result")), esc(a.get("reason", ""))
+                if not a.get("advice") else       # 0.41.0 and later
+                "(%s). %s" % (esc(a.get("reason")), esc(a["advice"]))))
         else:
             ok = not a.get("change_needed")
             p.append("<p><b class='%s'>%s</b>: %s</p>" % (
@@ -113,22 +130,251 @@ def sec_axes(res):
                      esc(a.get("noise_verdict")), a.get("noise_rms") or 0,
                      100 * (a.get("noise_ratio") or 0),
                      " ".join(esc(w) for w in a.get("warnings", []))))
+        tl = a.get("tilt")              # 0.41.0 and later, information only
+        if tl and tl.get("text"):
+            p.append("<p class='sub' data-tilt>Mounting %s. %s Read from the X "
+                     "and Y moves (speeding up against braking, out and "
+                     "back); gravity is not used, because a chip's own "
+                     "resting offset looks like tilt. The ± is the least the "
+                     "reading can be off (a toolhead that rocks while it "
+                     "speeds up and brakes reads as tilt), not a promise. "
+                     "This does not change the axes_map.</p>" % (
+                         esc(tl["text"]),
+                         "Every reading is within its ±: square as far as "
+                         "this test can tell." if tl.get("square") else
+                         "At most %.0f %% of one axis' motion shows on "
+                         "another." % (100 * (tl.get("share") or 0))))
+            if tl.get("note"):
+                p.append("<p class='warn'>%s.</p>" % esc(
+                    tl["note"][:1].upper() + tl["note"][1:]))
         p.append("<p class='sub'>Capture: %s</p>" % health_notes(a.get("health")))
     return "".join(p)
 
 
 # -- input shaper ----------------------------------------------------------------------
-def _shaper_table(rows, highlight=None):
+def _shaper_peak(t, rows=None):
+    """0.41.0: whether a shaper result carries what each row leaves at the
+    main peak (results analysed earlier do not; the column is left out)."""
+    rows = t.get("options") if rows is None else rows
+    return bool(t.get("at_peak")) and any(
+        r.get("at_peak_pct") is not None for r in rows or [])
+
+
+def _shaper_damping(t):
+    """The damping sentence of one shaper result, for any version's result."""
+    d = t.get("damping_detail") or {}
+    z = fmt(t.get("damping"), 3)
+    if d.get("resolved") is True and t.get("damping_raw") is not None:
+        how = ("from the peak's half-height width with the spectrum's own "
+               "line width taken out; read straight off the spectrum: %s"
+               % fmt(t["damping_raw"], 3))
+    elif d.get("resolved") is False:
+        return ("Damping ratio %s or less (the peak is too narrow to measure "
+                "well: narrower than the spectrum's own line)" % z)
+    else:
+        how = "half-height width"
+    return "Damping ratio %s (%s)" % (z, how)
+
+
+def _shaper_corner(t):
+    """0.41.0: what the column "left after a corner" is, with the resonances
+    it was worked out from; "" for a result without it."""
+    ac = t.get("after_corner")
+    if not ac:
+        return ""
+
+    def peaks(ps):
+        return ", ".join("%.1f Hz %.0f %%" % (p["freq"], 100. * p["weight"])
+                         for p in ps)
+    if ac.get("sensors"):
+        listed = "; ".join("%s: %s" % (q["chip"], peaks(q["peaks"]))
+                           for q in ac["sensors"])
+    else:
+        listed = peaks(ac.get("peaks") or [])
+    return (
+        " &ldquo;Left after a corner&rdquo; is MotionCal's own too: what a "
+        "shaper leaves of all the resonances the sweep passed through "
+        "together, each counted by how much of the ringing after a corner it "
+        "makes (worked out from the peak's height, frequency and damping). "
+        "Here: %s. It cannot see a broad resonance hidden under a sharp one, "
+        "a low one too small to be a peak in the graph, anything outside the "
+        "sweep, or resonances that act on each other." % esc(listed))
+
+
+def _shaper_extra(t):
+    """0.41.0: the lines beside a recommendation (another resonance the row
+    leaves, the setting the printer had, ...), any firmware."""
+    out = ["<p class='sub' data-shextra>%s</p>" % esc(n)
+           for n in shaper_pick.extra_lines(t)]
+    if (t.get("recommend") or {}).get("other_peak"):
+        out.append("<p class='sub'>A resonance is named here when more than "
+                   "%g %% of it is left (MotionCal's own limit); that changes "
+                   "no recommendation.</p>" % shaper_pick.OTHER_PEAK_PCT)
+    if t.get("figure_unknown"):
+        out.append("<p class='warn'>%s</p>" % esc(shaper_pick.UNKNOWN_FIGURE))
+    return "".join(out)
+
+
+def _shaper_least(t, rr, why):
+    """0.41.0: the paragraph under the table of a result whose firmware
+    figure is a score (Kalico bleeding edge): what the two columns are and
+    the rule MotionCal uses there, with its own figures named as such."""
+    who = shaper_pick.figure_who(t)
+    pk = rr.get("peak") or {}
+    at = (t.get("at_peak") or {}).get("freq")
+    there = shaper_pick.left_words(t)
+    return (
+        "<p class='sub'>&ldquo;%s score&rdquo; is %s's own figure for "
+        "comparing shapers. Its code says it is not the vibration that is "
+        "left, so MotionCal does not hold it against the %g %% line. "
+        "&ldquo;Left at main peak&rdquo; is MotionCal's own: how much of the "
+        "largest resonance alone%s each shaper leaves, from the shaper's "
+        "definition in the installed firmware and the measured damping, "
+        "averaged over the peak's frequency &plusmn;%g %%.%s On this firmware "
+        "MotionCal recommends, of the fits of MZV, EI, 2HUMP_EI, 3HUMP_EI "
+        "and their smooth versions that leave %g %% or less %s, the one "
+        "with the least smoothing; a fit within %g points of the line gives "
+        "way to the next one clearly under it only when that leaves %g "
+        "point less. ZV is listed but never recommended. &ldquo;More "
+        "robust&rdquo; is %s's own pick, when it leaves no more than the "
+        "recommended row plus %g point. &ldquo;Reaches your "
+        "max_accel&rdquo; is offered only when a fit of the recommended "
+        "type that reaches it leaves %g %% or less %s. The "
+        "%g %% is the tolerance of the shaper table in Klipper's "
+        "documentation; taking it as the line, the %g points, the points a "
+        "row may leave more, which peaks count, the "
+        "&plusmn;%g %% and the %g %% are MotionCal's own choices. "
+        "%s%s%s</p>" % (
+            who, who, shaper_pick.GOOD_PCT,
+            " (%s Hz)" % fmt(float(at), 1) if at else "",
+            shaper_pick.PEAK_BAND_PCT, _shaper_corner(t), shaper_pick.GOOD_PCT,
+            "there" if there == "at the main peak" else there,
+            shaper_pick.TIE_PCT, shaper_pick.PEAK_TIE_BY, who,
+            shaper_pick.OWN_PICK_BY,
+            shaper_pick.ACCEL_PEAK_MAX, there, shaper_pick.GOOD_PCT,
+            shaper_pick.TIE_PCT, shaper_pick.PEAK_BAND_PCT,
+            shaper_pick.ACCEL_PEAK_MAX, " ".join(why),
+            " " + esc(rr["text"]) if rr.get("text") else "",
+            " " + esc(pk["text"]) if pk.get("text") else ""))
+
+
+def _shaper_both(ax, b):
+    """0.41.0: one answer for an axis that was recorded with two sensors
+    (analysis/shaper_fit.combine): the sensors' rows judged on both
+    recordings, the worse figure, the same rule. "" when there is none."""
+    rr = b.get("recommend") or {}
+    opts = b.get("options") or []
+    if not rr.get("id") or not opts:
+        return ""
+    sens = b.get("sensors") or []
+    chips = b.get("chips") or [s["chip"] for s in sens]
+    fig = shaper_pick.figure_head(b)
+    nd = 2 if shaper_pick.is_score(b) else 1
+    who = (rr.get("firmware_pick") or {}).get("who") or "Klipper"
+    p = ["<h3>%s axis, %s</h3>" % (ax.upper(), esc(shaper_pick.both_label(chips))),
+         "<p class='sub'>One answer for this axis from the sensors above. "
+         "Every row is a fit of one sensor's recording, worked out again on "
+         "each recording by the installed firmware's own code and at each "
+         "sensor's main peak; its figures are the worse of the sensors'. "
+         "Nothing is fitted anew and no further spectrum is made. The "
+         "recommendation is made by the same rule as for one sensor.%s</p>" % (
+             " The shapers here are built with damping %s, the mean of the "
+             "sensors'." % shaper_pick.damping_words(b)
+             if b.get("design_damping") else "")]
+    for n in b.get("notes") or []:
+        p.append("<p class='warn'>%s</p>" % esc(n))
+
+    corner = bool(b.get("after_corner"))   # third round, a score firmware
+
+    def cells(label, r):
+        return ([label, esc(r["shaper"].upper()), fmt(r["freq"], 1),
+                 fmt(r["vibrations_pct"], nd)]
+                + ([fmt(r.get("after_corner_pct"), 1)] if corner else [])
+                + [fmt(r.get("at_peak_pct"), 1),
+                   fmt(r["smoothing"], 3), fmt(r["max_accel"]),
+                   esc(" + ".join(r.get("from") or [])) or "-"])
+    rows = [cells("<b>%s</b>" % esc(r["label"]), r) for r in opts
+            if r.get("tier") == "main"]
+    for r in opts:
+        if r.get("tier") != "main":
+            rows.append(cells(esc(r["label"]) + (" (not recommended)"
+                                                 if r.get("caution") else ""), r))
+    if b.get("current"):
+        rows.append(cells("Current", b["current"]))
+    p.append(table(["", "Shaper", "Hz", fig]
+                   + (["left after a corner %"] if corner else [])
+                   + ["left at main peak %",
+                      "smoothing mm", "max_accel", "fit of"], rows))
+    why = [esc(r["why"]) for r in opts
+           if r.get("tier") == "main" and r.get("why")]
+    pk = rr.get("peak") or {}
+    picks = ", ".join("%s %s %.1f Hz" % (q["chip"], str(q["shaper"]).upper(),
+                                         q["freq"])
+                      for q in rr.get("firmware_picks") or [])
+    p.append("<p class='sub'>%s%s%s%s</p>" % (
+        " ".join(why), " " + esc(rr["text"]) if rr.get("text") else "",
+        " " + esc(pk["text"]) if pk.get("text") else "",
+        " %s's own picks: %s." % (esc(who), esc(picks)) if picks else ""))
+    if corner:
+        p.append("<p class='sub'>%s</p>" % _shaper_corner(b).strip())
+    p.append(_shaper_extra(b))
+    if sens:
+        p.append("<p class='sub'>Main peak: %s%s.</p>" % (
+            esc(", ".join("%s %.1f Hz (damping %s%s)" % (
+                s["chip"], s["main_peak"], fmt(s.get("damping"), 3),
+                " or less" if s.get("damping_bound") else "")
+                for s in sens)),
+            "; %.1f Hz apart" % b["spread_hz"]
+            if b.get("spread_hz") is not None else ""))
+    if b.get("snippet"):
+        p.append("<pre>%s</pre>" % esc(b["snippet"]))
+    head = (["Shaper", "Hz"] + ["%s, %s" % (fig, c) for c in chips]
+            + (["left after a corner %%, %s" % c for c in chips]
+               if corner else [])
+            + ["left at main peak %%, %s" % c for c in chips]
+            + ["smoothing mm", "max_accel", "fit of"])
+    every = []
+    for r in b.get("shapers") or []:
+        figs, pks = r.get("figs") or [], r.get("at_peaks") or []
+        cos = r.get("after_corners") or []
+        every.append(
+            [r["shaper"].upper(), fmt(r["freq"], 1)]
+            + [fmt(figs[i] if i < len(figs) else None, nd)
+               for i in range(len(chips))]
+            + ([fmt(cos[i] if i < len(cos) else None, 1)
+                for i in range(len(chips))] if corner else [])
+            + [fmt(pks[i] if i < len(pks) else None, 1)
+               for i in range(len(chips))]
+            + [fmt(r["smoothing"], 3), fmt(r["max_accel"]),
+               esc(" + ".join(r.get("from") or [])) or "-"])
+    p.append("<details><summary>Every row on each sensor</summary>%s</details>"
+             % table(head, every))
+    return "".join(p)
+
+
+def _shaper_fig(t, r):
+    """The firmware's figure of one row as a table cell: one decimal for a
+    share of the vibration, two for a score (0.41.0, Kalico bleeding edge)."""
+    return fmt(r["vibrations_pct"], 2 if shaper_pick.is_score(t) else 1)
+
+
+def _shaper_table(rows, highlight=None, peak=False, t=None):
     out = []
     for r in rows:
         name = r["shaper"].upper()
         if highlight and r["shaper"] == highlight[0] and \
                 abs(r["freq"] - highlight[1]) < .05:
             name = "<b>%s</b>" % name
-        out.append([name, fmt(r["freq"], 1), fmt(r["vibrations_pct"], 1),
-                    fmt(r["smoothing"], 3), fmt(r["max_accel"])])
-    return table(["Shaper", "Hz", "vibrations %", "smoothing mm", "max_accel"],
-                 out)
+        out.append([name, fmt(r["freq"], 1), _shaper_fig(t, r)]
+                   + ([fmt(r.get("after_corner_pct"), 1)]
+                      if (t or {}).get("after_corner") else [])
+                   + ([fmt(r.get("at_peak_pct"), 1)] if peak else [])
+                   + [fmt(r["smoothing"], 3), fmt(r["max_accel"])])
+    return table(["Shaper", "Hz", shaper_pick.figure_head(t)]
+                 + (["left after a corner %"]
+                    if (t or {}).get("after_corner") else [])
+                 + (["left at main peak %"] if peak else [])
+                 + ["smoothing mm", "max_accel"], out)
 
 
 def sec_shaper(meta, res):
@@ -141,8 +387,9 @@ def sec_shaper(meta, res):
                   (prev.get("data") or {}).get("tests", [])}
     p = ["<h2>Input shaper</h2><p class='sub'>Klipper's own fit (the installed "
          "shaper_calibrate), with Wobblescope's documented differences: the "
-         "search follows the swept range, damping from the half-height width, "
-         "shapers invalid at that damping left out.</p>"]
+         "search follows the swept range, damping from the half-height width "
+         "(with the spectrum's own line width taken out), shapers invalid at "
+         "that damping left out.</p>"]
     if sh.get("error"):
         p.append("<p class='warn'>%s</p>" % esc(sh["error"]))
     for t in tests:
@@ -181,24 +428,34 @@ def sec_shaper(meta, res):
                            "x": old["freqs"], "y": old["psd"], "color": "--s4",
                            "dash": True})
         vl = [(pk["freq"], "%.1f Hz" % pk["freq"]) for pk in t.get("peaks", [])
-              if pk.get("significant")][:3]
+              if pk.get("significant") and not pk.get("above_sweep")
+              and not pk.get("at_sweep_end")][:3]
         p.append(chart(series, xlabel="Frequency (Hz)",
                        ylabel="Power (normalized)", xlim=(0, t["max_freq"]),
                        vlines=vl, markers=False))
+        pkc = _shaper_peak(t)      # 0.41.0: "left at main peak" column
+        # 0.41.0: the firmware's figure is a score (Kalico bleeding edge)
+        score = shaper_pick.is_score(t)
+        fig = shaper_pick.figure_head(t)
+
         def cells(label, r):
-            return [label, esc(r["shaper"].upper()), fmt(r["freq"], 1),
-                    fmt(r["vibrations_pct"], 1), fmt(r["smoothing"], 3),
-                    fmt(r["max_accel"])]
+            return ([label, esc(r["shaper"].upper()), fmt(r["freq"], 1),
+                     _shaper_fig(t, r)]
+                    + ([fmt(r.get("after_corner_pct"), 1)]
+                       if t.get("after_corner") else [])
+                    + ([fmt(r.get("at_peak_pct"), 1)] if pkc else [])
+                    + [fmt(r["smoothing"], 3), fmt(r["max_accel"])])
         opts = t.get("options") or []
         rows = []
         if new:
             # MotionCal's recommendation first (at most three rows), then
             # what is in use, then the firmware's own pick, then all the rest
-            fw_label = "%s's own pick (lowest vibration by its scoring)" % who
+            fw_label = ("%s's own pick (best by its own score)" if score else
+                        "%s's own pick (lowest vibration by its scoring)") % who
             for r in opts:
                 if r.get("tier") == "main":
                     lab = "<b>%s</b>" % esc(r["label"])
-                    if any(a.startswith("Lowest vibration (")
+                    if any(a.startswith(("Lowest vibration (", "Best score ("))
                            for a in r.get("also") or []):
                         lab += " (also %s's own pick)" % esc(who)
                     rows.append(cells(lab, r))
@@ -221,45 +478,80 @@ def sec_shaper(meta, res):
                 rows.append(cells(esc(r["label"]), r))
         if not opts:
             for prof, r in (t.get("profiles") or {}).items():
-                rows.append(["MotionCal %s" % prof, esc(r["shaper"].upper()),
-                             fmt(r["freq"], 1), fmt(r["vibrations_pct"], 1),
-                             fmt(r["smoothing"], 3), fmt(r["max_accel"])])
+                rows.append(cells("MotionCal %s" % prof, r))
         if old and old.get("recommended"):
             o = shaper_pick.recommended_row(old)
             # an older run stored the firmware's own pick as its recommendation
             rows.append(cells(
                 "Recommended before" if (old.get("recommend") or {}).get("id")
                 or not new else "Firmware's own pick before", o))
-        p.append(table(["", "Shaper", "Hz", "vibrations %", "smoothing mm",
-                        "max_accel"], rows))
+        p.append(table(["", "Shaper", "Hz", fig]
+                       + (["left after a corner %"]
+                          if t.get("after_corner") else [])
+                       + (["left at main peak %"] if pkc else [])
+                       + ["smoothing mm", "max_accel"], rows))
         if new:
             why = [esc(r["why"]) for r in opts
                    if r.get("tier") == "main" and r.get("why")]
-            p.append("<p class='sub'>MotionCal recommends the first of MZV, "
+            least = rr.get("rule") == shaper_pick.RULE_LEAST_SMOOTHING
+            p.append(_shaper_least(t, rr, why) if least else
+                     "<p class='sub'>MotionCal recommends the first of MZV, "
                      "EI, 2HUMP_EI and 3HUMP_EI that leaves %g %% of the "
                      "vibration or less (the tolerance of the shaper table in "
                      "Klipper's documentation); ZV is listed but never "
                      "recommended. %s%s</p>" % (
                          shaper_pick.GOOD_PCT, " ".join(why),
                          " " + esc(rr["text"]) if rr.get("text") else ""))
+            pk = rr.get("peak") or {}
+            if pkc and not least:
+                # 0.41.0: what the extra column is, the rule that uses it
+                # (MotionCal's own figures), and the note when the
+                # recommended row leaves a lot at the main peak
+                p.append(
+                    "<p class='sub'>&ldquo;vibrations %%&rdquo; is the "
+                    "firmware's figure for the whole spectrum. &ldquo;Left at "
+                    "main peak&rdquo; is MotionCal's own: how much of the "
+                    "largest resonance alone (%s Hz) each shaper leaves, from "
+                    "the shaper's definition in the installed firmware and "
+                    "the measured damping, averaged over the peak's frequency "
+                    "&plusmn;%g %%. MotionCal uses it in two ways, both its "
+                    "own choice: a fit within %g points of the %g %% line is "
+                    "taken only when it leaves %g %% or less there; and a fit "
+                    "that leaves more than %g %% there, while another row "
+                    "leaves half of that or less with no more smoothing, "
+                    "gives way to the listed type that leaves %g %% or less "
+                    "there and smooths least (never more).%s</p>" % (
+                        fmt(float(t["at_peak"]["freq"]), 1),
+                        shaper_pick.PEAK_BAND_PCT, shaper_pick.TIE_PCT,
+                        shaper_pick.GOOD_PCT, shaper_pick.PEAK_LOT,
+                        shaper_pick.PEAK_LOT, shaper_pick.PEAK_LOT,
+                        " " + esc(pk["text"]) if pk.get("text") else ""))
+            p.append(_shaper_extra(t))
             notes = []
             for r in opts:
                 c = r.get("caution")
                 if c and c not in notes:
                     notes.append(c)
+            # a main row's caution (Kalico's own pick of a type its
+            # documentation says little about) is not said twice
+            notes = [n for n in notes if "Not recommended: " + n not in notes]
             if notes:
                 p.append("<p class='sub'>%s</p>" % esc(" ".join(notes)))
-        p.append("<p class='sub'>Damping ratio %s (half-height width)%s. "
-                 "Peaks: %s.</p>" % (
-                     fmt(t.get("damping"), 3),
+        p.append("<p class='sub'>%s%s. Peaks: %s.</p>" % (
+                     esc(_shaper_damping(t)),
                      ", used as the shapers' design damping"
                      if t.get("design_damping") else "",
-                     esc(", ".join("%.1f Hz%s" % (pk["freq"], "" if
-                                                  pk["significant"] else
-                                                  " (minor)")
-                                   for pk in t.get("peaks", [])) or "none")))
+                     esc(", ".join("%.1f Hz%s" % (
+                         pk["freq"],
+                         " (above the swept range, not shaken)"
+                         if pk.get("above_sweep") else
+                         " (at the end of the swept range, may still be "
+                         "rising)" if pk.get("at_sweep_end") else
+                         "" if pk["significant"] else " (minor)")
+                         for pk in t.get("peaks", [])) or "none")))
         p.append("<pre>%s</pre>" % esc(t["snippet"]))
         p.append(_hints(t.get("hints")))
+        p.append(capture_lines(t))
         for w in t.get("warnings") or []:
             p.append("<p class='warn'>%s</p>" % esc(w))
         for e in t.get("excluded") or []:
@@ -267,8 +559,11 @@ def sec_shaper(meta, res):
                 esc(e["shaper"].upper()), esc(e["reason"])))
         p.append("<details><summary>Every shaper</summary>%s</details>"
                  % _shaper_table(t.get("shapers") or [],
-                                 (rec["shaper"], rec["freq"])))
+                                 (rec["shaper"], rec["freq"]),
+                                 _shaper_peak(t, t.get("shapers")), t))
         p.append("<p class='sub'>Capture: %s</p>" % health_notes(t.get("health")))
+    for ax, b in sorted((sh.get("both") or {}).items()):   # 0.41.0, two sensors
+        p.append(_shaper_both(ax, b))
     for ax, spread in (sh.get("agreement") or {}).items():
         p.append("<p class='sub'>%s main peak differs by %.1f Hz between chips."
                  "</p>" % (ax.upper(), spread))
@@ -362,10 +657,15 @@ def sec_belts(res):
         if how:
             p.append("<p class='muted'>How the score comes about: %s.</p>"
                      % esc(how))
+        beside = (r.get("without_level") or {}).get("text")
+        if beside:      # 0.41.0: a second figure to compare with
+            p.append("<p class='muted' data-belt-without>%s.</p>" % esc(beside))
         if old and old.get("scoring") != r.get("scoring"):
-            p.append("<p class='muted'>Run %s was scored by an earlier version "
-                     "of the rules. Re-analyse it with MOTIONCAL_ANALYZE "
-                     "RUN=%s for like-for-like numbers.</p>" % (
+            p.append("<p class='warn' data-belt-rules>Run %s was scored by an "
+                     "earlier version of the rules, so its rating and this "
+                     "one are not like for like: a different rating need "
+                     "not be a change in the belts. Re-analyse it with "
+                     "MOTIONCAL_ANALYZE RUN=%s, then compare.</p>" % (
                          esc(prev["run_id"]), esc(prev["run_id"])))
         dr = r.get("directional")
         ex = r.get("sweep") or {}
@@ -398,7 +698,10 @@ def sec_belts(res):
                             for x in r.get("repeat_scores") or []]))
         rated = r.get("health") is not None
         lev = r.get("level")
-        if rated and lev and lev.get("state") == "found" and lev["figure"] < 0.8:
+        if rated and lev and lev.get("text"):       # 0.41.0 and later
+            p.append("<p class='muted' data-belt-level>Level: %s.</p>"
+                     % esc(lev["text"]))
+        elif rated and lev and lev.get("state") == "found" and lev["figure"] < 0.8:
             p.append("<p class='muted'>Level: the belt %s sweep has a median of "
                      "%.1fx the other's power from %.0f to %.0f Hz (matched "
                      "means up to 1.25x). A level difference lowers the score; "
@@ -442,11 +745,25 @@ def sec_belts(res):
         p.append(chart(series, xlabel="Frequency (Hz)",
                        ylabel="Power (mm²/s⁴/Hz)", markers=False, vlines=vl))
         if r["pairs"] and rated:
-            p.append(table(["Peak pair", "A Hz", "B Hz", "Δ Hz", "height Δ (of highest)"],
+            # 0.41.0: each pair's distance read between the spectrum's points
+            finer = all(x.get("a_fine_hz") is not None
+                        and x.get("b_fine_hz") is not None for x in r["pairs"])
+            p.append(table(["Peak pair", "A Hz", "B Hz", "Δ Hz"]
+                           + (["Δ Hz read finer"] if finer else [])
+                           + ["height Δ (of highest)"],
                            [[esc(x["label"]), fmt(x["a_hz"], 1), fmt(x["b_hz"], 1),
-                             fmt(x["diff_hz"], 1),
-                             "%+.0f %%" % x["height_diff_pct"]]
+                             fmt(x["diff_hz"], 1)]
+                            + (["%+.1f" % (x["b_fine_hz"] - x["a_fine_hz"])]
+                               if finer else [])
+                            + ["%+.0f %%" % x["height_diff_pct"]]
                             for x in r["pairs"]]))
+            if finer:
+                p.append("<p class='muted' data-belt-finer>A Hz, B Hz and Δ Hz "
+                         "are each peak's highest measured point (the "
+                         "spectrum has a point about every 1.5 Hz). Read "
+                         "finer places each peak between the points. It is "
+                         "shown only and does not enter the score.</p>")
+        p.append(capture_lines(r))
         for n in r.get("notes", []):
             p.append("<p class='warn'>%s</p>" % esc(n))
         p.append(_hints(r.get("hints")))
@@ -454,6 +771,32 @@ def sec_belts(res):
 
 
 # -- vibrations ---------------------------------------------------------------------------
+def _vib_directions(v):
+    """The measured directions of a result as chart series:
+    [(name, key in v["measured"] or None, energies, colour)]. One per
+    direction up to four; beyond that the worst measured direction alone."""
+    meas = v.get("measured") or {}
+    try:
+        keys = sorted(meas, key=float)
+    except (TypeError, ValueError):
+        return []
+    if not keys:
+        return []
+    if len(keys) > 4:
+        worst = v.get("energy_vs_speed_worst")
+        return [("worst measured direction", None, worst, "--s1")] if worst \
+            else []
+    motor = {a: m for m, a in _vib.motor_angles(v.get("kinematics")).items()}
+    out = []
+    for key, color in zip(keys, ("--s1", "--s3", "--s4", "--s5")):
+        a = float(key)
+        name = "%g°" % a
+        if a % 180. in motor:
+            name += " (motor %s)" % motor[a % 180.].upper()
+        out.append((name, key, meas[key], color))
+    return out
+
+
 def _vib_block(chip, label, v, before=None, before_label=None):
     p = ["<h3>%s%s</h3>" % (esc(chip), " · " + esc(label) if label else "")]
     if v.get("error"):
@@ -466,15 +809,36 @@ def _vib_block(chip, label, v, before=None, before_label=None):
     p.append("<p class='sub'>Measured angles: %s; the rest computed from the "
              "motor profiles. Hover a cell for its value.</p>"
              % esc(", ".join("%g°" % a for a in measured)))
-    series = [{"name": "energy (mean over angles)", "x": v["speeds"],
-               "y": v["energy_vs_speed"], "color": "--s1"},
-              {"name": "smoothed", "x": v["speeds"],
-               "y": v["energy_vs_speed_smooth"], "color": "--s1", "dash": True}]
-    if before and not before.get("error"):
-        series.append({"name": "before (%s)" % before_label,
-                       "x": before["speeds"], "y": before["energy_vs_speed"],
-                       "color": "--s2"})
-    vl = [(a["speed"], "avoid %g" % a["speed"]) for a in v["avoid"][:4]]
+    new = "avoid_basis" in v          # analysed by 0.41.0 or later
+    ok_before = bool(before) and not before.get("error")
+    dirs = _vib_directions(v) if new else []
+    if dirs:
+        # the curves the speeds to avoid were found on: one per measured
+        # direction (the worst of them when there are too many to read)
+        series = [{"name": name, "x": v["speeds"], "y": y, "color": color}
+                  for name, _, y, color in dirs]
+        if ok_before:
+            for name, key, _, color in dirs:
+                y = (before.get("measured") or {}).get(key) \
+                    if len(dirs) <= 2 and key else None
+                if y and len(y) == len(before["speeds"]):
+                    series.append({"name": "%s, before (%s)"
+                                   % (name.split(" (")[0], before_label),
+                                   "x": before["speeds"], "y": y,
+                                   "color": color, "dash": True})
+    else:
+        series = [{"name": "energy (mean over angles)", "x": v["speeds"],
+                   "y": v["energy_vs_speed"], "color": "--s1"}]
+        if v.get("energy_vs_speed_smooth"):       # results before 0.41.0
+            series.append({"name": "smoothed", "x": v["speeds"],
+                           "y": v["energy_vs_speed_smooth"], "color": "--s1",
+                           "dash": True})
+        if ok_before:
+            series.append({"name": "before (%s)" % before_label,
+                           "x": before["speeds"],
+                           "y": before["energy_vs_speed"], "color": "--s2"})
+    vl = [(a["speed"], ("%g" if new else "avoid %g") % a["speed"])
+          for a in v["avoid"][:8 if new else 4]]
     ys = [y for sr in series for y in sr["y"] if y and y > 0]
     logy = bool(ys) and max(ys) / min(ys) > 30.
     p.append(chart(series, xlabel="speed (mm/s)", ylabel="vibration energy",
@@ -489,19 +853,49 @@ def _vib_block(chip, label, v, before=None, before_label=None):
     p.append(chart(series, xlabel="angle (°)", ylabel="vibration energy",
                    markers=False,
                    logy=bool(ys) and max(ys) / min(ys) > 30.))
-    rows = [["Speeds to avoid", esc(", ".join("%g mm/s" % a["speed"]
-                                               for a in v["avoid"]) or "none")],
-            ["Quiet speed ranges", esc(", ".join(
-                "%g-%g mm/s" % (r["from"], r["to"]) for r in v["speed_ranges"])
-                or "none")],
-            ["Good angle ranges", esc(", ".join(
-                "%g-%g°" % (r["from"], r["to"]) for r in v["angle_ranges"])
-                or "none")],
-            ["Symmetry", "%.0f %%" % v["symmetry_pct"]
-             if v.get("symmetry_pct") is not None else "-"]]
+    if new:
+        if vl:
+            p.append("<p class='sub'>Dashed vertical lines: the speeds to "
+                     "avoid.</p>")
+        rows = [["Speeds to avoid", "<br>".join(
+            esc(_vib.avoid_text(a, v["speeds"][0], v["speeds"][-1]))
+            for a in v["avoid"]) or "none found"]]
+        notes = v.get("notes") or {}      # absent before the review's rules
+        if notes.get("passes"):
+            rows[0][1] += "<br>" + esc(notes["passes"])
+        if v.get("small_peaks"):
+            rows.append(["Small peaks", esc(_vib.small_text(v))])
+        rise = _vib.rising_text(v)
+        if rise:
+            rows.append(["Still rising", "<br>".join(esc(x) for x in rise)])
+        if v.get("one_pass"):
+            rows.append(["Not clear", esc(_vib.one_pass_text(v))])
+        if _vib.scatter_text(v):
+            rows.append(["Pass-to-pass scatter", esc(_vib.scatter_text(v))])
+        if _vib.travel_text(v):
+            rows.append(["Out and back", esc(_vib.travel_text(v))])
+    else:
+        rows = [["Speeds to avoid", esc(", ".join(
+            "%g mm/s" % a["speed"] for a in v["avoid"]) or "none")]]
+    rows += [["Quiet speed ranges" + (" (worst measured direction)"
+                                      if v.get("speed_ranges_basis") else ""),
+              "<br>".join(esc(x) for x in [", ".join(
+                  "%g-%g mm/s" % (r["from"], r["to"])
+                  for r in v["speed_ranges"])
+                  or (v.get("notes") or {}).get("ranges") or "none",
+                  (v.get("notes") or {}).get("above_range")] if x)],
+             ["Good angle ranges" + (" (angles not measured are computed)"
+                                     if new else ""),
+              esc(", ".join("%g-%g°" % (r["from"], r["to"])
+                            for r in v["angle_ranges"]) or "none")],
+             ["Symmetry", "%.0f %%" % v["symmetry_pct"]
+              if v.get("symmetry_pct") is not None else "-"]]
     for m, prof in (v.get("motor_profiles") or {}).items():
-        rows.append(["Motor %s resonance" % m.upper(), "%s Hz, damping %s" % (
-            fmt(prof.get("resonance_hz"), 1), fmt(prof.get("damping"), 3))])
+        rows.append([_vib.motor_label(m, prof),
+                     esc(_vib.motor_text(prof)) if "too_narrow" in prof
+                     else "%s Hz, damping %s" % (
+                         fmt(prof.get("resonance_hz"), 1),
+                         fmt(prof.get("damping"), 3))])
     if before and not before.get("error"):
         b, a = sum(before["energy_vs_speed"]), sum(v["energy_vs_speed"])
         if b:
@@ -521,6 +915,46 @@ def sec_vibrations(res):
     p = ["<h2>Vibrations profile</h2><p class='sub'>Constant-speed parts only. "
          "Energy is the PSD of all three axes integrated up to the frequency "
          "range.</p>"]
+    if any(v.get("rules", 0) >= 2 for arms in vb.values()
+           for v in arms.values()):
+        p.append(
+            "<p class='sub'>Peaks are looked for on each measured direction's "
+            "own curve, inside the tested range; nothing is smoothed. A speed "
+            "is a peak when it stands at least %g times above the level "
+            "around it (the speeds beside it up to the next higher one, or "
+            "the nearest three on a curve that rises anyway), by more than %g "
+            "times the pass-to-pass scatter (%g times where three speeds or "
+            "fewer decide), and in every pass; after a steep front (%g times "
+            "the three speeds before it) the side after it only has to come "
+            "down clear of the scatter. One yardstick decides what a "
+            "peak is called: the quiet level, which is the lowest value of "
+            "the worst measured direction plus %g %% of its span, the span "
+            "taken without the peaks. A peak above the quiet level is a speed "
+            "to avoid; a peak at or under it is a small peak. Quiet ranges "
+            "are stretches at or under the quiet level. A curve that is "
+            "highest at an end of the tested range and still climbing there "
+            "is reported as still rising, not as a speed to avoid. A steady "
+            "difference between the out and the back pass is taken out "
+            "before the scatter is worked out. These limits are MotionCal's "
+            "own choice. A line of the motor spectrum narrower than %g steps "
+            "of that spectrum is a tone, not a resonance wide enough to "
+            "measure: no damping is given for it.</p>"
+            % (_vib.RATIO, _vib.CLEAR, _vib.CLEAR_NEAR, _vib.FRONT,
+               100. * _vib.QUIET,
+               _vib.RESOLVED_BINS))
+    elif any("avoid_basis" in v for arms in vb.values() for v in arms.values()):
+        p.append(
+            "<p class='sub'>Speeds to avoid are peaks of each measured "
+            "direction's own curve, inside the tested range. A speed is "
+            "listed when it stands at least %g times above the typical level "
+            "on both sides (the median of the speeds up to the next higher "
+            "one), by more than %g times the pass-to-pass scatter, and in "
+            "every pass. Nothing is smoothed. These limits are MotionCal's "
+            "own choice. A curve that is highest at an end of the tested "
+            "range is reported as still rising, not as a speed to avoid. A "
+            "motor resonance narrower than %g steps of the spectrum is too "
+            "narrow to measure: no damping is given for it.</p>"
+            % (_vib.RATIO, _vib.CLEAR, _vib.RESOLVED_BINS))
     for chip, arms in vb.items():
         if "off" in arms and "on" in arms:
             p.append(_vib_block(chip, "phase correction off", arms["off"]))

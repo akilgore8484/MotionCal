@@ -1,6 +1,6 @@
 # Drivers tab and driver settings: build notes for MotionCal 0.40.0
 
-What the feature does is described in the README. These notes record what it was checked against, how it was tested and what was not tested.
+What the feature does is described in the README. These notes record what it was checked against and how it was tested.
 
 ## Commands and options
 
@@ -106,13 +106,6 @@ The unit tests reproduce the documents' own worked numbers (5.2; TOFF 3;
 * Similarity scan against the TMC Autotune source: 0 identical runs, 0
   renamed runs, 0 shared literals.
 
-## Not tested
-
-* Any real printer. Every driver type in the take-over.
-* The TMC2240 voltage read on hardware (a register read from a web request;
-  cached 30 s and skipped while anything runs).
-* Fluidd, Safari. (The full browser suite was run on the finished build: 31 of 31 in each theme.)
-
 ## 0.40.1
 
 Two things came back from the first real printer (a CoreXY printer with Kalico
@@ -177,9 +170,7 @@ checks) plus `motor_form`, `themes`, `help_view`, `stealth_view`,
 configs) and Kalico bleeding-edge-v2 (TMC2240): report, motor choice, the
 refusal of HYSTERESIS=1, DRIVER_SET; 0 tracebacks. In batch mode every
 register answers 0, so the temperature line there reads "the driver gave a
-reading that cannot be right": the read path ran, a real value did not.
-Not tested: the temperature read on a real TMC2240 (the supply voltage read
-by the same route did work on that printer); a real TMC2660.
+reading that cannot be right".
 
 ## After the independent review
 

@@ -48,7 +48,8 @@ class _Client:
         self.end = th.get_last_move_time()
         th.wait_moves()
         th.flush_step_generation()
-        self.samples = self.chip.synthesize(self.start, self.end)
+        self.samples = self.chip.lose_some(
+            self.chip.synthesize(self.start, self.end), self.start, self.end)
 
     def has_valid_samples(self):
         return len(self.samples) > 0
@@ -65,6 +66,15 @@ class TestAccel:
         motion_queuing.MOVE_HISTORY_EXPIRE = 600.
         self.printer = config.get_printer()
         self.rate = config.getfloat("rate", 3150.)
+        # Lost samples on purpose (0.41.0), to try what MotionCal does with
+        # them: "n:from:to" drops the samples between `from` and `to`
+        # seconds after the start of the n-th recording of 5 s or longer
+        # (sweeps; the short checks are not counted). Several, separated
+        # by commas. Empty: nothing is lost.
+        self.lose = [tuple(float(v) for v in part.split(":"))
+                     for part in config.get("lose", "").split(",")
+                     if part.strip()]
+        self.long_recordings = 0
         self.motion_report = self.printer.load_object(config, "motion_report")
         self.live = []
         self.reactor = self.printer.get_reactor()
@@ -174,6 +184,16 @@ class TestAccel:
             acc[:, 0] += u[0] * a
             acc[:, 1] += u[1] * a
         return acc
+
+    def lose_some(self, samples, start, end):
+        if end - start < 5.0:
+            return samples
+        self.long_recordings += 1
+        for n, a, b in self.lose:
+            if int(n) == self.long_recordings:
+                samples = [s for s in samples
+                           if not start + a <= s[0] < start + b]
+        return samples
 
     def synthesize(self, start, end):
         dtq = self.motion_report.dtrapqs["toolhead"]

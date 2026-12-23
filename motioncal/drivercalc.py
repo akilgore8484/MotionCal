@@ -121,10 +121,8 @@ CHIPS = {"tmc2130": "TMC2130", "tmc2208": "TMC2208, TMC2224, TMC2225",
          "tmc2660": "TMC2660", "tmc5160": "TMC5160, TMC2160",
          "tmc5262": "TMC5262"}
 
-# Until 0.40.2 a driver report carried a line saying what had and had not
-# been tried on hardware for its driver type. From 0.40.3 on no such line is
-# handed out: the label is empty for every driver type. The names stay so
-# that code and stored data reading them keep working.
+# Kept for results stored by 0.40.2 and earlier and for code that reads them:
+# the label is empty for every driver type.
 TESTED = {}
 UNTESTED = ""
 

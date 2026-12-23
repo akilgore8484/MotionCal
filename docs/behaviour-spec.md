@@ -122,6 +122,36 @@ smaller than a 1/16 microstep (12.5 µm).
     improvement; little improvement (> 3 µm and > half left: a frame
     resonance). Retry once around already-accepted harmonics. A weak H1 at
     low speed is retried with a 2.5× larger probe on a ~3 s cruise.
+  - MotionCal from 0.41.0 takes over one behaviour from this list, from
+    klipper-phase-correction: **a rejected point that matters is measured
+    once more.** Only the behaviour is taken; the rule is MotionCal's own
+    and differs: it applies to "inconsistent probes" alone, at 0.5 µm of
+    uncorrected harmonic or more (MotionCal's own choice); the second set is
+    a plain repeat of the baseline and the three probes, taken before any
+    correction is tried (not around accepted harmonics); and the point is
+    judged on all eight strokes in one fit, with the residual brought to
+    the scale of four strokes. Not taken over: the 0.06 rad limit, the
+    larger-probe retry for a weak H1, the per-speed H1 table. Evidence:
+    development notes 0.41.0, PHASE.
+  - MotionCal from 0.41.0, its own: probes are not called inconsistent
+    while the scatter their fit measures is within 2.5× the scatter
+    expected of single strokes (calibrate.stroke_scatter), so that the
+    residual gate does not reject what the size gates let in by noise
+    alone. A point that passes by that rule alone (its residual is beyond
+    both fixed limits) is kept only if a measured pass with its correction
+    leaves at most half of the harmonic (0.5 where the other points need
+    0.8, or a reading at the noise; MotionCal's own choice). The noise next
+    to a harmonic, which the expected scatter rests on, leaves out the
+    largest of its neighbour-order readings, so that a steady tone on one
+    neighbouring order does not inflate it. Evidence:
+    development notes 0.41.0, PHASE2.
+  - MotionCal from 0.41.0, its own: a point that only the two rules above let
+    in, at a speed between two points that the gates of 0.40.3 let through as
+    well (same harmonic and direction, harmonics stored per speed only), stays
+    out of the table; the value interpolated between those two is kept. Such
+    a point enters the table only below the lowest or above the highest of
+    them. The calibration still measures and reports it. Evidence:
+    development notes 0.41.0, PHASE3.
 - Table building (ref): one point per accepted speed, interpolated between.
   Held below the lowest accepted speed only where lower speeds were
   unmeasurable (weak or below noise). Ramp in from zero where a lower speed
@@ -149,6 +179,15 @@ smaller than a 1/16 microstep (12.5 µm).
 - Change = geometric mean of paired ON/OFF ratios, with a 95 % CI over the
   repeats. Headline = the area between the OFF and ON curves on a log speed
   axis. Harmonics below 2× noise when OFF are listed as unmeasurable.
+  MotionCal from 0.41.0, its own: the headline carries a 95 % interval
+  (the headline of each repeat on its own, Student's t on a log scale,
+  centred on the headline of the averaged curves, which is unchanged); and
+  each harmonic is judged per direction over all speeds: "made worse" when
+  larger with the correction on by more than twice the standard error of
+  the repeats, "not reduced" when less than a tenth went away. With three
+  repeats the "made worse" rule names an unchanged harmonic about once in
+  eleven. Its advice names MOTIONCAL_PHASE ACTION=REBUILD only for a table
+  built before 0.21.3, the last change to the table rules.
 - Speeds far outside the calibrated range are reported as testing
   held/faded values.
 
@@ -197,6 +236,77 @@ import of Klipper CSV files.
     Shake&Tune). Less smoothing, so more weak peaks.
   - Spectrogram: zero-safe (silent stretches) and "flat" for no signal.
 - Output: [input_shaper] lines per chip, the shaper table, and warnings.
+- MotionCal (0.41.0), after the cross-check against Shake&Tune and
+  Wobblescope on the same recordings. All of it is MotionCal's own design;
+  nothing below is taken from either project
+  (development notes 0.41.0, SHAPER has the numbers):
+  - Damping: the −50 % width is still read on the firmware's own spectrum,
+    but the spectrum's own line width is taken out before the width becomes
+    a damping ratio. MotionCal measures that line by giving the installed
+    spectrum code a pure tone; it does not use a longer window (the list
+    above) and it does not use the 70 % level. A peak narrower than the line
+    keeps the plain value and is reported as too narrow to measure well.
+  - "Left at main peak": for every row, the share of the main resonance the
+    shaper leaves, from the shaper as the installed firmware defines it and
+    the measured damping, averaged over the peak's frequency ±2 %. A second
+    figure beside the firmware's own; it is not a pass/fail gate.
+  - The recommendation (MotionCal's own since 0.40.2: the first of MZV, EI,
+    2HUMP_EI, 3HUMP_EI that leaves 5 % or less) treats a fit within half a
+    point of the line as on the line and weighs it by that figure, and a fit
+    that leaves more than 6 % at the main peak gives way to the listed type
+    that leaves 6 % or less there and smooths least (never more than the
+    fit it replaces), when another row shows that half or less is possible
+    without more smoothing.
+  - Peaks above the swept range, and a bump in the last bin and a half under
+    its top, are marked as such and are never the main peak while another
+    exists (the analysis range itself is unchanged).
+  - A firmware whose own figure is a score (0.41.0; today Kalico's
+    bleeding-edge branch, read off the installed code: `fit_shaper` takes the
+    estimate to use, or the module has `step_response_min_velocity`; and,
+    whatever things are called, the firmware's own estimate for an EI with a
+    resonance at 1.2 times its frequency is far from the textbook figure).
+    When neither can be told the figure is treated as a score and the card
+    says so. There "left after a corner" decides, because the firmware's
+    figure is not the vibration left (Kalico's code says so;
+    development notes 0.41.0, KALICO2 and the investigation it names have the
+    numbers) and one peak is not enough to judge by
+    (development notes 0.41.0, review-shaper): what a shaper leaves at every peak
+    of 5 % or more the sweep passed through, each weighted by the ringing
+    that resonance makes after a corner, damping x sqrt(height) x
+    frequency^-1.5 (development notes 0.41.0, SHAPER3 has the derivation and the
+    proof). The rows stay the firmware's own fits. The firmware's column is
+    named "Kalico score" and is never held against the 5 % line.
+    Recommended: of the fits of MZV, EI, 2HUMP_EI, 3HUMP_EI and their smooth
+    versions that leave 5 % or less after a corner, the one with the least
+    smoothing (the owner's decision: Kalico works like stock Klipper, least
+    smoothing). "More robust": the firmware's own pick, unless it leaves
+    more than a point more than that. "Reaches your max_accel": only when a
+    fit of the recommended type that reaches it leaves 10 % or less after a
+    corner. MotionCal's own design and figures; not taken from another
+    project. Stock Klipper and Kalico's main branch keep the rule above.
+  - Every firmware: when the recommended row leaves more than 10 % of another
+    resonance of the sweep, a line names it, and the offered row that covers
+    it better; and when the setting the printer had is at least as good as
+    the recommended row, a line says so. Information only.
+  - One answer from two sensors (0.41.0). The behaviour, giving one result
+    for an axis that was recorded with more than one sensor, is seen in
+    Wobblescope (a fit across sensors). How MotionCal does it is its own
+    design, made without looking at that project's source: no further
+    spectrum is made and nothing is fitted anew. Every row the sensors' own
+    results offer is worked out again, with one damping (the mean of the
+    sensors'), on each recording by the installed firmware's own code and
+    at each sensor's main peak; a row's figures are the worse of the
+    sensors'; a type's fits from the two sensors count as versions of the
+    type; then the same choosing as for one sensor. Where the firmware's
+    figure is a score, a fit scored above 5 on either recording is no
+    candidate (MotionCal's own choice). The sensors "agree"
+    when their main peaks are within 1.5 frequency steps of the spectrum
+    (MotionCal's own choice); otherwise, and when no row is good enough on
+    both, a plain sentence says so. The firmware's own way of combining
+    recordings (`CalibrationData.add_data`) is not used: it does three
+    different things in stock Klipper, Kalico main and Kalico bleeding edge
+    (development notes 0.41.0, KALICO2 has the comparison). One sensor per axis:
+    nothing changes.
 
 ### B3. Belts (CoreXY)
 
@@ -224,6 +334,27 @@ import of Klipper CSV files.
   minus up to 30 points per unpaired peak by height. Bands: > 70 Excellent,
   > 55 Good, > 45 Acceptable, > 30 Potential issue, > 15 Likely issue, else
   Issue detected. A dead sensor is "Mechanical issue detected".
+- The rating is the Wobblescope standard, unchanged since 0.22.0: results
+  carry `scoring: "wobblescope-2"`. `scoring` changes whenever the rating
+  rule does; page and report warn when two compared results differ in it.
+- MotionCal addition (0.41.0), a second figure: where the level difference
+  lowered the score, the same score with the level factor left out (factor 1)
+  is shown beside it (`without_level`), for comparison only. It never changes
+  the rating, and nothing says that it is the better of the two.
+- Tried and not taken while 0.41.0 was built: letting the level difference
+  count only as far as the belts' peak frequencies also differ. The same
+  belts could still score up to 7 points apart with where their peaks fell,
+  and the rating of a real run hung on a limit chosen after trying eleven
+  settings on the real results.
+- MotionCal addition (0.41.0), peaks read finer: each paired peak is also
+  placed between the spectrum's points, which are 1.5 to 1.6 Hz apart (the
+  top of a parabola through the logarithm of the peak's highest point and its
+  two neighbours; right within 0.06 Hz on test signals with peaks up to 6 Hz
+  apart; on a flat top it takes the middle). It is shown in the pair table
+  and never scored. The Level sentence says that the peaks line up only when
+  every pair is within 1 Hz in this reading and no peak is without a partner.
+  1 Hz is MotionCal's own choice: on two real pairs of repeat runs 17 of 19
+  peaks repeated within 0.31 Hz and the worst within 0.90 Hz.
 - MotionCal addition, repeats: each belt is swept `belt_repeats` times
   (default 2; order A, B, A, B). The runs of one belt are correlated with
   each other inside the sweep. All pairs at 0.93 or more: the result is
@@ -259,6 +390,57 @@ import of Klipper CSV files.
   strongest peak that falls on both sides inside the range, with a warning at
   the range top), damping, symmetry (0–100 %), and a warning when more than
   half the energy is above the selected frequency range (default 1000 Hz).
+- MotionCal (0.41.0), after the cross-check against Shake&Tune and
+  Wobblescope on the same recordings. All of this is MotionCal's own design
+  and every limit below is MotionCal's own choice
+  (development notes 0.41.0, VIB has the numbers):
+  - Speeds to avoid are peaks of each *measured* direction's own
+    energy-against-speed curve, not of the average over all angles (most of
+    which are computed). Nothing is smoothed. A speed is a peak when it lies
+    inside the tested range, stands at least 1.5 times above the level around
+    it (on each side the median of the speeds up to the next higher one, or
+    of the nearest three on a curve that rises anyway), by more than 1 + 4 ×
+    the pass-to-pass scatter (5 × where three speeds or fewer decide), and
+    when every pass shows at least half of that margin. After a steep front
+    (2 times the three speeds before it) the side after it only has to come
+    down clear of the scatter. Wobblescope's detector takes any peak 4 %
+    above its neighbourhood; MotionCal does not, because on the real runs
+    the two passes at one speed differ by 6 to 13 % (median).
+  - One yardstick (development notes 0.41.0, VIB2): the quiet level, the lowest
+    value of the worst measured direction + 30 % of its span, the span taken
+    without the peaks. A peak above it is a speed to avoid; a peak at or
+    under it is named as a small peak. So a speed to avoid is always rougher,
+    on the worst direction, than any speed inside a quiet range.
+  - A steady difference between the out and the back pass (same sign at three
+    quarters or more of a direction's speeds) is reported and taken out
+    before the scatter is worked out.
+  - Each speed to avoid names its direction, the motor that turns there and
+    the motor speed, and the toolhead speed at which the same motor speed is
+    reached in the other principal directions (CoreXY: a peak at v on a
+    diagonal is the same motor speed as v × √2 along X or Y). Where
+    directions that share a tested speed turn one motor at different speeds
+    (plans with more than the principal directions), no motor speed is given
+    for that entry. A peak on another direction that is the same motor at the
+    same motor speed is noted in the entry, not listed again, and a direction
+    that was not measured is marked "(not measured)".
+  - A curve that is highest at an end of the tested range and still climbing
+    there is "still rising": reported on its own, never as a speed to avoid.
+    A level stretch reached earlier is not.
+  - Quiet speed ranges are stretches at or under the quiet level. None holds,
+    begins or ends on a speed to avoid, a neighbour as high as one within the
+    scatter, a speed not clear in every pass, a rising end, or a speed that has a
+    third or more of its energy above the counted frequency range and is over
+    the quiet level with that part counted too; a stretch
+    of two speeds between two speeds to avoid is not offered; when there is
+    no range the result says why. Good angle ranges keep the surface model, so
+    angles that were not measured are computed.
+  - Motor resonance: one Hann window as long as the constant-speed parts
+    allow (the whole part when it has 1024 samples or more), no averaging
+    over frequency, width at half power (0.5), and the window's own widening
+    removed with a table worked out from the window. A line narrower than two
+    bins is labelled the "strongest tone" with the speed it comes from, not a
+    resonance, and gets no damping. Symmetry still uses
+    the short-window spectra.
 
 ### B5. Axes map
 
@@ -273,11 +455,87 @@ import of Klipper CSV files.
   chips get Y flipped. Mirrored readings get a warning. Gravity within 20 % of
   9.81. Chip magnitude stability over 0.5 s must vary < 1 %, otherwise the
   chip is marked degraded.
+- Mounting tilt, in degrees per axis (0.41.0). The behaviour (reporting the
+  tilt with the axes map) is seen in Shake&Tune and Wobblescope; the method
+  is MotionCal's own: for X and Y the direction of the move is the mean
+  acceleration while it speeds up minus the mean while it brakes, out and,
+  where recorded, back; the tilt is the angle to the mapped chip axis; Z is
+  the normal of the X-Y plane; gravity is not used (a chip's resting offset
+  reads as tilt). An uncertainty from the resting noise and the out/back
+  spread is given, and never less than 2.5 degrees (MotionCal's own choice):
+  a toolhead that rocks while it speeds up and brakes reads as tilt, the
+  same out and back (2.0 to 2.4 degrees on average on a square mount in test
+  signals with a quarter of the ringing on the other axes; more rocking
+  reads more). A note is added when the tilt less its uncertainty is
+  above 5.7 degrees (10 % of one axis' motion on another, MotionCal's own
+  choice). Information only: the suggested axes_map never depends on it.
+- A move counts as seen only when it reads at least half its commanded speed
+  and at least three times what the resting noise adds up to over a move that
+  long (0.41.0; MotionCal's own choice). With neither X nor Y seen the answer
+  is "no motion seen", with only one of them "unable to determine", both
+  without a map and with a sentence that says what to do.
 
 ### B6. Capture health (all tests)
 
 Sample rate and gaps, gravity magnitude, magnitude stability, and saturation.
 Every recording keeps its raw samples so it can be re-analysed later.
+
+Lost samples in a sweep recording (0.41.0; MotionCal's own design, not taken
+from another project; details and numbers in development notes 0.41.0, GAPS):
+
+- Klipper's and Kalico's `shaper_calibrate` take the sample rate as samples /
+  time between the first and the last sample, and MotionCal's own spectrum
+  did the same. A recording with samples missing in the middle therefore
+  read every frequency low by the share of the time that is missing.
+- The time stamps tell what is missing: a step longer than 1.5 sample
+  periods (lost messages from the board, lost Beacon packets, ADXL345 read
+  errors), and the count of samples against the recording's own clock (a
+  chip whose buffer ran over leaves no step).
+- "Serious" is more than 1 sample in 1000, the rule of the sensor check. The
+  driver's error and overflow counters are stated but do not make a sweep
+  serious by themselves: Klipper's "overflows" counts *possible* overflows.
+- The input shaper and belt tests record a sweep with a serious loss once
+  more in the same run, once only. A second recording that is complete for
+  every sensor is used for all of them, so that two sensors are analysed
+  from the same sweep; otherwise each sensor keeps the recording that lost
+  less, and the belt results then carry `different_sweeps` so that the
+  comparison between the sensors does not speak of the same motion. The
+  first recording's facts go into meta.json
+  (`sweep_repeats`) and into the kept recording's own info (`capture`).
+- The analysis fills a gap in place (the straight line between its two ends,
+  no vibration made up) so that the time axis is even again and the
+  frequency axis is right; a loss without a step gets the rate of the
+  undisturbed stretches. This is done when the loss is serious or one step
+  lacks 0.5 ms or more (MotionCal's own choice); single samples dropped now
+  and then are analysed as they always were.
+- A result says in plain words when a sweep was recorded twice, and warns
+  when the recording that was used still lost samples, naming the
+  frequencies that were being swept meanwhile: those were not measured,
+  whatever is done with the numbers.
+- A recording that starts late or ends early lost the part of the sweep it
+  does not cover, down to a sensor that stopped sending right after the
+  sweep began (under 1000 samples inside the sweep and less than half of
+  what it should hold: nearly all of it is missing).
+- Not found: a chip buffer that runs over again and again through the whole
+  sweep. The time stamps then follow the samples that did arrive, so
+  neither the steps nor the count against the clock show it; only the
+  driver's counter does (development notes 0.41.0, review-gaps).
+- So a large overflow count gets a caution line of its own (card, report,
+  summary, one console line) and never a second recording. The rule is
+  MotionCal's own choice, not measured on a real overflowing sensor: the
+  count taken as 16 samples each is more than 1 sample in 1000 of the
+  recording (27 counts or more in a 131 s sweep at 3200 samples a second),
+  and more than the 2 that a single overrun counts. The count is of
+  possible overflows (development notes 0.41.0, GAPS2).
+- The warning about a band that was not recorded adds that a peak listed
+  next to it may be the edge of the gap; a loss that names no band (many
+  short gaps, a loss without a step) says that a peak can read lower or at
+  another frequency and that a small extra peak can be the edge of a gap.
+- With two sensors, when one gives no samples the run stops as before, and
+  what the sensors read before it recorded is stored first (as up to
+  0.40.3, which stored each sensor's recording as it was read).
+- The bed map records through the same sweep code and its analysis fills
+  gaps the same way.
 
 ---
 

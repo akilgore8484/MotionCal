@@ -250,7 +250,14 @@ class PhaseRunner:
         return offload(func, *args) if offload else func(*args)
 
     def _lockin(self, geo, s, mcu, v, harmonics):
-        """{dir: {h: (a, noise_acc)}} plus per-direction details."""
+        """{dir: {h: (a, noise_acc, scatter_acc)}} plus per-direction details.
+
+        noise_acc: the stroke's noise between the harmonics, one figure for
+        all of them (as until 0.40.3; the size gates and the noise floor of
+        a verification use it). scatter_acc (0.41.0): what this one reading
+        of the harmonic is expected to scatter by from stroke to stroke
+        (calibrate.stroke_scatter: the noise at the orders next to the
+        harmonic and the part that goes with the harmonic's own size)."""
         st = geo["stepper"]
         period_steps = int(round(geo["period"] / st.get_step_dist()))
         offset = geo["turn0"] * period_steps
@@ -259,7 +266,7 @@ class PhaseRunner:
             r = orders.analyze_stroke(
                 s[:, 0], s[:, 1:4], mcu, step_dist=st.get_step_dist(),
                 period_steps=period_steps, u_xy=geo["u"], speed=v, sign=sign,
-                phase_offset=offset, harmonics=harmonics)
+                phase_offset=offset, harmonics=harmonics, near_noise=True)
             info[d] = r
             if not r.get("ok"):
                 out[d] = {}
@@ -269,7 +276,10 @@ class PhaseRunner:
                 e = r["harmonics"][str(h)]["along"]
                 m[h] = (e["accel"] * complex(math.cos(e["phase"]),
                                              math.sin(e["phase"])),
-                        r["noise_accel"]["along"])
+                        r["noise_accel"]["along"],
+                        cal.stroke_scatter(r["noise_near"][str(h)],
+                                           e["accel"],
+                                           r["harmonics"][str(h)]["freq"]))
             out[d] = m
         return out, info
 
@@ -332,13 +342,21 @@ class PhaseRunner:
             if speed_note:
                 self.ml._msg(gcmd, "%s: %s" % (name, speed_note))
             est = sum(6 * self._pass_seconds(v, geo, accel) for v in speeds)
-            self.ml._msg(gcmd, "%s: about %.0f min (4-7 passes per speed)"
-                         % (name, est / 60.))
+            # a speed whose probes disagree is measured once more: baseline
+            # and three probes again, shared by the two directions
+            more = sum(4 * self._pass_seconds(v, geo, accel) for v in speeds)
+            self.ml._msg(gcmd, "%s: about %.0f min (4-7 passes per speed). A "
+                         "speed where the test passes disagree on a harmonic "
+                         "of %g um or more is measured once more (4 passes); "
+                         "if that happened at every speed it would add %.0f "
+                         "min" % (name, est / 60., cal.REMEASURE_MIN_UM,
+                                  more / 60.))
             cool = self._coolstep(gcmd, meta, name, speeds, warn=True)
             prev = engine.motors[name].profile
             was_on = engine.motors[name].attached
             raw = {"t": [], "xyz": [], "mcu": [], "offsets": [], "passes": []}
             points = {d: [] for d in tables.DIRS}
+            extra_speeds = set()        # speeds that got a second set
             try:
                 for k, v in enumerate(speeds):
                     self.ml.web.progress(k / float(len(speeds)),
@@ -365,9 +383,25 @@ class PhaseRunner:
                         raw["passes"].append({"speed": v, "applied": {
                             d: {str(h): cal.to_table(c) for h, c in apply[d].items()}
                             for d in apply}})
+                        asks = []       # both directions share the four passes
                         for d in pts:
                             if corr[d] is not None:
                                 pts[d].add(apply[d], meas.get(d, {}))
+                                again = pts[d].remeasuring()
+                                if again and len(pts[d].passes) == 4:
+                                    extra_speeds.add(v)
+                                    asks += ["%s H%d (%.2f um)" % (
+                                        "+" if d == "pos" else "-", h,
+                                        cal.um(abs(pts[d].state[h]["d"]),
+                                               pts[d].freq(h)))
+                                        for h in again]
+                        if asks:
+                            # one line for the speed, whichever directions ask
+                            asks.sort(key=lambda x: not x.startswith("+"))
+                            gcmd.respond_info(
+                                "MotionCal: %s %g mm/s: the test passes "
+                                "disagree on %s; measuring this speed once "
+                                "more (4 passes)" % (name, v, ", ".join(asks)))
                     line = []
                     for d in tables.DIRS:
                         sm = pts[d].summary()
@@ -376,10 +410,15 @@ class PhaseRunner:
                         for h in harmonics:
                             r = sm["harmonics"][str(h)]
                             if "before_um" in r:
-                                parts.append("H%d %.2f->%.2f%s" % (
+                                why = cal.tried_note(r)
+                                parts.append("H%d %.2f->%.2f%s%s" % (
                                     h, r["before_um"], r["after_um"],
                                     "" if r["status"] == "accepted"
-                                    else "(%s)" % r["status"]))
+                                    else "(%s%s)" % (r["status"],
+                                                     ": " + why if why else ""),
+                                    "(measured twice)" if r.get("remeasured")
+                                    else "(second set not readable)"
+                                    if r.get("second_unread") else ""))
                             else:
                                 parts.append("H%d (%s)" % (h, r["status"]))
                         line.append("%s %s" % ("+" if d == "pos" else "-",
@@ -397,12 +436,20 @@ class PhaseRunner:
             # loop, right before the next motor's first pass.
             fingerprint = eng.driver_fingerprint(geo["motor"].tmc)
             # what CoolStep is doing, kept with the table (see coolstep.py)
-            table_meta = dict(_cool_meta(geo["motor"]), chip=cname)
+            # ... and the MotionCal version that built it (0.41.0), so that a
+            # later verification can say when a table predates a rule change
+            table_meta = dict(_cool_meta(geo["motor"]), chip=cname,
+                              built_by=_version())
             step_dist = geo["stepper"].get_step_dist()
             prev_dict = prev.to_dict() if prev else None
 
             def work_out():
                 from .. import runs
+                # 0.41.0: with every speed done, a newly admitted point
+                # between two good ones gives way to the value filled in
+                # from them (cal.left_out); marked before anything below is
+                # worked out, so that it all describes the table as built
+                filled = cal.keep_neighbours(points, harmonics)
                 prof = cal.build_profile(
                     name, geo["period"], harmonics, points,
                     fingerprint=fingerprint,
@@ -421,7 +468,18 @@ class PhaseRunner:
                                      for x in [dict(i, dir=d) for i in
                                                cal.interval_checks(points[d], h)]],
                        "previous": prev_dict, "profile": pd,
-                       "coolstep": cool}
+                       "coolstep": cool,
+                       # 0.41.0: points measured twice (see Point._fit) and
+                       # what that cost
+                       "remeasured": cal.remeasured_points(points),
+                       "extra_passes": 4 * len(extra_speeds),
+                       # ... and points that only the scatter rule let
+                       # through the residual gate (kept only if a measured
+                       # pass halved the harmonic: cal.IMPROVE_SCATTER)
+                       "by_scatter": cal.scatter_points(points),
+                       # ... and points left out of the table because the
+                       # value filled in from both neighbours was kept
+                       "kept_neighbours": filled}
                 runs.save_npz(
                     os.path.join(run_dir, runs.RAW, "phasecal_%s.npz" % name),
                     {"t": np.concatenate(raw["t"]),
@@ -433,6 +491,33 @@ class PhaseRunner:
                      "turn0": geo["turn0"], "passes": raw["passes"]})
                 return prof, res
             prof, res = self._off(work_out)
+            if res["remeasured"]:
+                kept, left = cal.outcome(res["remeasured"])
+                self.ml._msg(gcmd, "%s: %d point%s measured twice (%d extra "
+                             "passes), %d of them corrected%s" % (
+                                 name, len(res["remeasured"]),
+                                 "" if len(res["remeasured"]) == 1 else "s",
+                                 res["extra_passes"], kept, _left(left)))
+            if res["by_scatter"]:
+                n = len(res["by_scatter"])
+                kept, left = cal.outcome(res["by_scatter"])
+                self.ml._msg(gcmd, "%s: %d point%s whose test passes "
+                             "disagreed by no more than their expected "
+                             "scatter explains; such a point is corrected "
+                             "only if a measured pass halves the harmonic: "
+                             "%d corrected%s" % (
+                                 name, n, "" if n == 1 else "s", kept,
+                                 _left(left)))
+            if res["kept_neighbours"]:
+                at = ["%s H%d %g mm/s" % ("+" if x["dir"] == "pos" else "-",
+                                          x["h"], x["speed"])
+                      for x in res["kept_neighbours"]]
+                self.ml._msg(gcmd, "%s: %d point%s measured, but the value "
+                             "filled in from the neighbouring speeds was "
+                             "kept, because the points on both sides are "
+                             "good: %s" % (name, len(at),
+                                           "" if len(at) == 1 else "s",
+                                           ", ".join(at)))
             if prof is None:
                 self.ml._msg(gcmd, "%s: no point accepted; the previous profile "
                              "is kept" % name)
@@ -544,22 +629,55 @@ class PhaseRunner:
                              "passes": raw["passes"]})
                     self._off(save)
             made = (motor.profile.meta or {}).get("chip")
-            res = {"speeds": speeds, "skipped": skipped, "repeats": repeats,
-                   "harmonics": harmonics, "rows": rows, "chip": cname,
-                   "calibrated_with": made,
-                   "profile": motor.profile.to_dict(),
-                   "harm": ver.summarize(rows, "harm_um", "harm_noise_um"),
-                   "broad": ver.summarize(rows, "broad_um"),
-                   "per_h": {str(h): ver.summarize(
-                       [dict(r, dirs={d: {"x": x["per_h"].get(str(h)),
-                                          "n": x["noise_um"].get(str(h))}
-                                      for d, x in r["dirs"].items()})
-                        for r in rows], "x", "n") for h in harmonics}}
+            profile = motor.profile
+
+            def work_out():
+                # the statistics and the look into the calibration's record
+                # (a small file): not on Klipper's loop
+                res = {"speeds": speeds, "skipped": skipped,
+                       "repeats": repeats,
+                       "harmonics": harmonics, "rows": rows, "chip": cname,
+                       "calibrated_with": made,
+                       "profile": profile.to_dict(),
+                       "harm": ver.summarize(rows, "harm_um", "harm_noise_um"),
+                       "broad": ver.summarize(rows, "broad_um"),
+                       "per_h": {str(h): ver.summarize(
+                           ver.harmonic_rows(rows, h), "x", "n")
+                           for h in harmonics}}
+                # 0.41.0: each harmonic in each direction on its own, and
+                # what stands out there (made worse, or not reduced)
+                res["per_h_dir"] = {str(h): {d: ver.summarize(
+                    ver.harmonic_rows(rows, h, d), "x", "n")
+                    for d in tables.DIRS} for h in harmonics}
+                res["findings"] = ver.harmonic_findings(
+                    res["per_h_dir"],
+                    corrected=lambda h, d: any(
+                        p[1] or p[2] for p in profile.series(d, h)),
+                    both=res["per_h"])
+                res["built_by"] = built_by(profile, os.path.dirname(run_dir))
+                # ACTION=REBUILD is named only for a table it can rebuild
+                # ... and only for a table from before the last change to
+                # the table rules (cal.TABLE_RULES_SINCE): a later one would
+                # come out the same
+                res["advice"] = ver.findings_advice(
+                    res["findings"], res["built_by"], _version(),
+                    rebuild=cal.calibration_run_of(profile) is not None,
+                    rules_since=cal.TABLE_RULES_SINCE)
+                return res
+            res = self._off(work_out)
             st_info = res["harm"]
-            self.ml._msg(gcmd, "%s: motor harmonics %s (log-speed area), "
+            ci = st_info.get("total_ci")
+            self.ml._msg(gcmd, "%s: motor harmonics %s%s (log-speed area), "
                          "all vibration %s" % (
                              name, _pct(st_info["total"]),
+                             " (likely between %s and %s)" % (
+                                 _pct(ci[0]), _pct(ci[1])) if ci else "",
                              _pct(res["broad"]["total"])))
+            for f in res["findings"]:
+                if f["kind"] == "worse":
+                    self.ml._msg(gcmd, "%s: %s" % (name, f["text"]))
+            if res["advice"]:
+                self.ml._msg(gcmd, "%s: %s" % (name, res["advice"]))
             results[name] = res
         return results
 
@@ -579,6 +697,48 @@ class PhaseRunner:
 
 def _pct(x):
     return "-" if x is None else "%+.0f %%" % (100. * x)
+
+
+def built_by(profile, runs_dir):
+    """The MotionCal version that built this table, or None when that is
+    not known. Tables since 0.41.0 record it. For an older table it is the
+    version that ran its calibration, read from that run's own record when
+    the run is still there; not for a table that was rebuilt later
+    (ACTION=REBUILD), whose builder went unrecorded before 0.41.0."""
+    meta = getattr(profile, "meta", None) or {}
+    if meta.get("built_by"):
+        return str(meta["built_by"])
+    if meta.get("rebuilt"):
+        return None
+    # the run id in the table's source (tables from before the project was
+    # renamed say "MotionLab calibration <run>")
+    import re
+    src = getattr(profile, "source", None) or ""
+    m = re.search(r"calibration (\d{8}-\d{6}(?:-\d+)?)\s*$", src)
+    rid = m.group(1) if m else None
+    if not rid:
+        return None
+    try:
+        import json
+        with open(os.path.join(runs_dir, rid, "meta.json")) as f:
+            v = json.load(f).get("version")
+        return str(v) if v else None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def _left(n):
+    """End of a console count: points left to their neighbours' value."""
+    return (", %d left to the value filled in from the neighbouring speeds"
+            % n if n else "")
+
+
+def _version():
+    try:
+        from .. import __version__
+        return __version__
+    except Exception:
+        return None
 
 
 def _cool_meta(motor):

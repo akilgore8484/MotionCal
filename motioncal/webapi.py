@@ -491,6 +491,9 @@ class WebAPI:
     def _read_run(self, rid):
         return self.store().read(rid)
 
+    def _read_run_without_maps(self, rid):
+        return self.store().read(rid, maps=False)
+
     def _ep_run_data(self, web_request):
         rid = web_request.get_str("run")
         if not runs.is_run_id(rid):
@@ -499,12 +502,20 @@ class WebAPI:
         # loop for its length, so a big run is not handed out while the
         # toolhead moves (the service has no such limit).
         size = self.store().size(rid)
+        read = self._read_run
         if size > self.BIG_WHILE_MOVING and self._moving():
-            raise web_request.error(
-                "run %s is too large to read while the printer is moving "
-                "(%.1f MB); open it when the printer has stopped"
-                % (rid, size / 1e6))
-        out = self._off(self._read_run, rid)
+            # 0.41.0: the sweep maps (pictures, about 13 kB per recorded
+            # sweep; an 8-sweep belt run came to 339 kB with them, 187 kB
+            # without) are not counted and not sent while the toolhead
+            # moves. The page shows the run without them and says why.
+            size = self.store().size(rid, maps=False)
+            read = self._read_run_without_maps
+            if size > self.BIG_WHILE_MOVING:
+                raise web_request.error(
+                    "run %s is too large to read while the printer is moving "
+                    "(%.1f MB); open it when the printer has stopped"
+                    % (rid, size / 1e6))
+        out = self._off(read, rid)
         if out is None:
             raise web_request.error("run %s not found" % rid)
         web_request.send(out)
