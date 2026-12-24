@@ -217,3 +217,5 @@ p code,li code,td code{overflow-wrap:anywhere}
 .duo .frame img{aspect-ratio:16/9;object-fit:cover}
 @media (max-width:760px){.duo{grid-template-columns:1fr}}
 .ib{display:inline-grid;place-items:center;width:1.35em;height:1.35em;border-radius:50%;background:#1E3550;color:#9CCBF5;border:1px solid #2B4D73;font-weight:600;font-size:.85em;line-height:1;vertical-align:.08em}
+/* the one line on the Overview that must not be missed */
+.builtin{display:block;color:var(--s1);font-size:1.18em;font-weight:700;margin-bottom:4px}

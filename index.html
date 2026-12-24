@@ -31,7 +31,7 @@
   <div>
     <h2>One plugin instead of a drawer full of scripts.</h2>
     <p class="intro">Tuning a printer used to mean one tool for input shaping, another for belts, a spreadsheet for sensorless homing and a lot of guessing about driver settings. MotionCal puts every motion test behind the same buttons, keeps the raw data of every run, and compares each result with the last time you ran it.</p>
-    <p class="intro" style="margin-top:14px">It does all of this itself. You don&rsquo;t need Shake&amp;Tune, Wobblescope, klipper-phase-correction or TMC Autotune installed.</p>
+    <p class="intro" style="margin-top:14px"><b class="builtin">Everything is built in.</b> MotionCal runs every test, shows you the results and saves the settings you choose. There are no other tuning tools to install.</p>
     <p class="intro" style="margin-top:14px">Every tab and card explains itself with an <b class="ib">&#9432;</b> button: <a href="#help">see how</a>.</p>
   </div>
   <ul class="tabs" aria-label="What the dashboard does">
@@ -81,7 +81,7 @@
 
 <section id="highlights"><div class="wrap">
   <h2>What sets it apart</h2>
-  <p class="intro">Five more things worth a closer look. Every chart below comes from a real test run unless it says otherwise.</p>
+  <p class="intro">Six more things worth a closer look. Every chart below comes from a real test run unless it says otherwise.</p>
 
   <div class="hl flip">
     <div>
@@ -177,6 +177,23 @@
     <figure class="shot">
       <div class="frame"><img src="assets/img/extruder-chart.webp" width="1600" height="745" alt="Chart of toolhead shaking against flow rate: a sharp peak at about 12 cubic millimetres per second in the line for four times the electrical frequency." loading="lazy"></div>
       <figcaption><span class="tag">Real run</span><span class="tag ex">Experimental</span>Worst at about 12 mm&sup3;/s (a 152 mm/s wall with a 0.45 &times; 0.2 mm line), predicting a pattern every 0.68 mm. The pattern on that printer&rsquo;s walls measured about 0.7 mm.</figcaption>
+    </figure>
+  </div>
+
+  <div class="hl flip">
+    <div>
+      <h3>See your printer change over time</h3>
+      <p>A belt loses tension and a part works loose so slowly that you may not notice. MotionCal keeps every run and lines up the main numbers from oldest to newest, so a slow drift shows up as a line you can see.</p>
+      <ul class="facts">
+        <li>Follows the main resonance and damping of each axis, how well the belts match, and how much phase correction removes.</li>
+        <li>Tells you when a number is really moving and not just varying from run to run, once it has four runs.</li>
+        <li>Tag your runs hot or cold to see what a warm printer changes.</li>
+      </ul>
+      <a class="more" href="experimental.html#more">More about trends</a>
+    </div>
+    <figure class="shot">
+      <div class="frame"><img src="assets/img/trends.webp" width="1228" height="998" alt="The Trends over time card: over eight runs the main resonance of X falls by about 1.8 Hz and is marked as moving, while Y stays level and is marked no steady change." loading="lazy"></div>
+      <figcaption><span class="tag ex">Example data</span><span class="tag ex">Experimental</span>X is slowly dropping, which usually means a belt losing tension. Y is holding steady.</figcaption>
     </figure>
   </div>
 </div></section>
