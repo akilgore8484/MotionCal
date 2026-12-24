@@ -102,6 +102,25 @@ class Unseen(unittest.TestCase):
                     self.assertIn("too slow", r["advice"], (speed, seed))
         self.assertEqual((right[30.], right[40.]), (20, 20))
 
+    def test_moves_that_do_not_fit_gravity_give_no_map(self):
+        """0.42.0. One of X and Y read the wrong way round: until 0.41.0 the
+        map turned Z over to match and said nothing."""
+        for turn, wrong in ((((0, 1), (1, -1), (2, 1)), "y"),
+                            (((0, -1), (1, 1), (2, 1)), "x"),
+                            (((1, 1), (0, 1), (2, 1)), "swapped")):
+            with self.subTest(wrong=wrong):
+                r = result(turn=turn, moves_with="xy")
+                self.no_map(r, "unable to determine",
+                            "do not fit the direction of gravity",
+                            "mirror image", "motor directions")
+                self.assertNotIn("too slow", r["advice"])
+        r = result(turn=((0, 1), (1, -1), (2, 1)), moves_with="xy",
+                   speed=40., accel=1000.)
+        self.no_map(r, "unable to determine", "gravity", "too slow")
+        # mounted another way round, but a real mounting: a map as before
+        r = result(turn=TURNED, moves_with="xy")
+        self.assertEqual((r["result"], r["found"]["z"]), ("ok", "-z"))
+
     def test_no_motion_at_all(self):
         # 0.40.3: 8 of 40 "ok" with a random map
         for seed in SEEDS:
@@ -205,6 +224,28 @@ class Seen(unittest.TestCase):
         self.assertEqual((r["result"], r["suggested"]), ("ok", "-x,-z,-y"))
         self.assertFalse(r["change_needed"])
         self.assertEqual(r["computed"], ["z"])
+
+
+class MirroredMap(unittest.TestCase):
+    """0.42.0: the readings come through the configured axes_map. One that is
+    a mirror image must not make a right reading look wrong."""
+    def test_the_map_that_puts_it_right_is_given(self):
+        for cur in ("x,y,z", "x,y,-z", "-x,y,z", "x, -y, z", "y,x,z"):
+            t, a, moves = recording()
+            rng = np.random.default_rng(3)
+            a = np.zeros_like(a) + (0., 0., 9806.65)
+            for i, ax in enumerate("xy"):
+                t0, t1 = moves[ax][:2]
+                push = np.where((t >= t0) & (t < (t0 + t1) / 2.), 1., 0.) \
+                    - np.where((t >= (t0 + t1) / 2.) & (t < t1), 1., 0.)
+                a[:, i] += push * 200. / (t1 - t0)
+            a = a + rng.normal(0., 40., a.shape)
+            seen = np.stack([(-1. if s.strip()[0] == "-" else 1.)
+                             * a[:, "xyz".index(s.strip()[-1])]
+                             for s in cur.split(",")], axis=1)
+            r = axesmap.analyze(t, seen, moves, 1500., cur)
+            self.assertEqual((r["result"], r["suggested"]), ("ok", "x,y,z"),
+                             (cur, r.get("reason")))
 
 
 class Shown(unittest.TestCase):

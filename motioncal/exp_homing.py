@@ -34,6 +34,13 @@ How it is done here:
   does not trigger falsely, which notices the stall first. MotionCal cannot
   hear the axis; that the reference itself stops with one touch is an
   assumption, checked only by its stops agreeing with each other.
+* Where the trials are made (0.42.0): the other axis stands at the run's test
+  point (mid-travel) unless PARK= puts it elsewhere, and the tuned axis
+  starts DIST= before its end, or at the coordinate START=. On a CoreXY both
+  motors carry the load of either axis, so the sensitivity that works can
+  differ with the place of the other axis; the result says where it was
+  found (`place`). Before the closing homing both axes go back to where they
+  stand without these options.
 * How much the frame is touched, from the real runs (test/web/fixtures/
   homing_0402_*.json; a fifth run, on the Voron 2.4, took 20 like the other
   two there): a search took 20, 20, 50 and 84 trial moves. 9 to 16
@@ -156,6 +163,13 @@ AN002 = ("Trinamic application note AN-002: CoolStep scales the current from "
 BROKE_OFF = ("the test broke off before it finished (Klipper was stopped or "
              "lost power while it ran), so there is no result; run the test "
              "again")
+# The shortest start before the end of travel (see least_start): MotionCal's
+# own choice of how much travel at homing speed a trial needs before the
+# stretch in which a stop counts as "at the end", in electrical periods (four
+# full steps each). The cap is the fixed minimum of 0.40.0 to 0.41.0: nothing
+# that was accepted then is refused.
+RUN_PERIODS = 4.
+START_CAP = 10.
 SPEED_TOP = 150.        # mm/s: no trial move runs into the end faster than this
 SPEED_SPAN = (0.5, 2.)  # times the configured homing_speed
 
@@ -477,9 +491,140 @@ def findings(plan, speed=None, coolstep_speed=None):
             "it was measured in.", "printer.cfg")
     if plan.get("corexy"):
         add("note", "CoreXY: both motors move the toolhead on either axis, "
-            "so X and Y are tuned one at a time with the other axis parked "
-            "mid-travel, and a change of current or speed on one motor "
-            "means tuning both axes again.")
+            "so X and Y are tuned one at a time with the other axis parked, "
+            "and a change of current or speed on one motor means tuning both "
+            "axes again.")
+        add("note", "A value fits the place the other axis was parked at: "
+            "if your homing moves {a} while {o} is near an end, tune {a} with "
+            "{o} parked there, or let your homing move {o} to the middle "
+            "first.".format(a=plan["axis"].upper(),
+                            o=_other(plan["axis"]).upper()),
+            "MotionCal's own advice")
+    return out
+
+
+# ------------------------------------------------------------ where it is tried
+def _other(axis):
+    return "y" if axis == "x" else "x"
+
+
+def _mm(v):
+    """A position or length for a sentence: at most two decimals."""
+    return "%g" % (round(float(v), 2) + 0.)
+
+
+def least_start(period, speed, accel, margin):
+    """The shortest start before the end of travel (mm) that still tells an
+    early stop from the end.
+
+    A stop within tolerances()[0] of the end counts as "at the end", so an
+    early stop can only be seen on the travel before that. That stretch has
+    to hold the acceleration to homing speed and RUN_PERIODS electrical
+    periods at that speed. The move ends `margin` past the end and slows down
+    before it stops; where the margin is shorter than that, the start is
+    moved back by the difference, so that the homing speed is reached at all.
+    0.4 mm period, 50 mm/s, 10000 mm/s2: 1 + 1.6 + 0.13 = 2.8 mm. Rounded up
+    to a tenth, and never more than START_CAP."""
+    ramp = float(speed) ** 2 / (2. * float(accel))
+    need = tolerances(period)[0] + RUN_PERIODS * float(period) + max(
+        ramp, 2. * ramp - float(margin))
+    return min(START_CAP, math.ceil(need * 10. - 1e-6) / 10.)
+
+
+def default_start(plan):
+    """How far from the end a trial starts when nothing is entered (mm)."""
+    return min(60., (plan["position_max"] - plan["position_min"]) / 2.)
+
+
+def check_start(plan, speed, accel, margin, dist=None, start=None):
+    """(distance, coordinate) of the start of every trial move, from DIST or
+    START (or neither: the default). Raises HomingError in plain words."""
+    a = plan["axis"].upper()
+    end = plan["position_endstop"]
+    sign = 1. if plan["positive_dir"] else -1.
+    lo, hi = plan["position_min"], plan["position_max"]
+    if dist is not None and start is not None:
+        raise HomingError("DIST and START both say where the %s trials begin; "
+                          "give one of them" % a)
+    if dist is None and start is None:
+        dist = default_start(plan)
+    else:
+        if start is not None:
+            if not lo - 1e-6 <= start <= hi + 1e-6:
+                raise HomingError("START must be a position on %s from %s to "
+                                  "%s" % (a, _mm(lo), _mm(hi)))
+            dist = (end - start) * sign
+        least = least_start(plan["period_mm"], speed, accel, margin)
+        most = max(START_CAP, hi - lo - 5.)
+        if not dist >= least - 1e-6:
+            raise HomingError(
+                "the %s trials would start %s mm before the end of travel; "
+                "at least %s mm is needed here (%s %s). A stop within %s mm "
+                "of the end counts as reaching it, and before that the "
+                "carriage has to get up to %g mm/s and run a little at that "
+                "speed, or a value that triggers falsely would not show"
+                % (a, _mm(dist), _mm(least), a, _mm(end - sign * least),
+                   _mm(tolerances(plan["period_mm"])[0]), speed))
+        if not dist <= most + 1e-6:
+            raise HomingError(
+                "the %s trials would start %s mm before the end of travel; "
+                "at most %s mm is possible here (%s %s)"
+                % (a, _mm(dist), _mm(most), a, _mm(end - sign * most)))
+    at = end - sign * dist
+    if not lo - 1e-6 <= at <= hi + 1e-6:
+        raise HomingError("the start point %.1f is outside the %s axis" % (at, a))
+    return dist, at
+
+
+def check_park(plan, park):
+    """Refuse a parking position the other axis cannot go to."""
+    if park is None:
+        return
+    o, a = _other(plan["axis"]).upper(), plan["axis"].upper()
+    lo, hi = plan.get("other_min"), plan.get("other_max")
+    if lo is None or hi is None:
+        raise HomingError("PARK cannot be used: the limits of the %s axis are "
+                          "not known" % o)
+    if not lo - 1e-6 <= park <= hi + 1e-6:
+        raise HomingError("PARK must be a position on %s from %s to %s: it is "
+                          "where %s stands while %s is tuned"
+                          % (o, _mm(lo), _mm(hi), o, a))
+
+
+def place(h):
+    """Where a result was measured: {"text", "short", "near" (mm from the
+    other axis' nearer end), "advice", "short_run"}, the last two None when
+    they do not apply. None for a result stored before 0.42.0."""
+    if h.get("park") is None or h.get("start") is None or not h.get("park_axis"):
+        return None
+    a, o = h["axis"].upper(), h["park_axis"].upper()
+    found = not h.get("error") and h.get("recommended") is not None
+    lo, hi, near = _num(h.get("park_min")), _num(h.get("park_max")), None
+    spot = ""
+    if lo is not None and hi is not None:
+        near = round(min(h["park"] - lo, hi - h["park"]), 3)
+        spot = " (the middle of its travel)" \
+            if abs(h["park"] - (lo + hi) / 2.) < 1. else \
+            " (%s mm from the nearer end of its travel)" % _mm(near)
+    out = {"near": near, "advice": None, "short_run": None,
+           "short": "%s at %s, %s from %s" % (o, _mm(h["park"]), a, _mm(h["start"])),
+           "text": "%s with %s parked at %s%s; every trial move started at %s "
+                   "%s, %s mm before the end." % (
+                       "Found" if found else "Tested", o, _mm(h["park"]), spot,
+                       a, _mm(h["start"]), _mm(h["distance"]))}
+    if found and h.get("corexy"):
+        out["advice"] = (
+            "The value fits homing %s with %s about there. If your homing "
+            "leaves %s somewhere else, tune with %s at that position, or let "
+            "your homing move %s here first." % (a, o, o, o, o))
+    usual = _num(h.get("usual_distance"))
+    if found and usual and h["distance"] < usual - 1e-6:
+        out["short_run"] = (
+            "Each trial move was only %s mm long, so a value that triggers "
+            "falsely further away from the end was not caught. If %s can also "
+            "be homed from further away, repeat the test with the usual start "
+            "(%s mm before the end) and use a value that worked in both."
+            % (_mm(h["distance"]), a, _mm(usual)))
     return out
 
 
@@ -537,6 +682,17 @@ class Session:
             self.off, self.chain = 0.0, 0
         else:
             rel = delta + self.off
+            if rel < -self.late_tol:
+                # 0.42.0: this stop is short of the last one at the end, so
+                # the carriage did not get there. A false trigger close to
+                # the end looks like the end by itself, and every move after
+                # it then starts further back.
+                raise HomingError(
+                    "at %s %d the axis stopped %.1f mm short of where it "
+                    "stopped the time before, so it triggers before it "
+                    "reaches the end. The start is probably too close: start "
+                    "further from the end (DIST) and run the test again"
+                    % (self.name, value, -rel))
             if rel > self.late_tol:
                 kind, self.off = LATE, None
             else:
@@ -1332,6 +1488,21 @@ def bar(h):
 
 
 def headline(h):
+    """The result in one line. The place of the other axis and the start are
+    named when they were not the usual ones; otherwise the line is as it
+    always was."""
+    line = _headline(h)
+    if h.get("error"):
+        return line
+    if h.get("park_set") and h.get("park") is not None:
+        line += ", with %s at %s" % (h["park_axis"].upper(), _mm(h["park"]))
+    usual = _num(h.get("usual_distance"))
+    if usual and abs(h["distance"] - usual) > 0.01:
+        line += ", starting %s mm before the end" % _mm(h["distance"])
+    return line
+
+
+def _headline(h):
     ax = h["axis"].upper()
     if h.get("error"):
         return "%s: stopped: %s" % (ax, h["error"])
@@ -1407,7 +1578,8 @@ def analyze(meta):
     gets the same fields when it is analysed again: label (always ""),
     thermal, coolstep, findings (CoolStep line refreshed), moves, and for a
     finished search grade, verdict, margins, beside, repeat_mm, repeat_n,
-    repeat_range_mm, expect, bar, headline. A result that holds trials but
+    repeat_range_mm, expect, bar, headline, and `place` where the result
+    says where it was measured (0.42.0 on; see place). A result that holds trials but
     neither a status nor an error (the test never came to its end) is given
     the error BROKE_OFF and `broke_off` true."""
     out = {}
@@ -1416,6 +1588,8 @@ def analyze(meta):
         r = dict(h)
         r["label"] = ""
         r["thermal"] = thermal(temps)
+        if place(h):
+            r["place"] = place(h)
         r["coolstep"] = coolstep_info(h, meta.get("drivers")) \
             if h.get("field") else None
         if h.get("findings") is not None:
@@ -1620,10 +1794,34 @@ def live_plan(ml, axis):
     plan["default_accel"] = plan.get("homing_accel") or amax
     # what a run with the default options takes (tune() works it out again
     # from the options it is given)
-    span = plan["position_max"] - plan["position_min"]
-    plan["expect"] = expect(hs, plan["default_accel"], min(60., span / 2.), 2.0,
+    plan["usual_distance"] = default_start(plan)
+    plan["expect"] = expect(hs, plan["default_accel"], plan["usual_distance"], 2.0,
                             *_back(ml, amax))
+    _live_place(ml, plan)
     return plan
+
+
+def _live_place(ml, plan):
+    """What the form and the checks need to know about where the trials are
+    made: the other axis, its limits and where it stands by default, and the
+    figures of least_start that do not depend on the options."""
+    o = _other(plan["axis"])
+    lim = ((ml.info or {}).get("axes") or {}).get(o) or {}
+    lo, hi = _num(lim.get("min")), _num(lim.get("max"))
+    try:
+        lo, hi = [float(v) for v in _rail(ml, o).get_range()]
+    except Exception:
+        pass            # another layout on that axis: discovery's limits stand
+    plan.update(other=o, other_min=lo, other_max=hi, park_default=None)
+    try:
+        plan["park_default"] = float(ml._default_point()["xyz".index(o)])
+    except Exception:
+        pass
+    period = plan.get("period_mm") or 0.
+    if period > 0:
+        plan["usual_margin"] = min(10., max(3., 4. * period))
+        plan["start_base"] = tolerances(period)[0] + RUN_PERIODS * period
+        plan["start_cap"] = START_CAP
 
 
 def _back(ml, amax):
@@ -1821,6 +2019,29 @@ class _Current:
         self.helpers, self.before = [], {}
 
 
+def _options(gcmd, plan, amax):
+    """The options of a run, read and checked; the same for the command
+    (before anything starts) and the test. Raises HomingError."""
+    period = plan.get("period_mm") or 0.
+    if not period or period <= 0:
+        raise HomingError("the motor's electrical period is unknown")
+    o = {"period": period,
+         "speed_in": gcmd.get_float("SPEED", None, above=0.),
+         "current_in": gcmd.get_float("CURRENT", None, above=0.),
+         "accel_in": gcmd.get_float("ACCEL", None, above=50., maxval=amax)}
+    check_inputs(plan, o["speed_in"], o["current_in"])
+    o["speed"] = plan["homing_speed"] if o["speed_in"] is None else o["speed_in"]
+    o["accel"] = plan["default_accel"] if o["accel_in"] is None else o["accel_in"]
+    o["margin"] = gcmd.get_float("MARGIN", min(10., max(3., 4. * period)),
+                                 minval=1., maxval=10.)
+    o["dist"], o["start"] = check_start(
+        plan, o["speed"], o["accel"], o["margin"],
+        gcmd.get_float("DIST", None), gcmd.get_float("START", None))
+    o["park"] = gcmd.get_float("PARK", None)
+    check_park(plan, o["park"])
+    return o
+
+
 def _cap(text):
     return text[:1].upper() + text[1:]
 
@@ -1875,27 +2096,17 @@ def tune(ml, gcmd, run_dir, center, meta):
     vmax, amax = ml._cfg_limits()
     end = plan["position_endstop"]
     sign = 1. if plan["positive_dir"] else -1.
-    span = plan["position_max"] - plan["position_min"]
-    period = plan.get("period_mm") or 0.
-    if not period or period <= 0:
-        raise HomingError("the motor's electrical period is unknown")
-    speed_in = gcmd.get_float("SPEED", None, above=0.)
-    current_in = gcmd.get_float("CURRENT", None, above=0.)
-    accel_in = gcmd.get_float("ACCEL", None, above=50., maxval=amax)
-    check_inputs(plan, speed_in, current_in)
-    speed = plan["homing_speed"] if speed_in is None else speed_in
-    default_accel = plan["default_accel"]
-    accel = default_accel if accel_in is None else accel_in
-    dist = gcmd.get_float("DIST", min(60., span / 2.), minval=10.,
-                          maxval=max(10., span - 5.))
-    margin = gcmd.get_float("MARGIN", min(10., max(3., 4. * period)),
-                            minval=1., maxval=10.)
+    opt = _options(gcmd, plan, amax)
+    period, margin = opt["period"], opt["margin"]
+    current_in, accel_in = opt["current_in"], opt["accel_in"]
+    speed, accel, default_accel = opt["speed"], opt["accel"], plan["default_accel"]
+    dist, start = opt["dist"], opt["start"]
+    usual = default_start(plan)
+    # where the other axis stands during the trials: PARK, else where the run
+    # put it (center), and then it is never moved
+    o, park = "xyz".index(other), opt["park"]
     repeats = gcmd.get_int("REPEATS", 3, minval=1, maxval=8)
     pause = gcmd.get_float("PAUSE", 2.0, minval=0.5, maxval=10.)
-    start = end - sign * dist
-    if not plan["position_min"] - 1e-6 <= start <= plan["position_max"] + 1e-6:
-        raise HomingError("the start point %.1f is outside the %s axis" % (
-            start, axis.upper()))
     original = int(fields.get_field(plan["field"]))
     sc = scale_of(plan)
     back_speed, back_accel = _back(ml, amax)
@@ -1907,6 +2118,10 @@ def tune(ml, gcmd, run_dir, center, meta):
         "field_name", "option", "lo", "hi", "more", "engine", "autotune",
         "autotune_section", "autotune_option", "corexy"))
     res.update(original=original, speed=speed, accel=accel, distance=dist,
+               start=start, usual_distance=usual, park_axis=other,
+               park=float(center[o]) if park is None else park,
+               park_set=park is not None, park_min=plan.get("other_min"),
+               park_max=plan.get("other_max"),
                margin=margin, repeats=repeats, pause=pause, period_mm=period,
                label="", expect=exp,
                driver_fields=plan.get("driver_fields"),
@@ -1919,24 +2134,48 @@ def tune(ml, gcmd, run_dir, center, meta):
                findings=findings(plan, speed, plan.get("coolstep_speed")))
     meta.setdefault("homing", {})[axis] = res
     ml._msg(gcmd, "sensorless homing %s (%s): %s searched from %d (most "
-            "sensitive) toward %d, homing at %g mm/s from %g mm before the end. "
+            "sensitive) toward %d, homing at %g mm/s from %g mm before the end%s. "
             "%s Many trial moves run into the end of travel at that speed as a "
             "normal sensorless home does; a value that never triggers pushes "
             "against the frame for %.1f mm. Keep the emergency stop in reach" % (
                 axis.upper(), plan["section"], plan["field_name"],
                 plan["most_sensitive"], plan["least_sensitive"], speed, dist,
+                "" if park is None else ", with %s parked at %s" % (
+                    other.upper(), _mm(park)),
                 exp["text"], margin))
     for f in res["findings"]:
         if f["level"] == "warn":
             ml._msg(gcmd, "check: " + f["text"])
 
-    def place():
-        """To the start point, gently."""
+    def go(i, where):
+        """One axis to a coordinate, gently."""
         ml._set_limits(None, back_accel)
         pos = list(th.get_position())
-        pos[a] = start
+        pos[i] = where
         ml._move(pos[:3], back_speed)
         th.wait_moves()
+
+    parked = [False]
+
+    def to_start():
+        """To the start point; before the first trial the other axis goes to
+        its parking position, while the tuned one is still away from its end."""
+        if park is not None and not parked[0]:
+            go(o, park)
+            parked[0] = True
+        go(a, start)
+
+    def back_out():
+        """After the last trial: the tuned axis off its end, at least as far
+        as the usual start, then the other axis back to where the run had it.
+        The closing homes thus start where they do without PARK, DIST and
+        START. Homing from beside the end is also what Kalico answers with a
+        second homing move (min_home_dist). And it matters on CoreXY: a motor that skipped has shifted the
+        other axis by up to a few millimetres, and beside its end that would
+        be too close for its own homing."""
+        go(a, end - sign * max(dist, usual))
+        if parked[0]:
+            go(o, center[o])
 
     def settle(stops):
         """Stand still for the pause (Klipper's documentation: the driver's
@@ -1956,7 +2195,7 @@ def tune(ml, gcmd, run_dir, center, meta):
 
     def trial(value):
         ml._stop_point()
-        place()
+        to_start()
         _set_field(ml, plan, value)
         settle(endstops)
         ml._set_limits(None, accel)
@@ -2032,12 +2271,14 @@ def tune(ml, gcmd, run_dir, center, meta):
             # the motors may have skipped against the end, which on CoreXY
             # shifts the other axis too: neither position is certain
             res["unhomed"] = _unhome(ml, both)
+            by_hand = "away from the end by hand" if park is None else \
+                "to the middle of both axes by hand"
             res["after"] = (
                 "%s (on a CoreXY printer a motor that skipped against the end "
                 "shifts the other axis as well). The carriage may be resting "
                 "against the end of travel with the motors on: switch the "
-                "motors off, move it away from the end by hand, then home "
-                "again" % _cap(res["unhomed"]))
+                "motors off, move it %s, then home again"
+                % (_cap(res["unhomed"]), by_hand))
         else:
             res["after"] = (
                 "The carriage may be resting against the end of travel with "
@@ -2077,7 +2318,7 @@ def tune(ml, gcmd, run_dir, center, meta):
     # trips over a stall flag left by the last trial. On CoreXY the other
     # axis is homed too: motors that skipped against the end shift it.
     try:
-        place()
+        back_out()
         settle(endstops)
         ml._set_limits(None, accel)
         ml.gcode.run_script_from_command("G28 %s" % axis.upper())
@@ -2088,7 +2329,6 @@ def tune(ml, gcmd, run_dir, center, meta):
         th.wait_moves()
         res["rehomed"] = axis.upper()
         if plan.get("corexy"):
-            o = "xyz".index(other)
             try:
                 stops = _rail(ml, other).get_endstops()
             except HomingError:
@@ -2120,6 +2360,10 @@ def tune(ml, gcmd, run_dir, center, meta):
         ml._msg(gcmd, "sensorless homing %s. %s %s restored to %d; nothing was "
                 "changed in printer.cfg" % (headline(res), grade(res)[1],
                                             plan["field_name"], original))
+        spot = place(res)
+        if spot and (park is not None or dist < usual - 1e-6):
+            ml._msg(gcmd, " ".join(x for x in (
+                spot["text"], spot["advice"], spot["short_run"]) if x))
         near = beside(res)
         if near:
             ml._msg(gcmd, "the value beside it: " + near["text"])
@@ -2133,8 +2377,12 @@ NO_FIRST_TIME = ("first-time setup is not part of this version; the axis must "
 
 
 def command(ml, gcmd):
-    """MOTIONCAL_TUNE_HOMING AXIS=X|Y [REPEATS=3] [DIST=] [SPEED=] [ACCEL=]
-    [CURRENT=] [MARGIN=] [PAUSE=] CONFIRM=1"""
+    """MOTIONCAL_TUNE_HOMING AXIS=X|Y [REPEATS=3] [PARK=] [DIST= | START=]
+    [SPEED=] [ACCEL=] [CURRENT=] [MARGIN=] [PAUSE=] CONFIRM=1
+
+    PARK: where the other axis stands during the trials (its coordinate).
+    DIST or START: where every trial move begins, as a distance from the end
+    of travel or as a coordinate of the tuned axis."""
     ml._need_info(gcmd)
     axis = gcmd.get("AXIS", "").lower()
     if axis not in ("x", "y"):
@@ -2146,8 +2394,7 @@ def command(ml, gcmd):
         raise gcmd.error("MotionCal: %s cannot be tuned: %s" % (axis.upper(),
                                                                 plan["reason"]))
     try:
-        check_inputs(plan, gcmd.get_float("SPEED", None, above=0.),
-                     gcmd.get_float("CURRENT", None, above=0.))
+        opt = _options(gcmd, plan, ml._cfg_limits()[1])
     except HomingError as e:
         raise gcmd.error("MotionCal: %s; nothing was started" % e)
     if not gcmd.get_int("CONFIRM", 0):
@@ -2162,9 +2409,11 @@ def command(ml, gcmd):
                 "with the emergency "
                 "stop in reach, make sure the carriage can reach its end "
                 "freely, then repeat the command with CONFIRM=1 (the printer "
-                "must be homed, by the homing that works today)"
+                "must be homed, by the homing that works today)%s"
                 % (axis.upper(), MOVES_SEEN[0], MOVES_SEEN[1], MAX_TRIALS,
-                   plan["field_name"]))
+                   plan["field_name"], "" if opt["park"] is None else
+                   ". %s is moved to %s first and stays there during the trials"
+                   % (_other(axis).upper(), _mm(opt["park"]))))
         return
     if ml.web.task is not None:
         raise gcmd.error("MotionCal: refused while %s is running" % ml.web.task)

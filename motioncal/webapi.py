@@ -134,7 +134,8 @@ COMMANDS = {
                       ("STEPPER", "PWM_OFS", "PWM_GRAD", "SAVE", "QUEUE", "REQ"), False),
     # sensorless homing tuning (0.40.0, motioncal/exp_homing.py)
     "tune_homing": ("MOTIONCAL_TUNE_HOMING",
-                    ("AXIS", "REPEATS", "DIST", "SPEED", "ACCEL", "CURRENT",
+                    ("AXIS", "REPEATS", "PARK", "DIST", "START", "SPEED",
+                     "ACCEL", "CURRENT",
                      "MARGIN", "PAUSE", "TAG"), True),
     # TESTED_AT: the homing speed the value was measured at (0.40.3); the
     # command refuses when the axis homes at another speed now

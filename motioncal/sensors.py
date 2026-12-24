@@ -4,6 +4,8 @@ Judged from a short recording with the printer still. Two separate
 questions are answered: is the sensor connected (`ok`), and is what it sends
 complete (`lost`). No Klipper imports.
 """
+import time
+
 import numpy as np
 
 from .analysis import checks
@@ -15,6 +17,57 @@ GAP_FACTOR = checks.GAP_FACTOR      # 1.5 sample periods: a sample is missing
 SERIOUS_LOSS = checks.SERIOUS_LOSS  # more than 1 in 1000 missing: a fault
 GRAVITY_FINE = 0.05     # within 5 % of 1 g: nothing to say
 GRAVITY_BAD = 0.25      # beyond 25 %: the readings are wrong, not just offset
+
+
+SAMPLES_AT_ONCE = 5000
+
+
+def samples_array(raw):
+    """Accelerometer samples (a list of (time, x, y, z, ...)) as an n x 4
+    array. Built a few thousand at a time with a pause in between: turning
+    400,000 samples into an array in one call holds Python's interpreter
+    lock throughout (about 1.2 s on a Pi 4, seen in run 20261220-204400), so
+    Klipper's main loop could not run even with this in a worker thread."""
+    n = len(raw) if raw else 0
+    out = np.empty((n, 4), dtype=float)
+    for i in range(0, n, SAMPLES_AT_ONCE):
+        part = raw[i:i + SAMPLES_AT_ONCE]
+        out[i:i + len(part)] = [tuple(x)[:4] for x in part]
+        time.sleep(0)               # let other threads have the interpreter
+    return out
+
+
+def read_samples(client):
+    """A finished recording as an n x 4 array (time, x, y, z).
+
+    0.42.0: read batch by batch from what the client collected. Asking the
+    client for its samples (get_samples) makes one small object of every
+    sample first, several hundred thousand of them: slow in itself, and it
+    sets off Python's memory clean-up, which stops every thread, Klipper's
+    main loop included. The same samples as get_samples: those between the
+    client's start and end of the recording. A client that keeps its batches
+    in another way is asked for its samples as before.
+    Call it in a worker thread (offload): it takes a while."""
+    msgs = getattr(client, "msgs", None)
+    t0 = getattr(client, "request_start_time", None)
+    t1 = getattr(client, "request_end_time", None)
+    if not isinstance(msgs, list) or not msgs or t0 is None or t1 is None:
+        return samples_array(client.get_samples())
+    parts = []
+    try:
+        for i, m in enumerate(list(msgs)):
+            data = m["data"]
+            if len(data):
+                a = np.array([x[:4] for x in data], dtype=float)
+                late = np.flatnonzero(a[:, 0] > t1)
+                if len(late):
+                    a = a[:late[0]]
+                parts.append(a[a[:, 0] >= t0])
+            if i % 20 == 19:
+                time.sleep(0)       # let other threads have the interpreter
+    except (KeyError, TypeError, ValueError, IndexError):
+        return samples_array(client.get_samples())
+    return np.concatenate(parts) if parts else np.zeros((0, 4))
 
 
 def counters(client):

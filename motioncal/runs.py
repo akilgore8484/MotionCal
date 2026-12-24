@@ -483,7 +483,10 @@ def _analyze_shapers(run_dir, meta, kfit, out):
                           if h] + hints.peaks(
                               [p for p in r["peaks"]
                                if not p.get("above_sweep")
-                               and not p.get("at_sweep_end")], axis)
+                               and not p.get("at_sweep_end")], axis) \
+            + hints.shape(r["freqs"], r["psd"], [
+                p for p in r["peaks"] if not p.get("above_sweep")
+                and not p.get("at_sweep_end")])       # 0.42.0
         recs.setdefault(axis, []).append(entry)
         fits.setdefault(axis, []).append({"chip": info["chip"], "cd": cd,
                                           "fit": r})
@@ -728,6 +731,11 @@ def analyze_run(run_dir, klipper_path=None, write=True):
         errors.append("experimental: %s" % e)
         results["experimental"] = None
     results["previous"] = previous_results(run_dir, results)
+    try:        # tips from several tests together, and a text for an AI (0.42.0)
+        from . import tips
+        results.update(tips.make(run_dir, meta, results))
+    except Exception as e:
+        errors.append("tips: %s" % e)
     results["summary"] = summary_lines(meta, results)
     if write:
         write_json(os.path.join(run_dir, "results.json"), results)
@@ -961,6 +969,7 @@ def summary_lines(meta, res):
     bs = res.get("belts_sensors")
     if bs and bs.get("note"):
         lines.append("Belts: " + bs["note"])
+    from .analysis import vibrations as _vib
     for chip, arms in (res.get("vibrations") or {}).items():
         for arm, v in arms.items():
             if v.get("error"):
@@ -979,7 +988,8 @@ def summary_lines(meta, res):
                              else "",
                              (", ".join("%g-%g" % (r["from"], r["to"])
                                         for r in v["speed_ranges"]) + " mm/s")
-                             if v["speed_ranges"] else "none",
+                             if v["speed_ranges"]
+                             else _vib.counted_text(v) or "none",
                              "%.0f %%" % v["symmetry_pct"]
                              if v.get("symmetry_pct") is not None else "-"))
     for stepper, by_chip in (res.get("motors") or {}).items():

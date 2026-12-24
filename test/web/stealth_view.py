@@ -6,7 +6,7 @@ Normal: the tile, the start dialog (motors that qualify,
 motors left out with the reason, option help), the command that is sent,
 the report card (values offered only when the rounds agree), the Use…
 dialog (waiting list, one save; refused with the reason when TMC Autotune
-is set up for the motor), in all three themes.
+is set up for the motor), in every theme.
 "none" (mock started with MOCK_STEALTH=none): no motor is in StealthChop,
 so the tile is greyed out and says why.
 
@@ -244,7 +244,7 @@ async def main():
               "already starts from these values" in await pg.inner_text("#expDetail [data-sth-same=stepper_z]"))
 
         # ---- the card in the other themes, and narrow
-        for theme in ("machined", "clean"):
+        for theme in ("slate", "titanium", "duotone", "machined", "clean"):
             await pg.evaluate("t => setTheme(t)", theme)
             await pg.wait_for_timeout(500)
             if not await pg.locator("#expDetail [data-help=ex_stealth]").count():

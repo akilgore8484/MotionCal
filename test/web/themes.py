@@ -1,8 +1,10 @@
-"""0.32.0: the three dashboard themes.
+"""The dashboard themes (0.32.0; six since 0.42.0).
 
-For each theme (instrument = the default, machined, clean): the picker, every
+For each theme (instrument = the default, slate, titanium, duotone, machined, clean): the picker, every
 tab without errors or sideways overflow, readable contrast worked out from the
-theme's colour variables, charts taking the theme's colours, the camera card
+theme's colour variables (also inside the chart screens of titanium and
+duotone, whose panels are light, and in duotone's dark header), charts and
+canvases taking the theme's colours, the pointer's box matching the curves, the camera card
 working as before, and the Experimental tiles, report and dialog.
 
     python3 test/web/themes.py PORT
@@ -26,11 +28,14 @@ BASE = "http://127.0.0.1:%d" % PORT
 URL = BASE + "/motioncal/"
 SHOTS = os.environ.get("MC_SHOTS", "/tmp/theme_shots")
 INJECTED = os.environ.get("MC_THEME", "")
-THEMES = [("instrument", "Bench instrument"), ("machined", "Machined aluminum"), ("clean", "Clean")]
+THEMES = [("instrument", "Bench instrument"), ("slate", "Slate"), ("titanium", "Titanium"),
+          ("duotone", "Two-tone"), ("machined", "Machined aluminum"), ("clean", "Clean")]
 NAMES = [t for t, _ in THEMES]
 TABS = ["overview", "phase", "shaper", "belts", "vib", "live", "history", "exp"]
 VARS = ["--bg", "--card", "--inset", "--btn", "--ink", "--ink2", "--ok", "--warn", "--bad",
         "--accent", "--onacc", "--s1", "--s2", "--s3", "--s4", "--s5"]
+EXTRA = ["--link", "--navon"]
+DARK_SCREENS = ("titanium", "duotone")       # light panels, dark chart screens
 SERVICE = re.compile(r":715\d(/|$)")
 FAILS = []
 # Problems the page had before the themes, kept in view instead of hidden:
@@ -50,8 +55,8 @@ def note(text):
 
 
 # ---- colours ----------------------------------------------------------
-READ_VARS = """(names) => {
-  const cs = getComputedStyle(document.documentElement), out = {};
+READ_VARS = """([names, sel]) => {
+  const cs = getComputedStyle(sel ? document.querySelector(sel) : document.documentElement), out = {};
   const probe = document.createElement('span'); probe.style.display = 'none'; document.body.appendChild(probe);
   for (const n of names) {
     const raw = cs.getPropertyValue(n).trim();
@@ -86,7 +91,8 @@ def ratio(fg, bg):
     return (max(a, b) + 0.05) / (min(a, b) + 0.05)
 
 
-def contrast_checks(theme, v):
+def contrast_checks(theme, v, chart=False):
+    """chart: True for the colours inside a chart screen (no page, no buttons), None for a dark header."""
     missing = [n for n in VARS if not rgb(v[n]["rgb"])]
     check("%s: every colour variable is set to a colour" % theme, not missing,
           {n: v[n]["raw"] for n in missing})
@@ -96,7 +102,14 @@ def contrast_checks(theme, v):
     for fg in ("--ink", "--ink2", "--ok", "--warn", "--bad"):
         pairs += [(fg, bgn, 4.5) for bgn in ("--bg", "--card", "--inset")]
     pairs += [("--ink", "--btn", 4.5), ("--onacc", "--accent", 4.5)]
-    for s in ("--s1", "--s2", "--s3", "--s4", "--s5"):
+    if theme in ("slate", "titanium", "duotone"):       # 0.42.0: these also on a button's face
+        pairs += [(fg, "--btn", 4.5) for fg in ("--ink2", "--ok", "--warn", "--bad", "--link")]
+        pairs += [("--link", bgn, 4.5) for bgn in ("--bg", "--card", "--inset")]
+    if chart:
+        pairs = [(a, b, n) for a, b, n in pairs if b in ("--card", "--inset")]
+    if chart is None:
+        pairs = [(a, "--inset", 4.5) for a in ("--ink", "--ink2", "--ok", "--warn", "--bad", "--link", "--navon")] + [("--ink", "--btn", 4.5)]
+    for s in () if chart is None else ("--s1", "--s2", "--s3", "--s4", "--s5"):
         pairs += [(s, "--inset", 3.0), (s, "--card", 3.0)]
     bad = []
     for fg, bgn, need in pairs:
@@ -265,15 +278,26 @@ async def main():
         check("no errors while using the picker", not errs, take())
 
         # ---- per theme -----------------------------------------------------
-        values, cam_shapes, strokes_by_theme = {}, {}, {}
+        values, screens, cam_shapes, strokes_by_theme = {}, {}, {}, {}
         for t in NAMES:
             await pg.set_viewport_size({"width": 1300, "height": 1000})
             await pg.evaluate("n => setTheme(n)", t)
             await pg.wait_for_timeout(400)
             take()
             # 3. contrast, from the variables
-            values[t] = await pg.evaluate(READ_VARS, VARS)
+            values[t] = await pg.evaluate(READ_VARS, [VARS + EXTRA, ""])
             contrast_checks(t, values[t])
+            screens[t] = await pg.evaluate(READ_VARS, [VARS + EXTRA, "#scr"])
+            if t in DARK_SCREENS:
+                contrast_checks(t + ", inside a chart", screens[t], chart=True)
+            else:
+                check("%s: charts use the page's own colours" % t, screens[t] == values[t])
+            if t == "duotone":
+                contrast_checks(t + ", header and navigation", await pg.evaluate(READ_VARS, [VARS + EXTRA, "header"]),
+                                chart=None)
+            check("%s: heat maps are drawn for a %s chart background" % (t, "light" if t in ("machined", "clean") else "dark"),
+                  await pg.evaluate("themeDark()") == (lum(rgb(screens[t]["--inset"]["rgb"])) < 0.2)
+                  and await pg.evaluate("themeDark()") == (t not in ("machined", "clean")))
 
             # 2. every tab, wide
             wide_bad, vis_bad, tab_errs = [], [], []
@@ -438,14 +462,14 @@ async def main():
 
         # ---- 4. charts follow the theme ----------------------------------
         await pg.set_viewport_size({"width": 1300, "height": 1000})
-        s1 = {t: values[t]["--s1"]["rgb"] for t in NAMES}
-        series = {t: set(values[t][n]["rgb"] for n in ("--s1", "--s2", "--s3", "--s4", "--s5")) for t in NAMES}
+        s1 = {t: screens[t]["--s1"]["rgb"] for t in NAMES}
+        series = {t: set(screens[t][n]["rgb"] for n in ("--s1", "--s2", "--s3", "--s4", "--s5")) for t in NAMES}
         pairs = [(a, c) for a in NAMES for c in NAMES if a != c and s1[a] != s1[c] and s1[a] and s1[c]]
         if not any(strokes_by_theme.get(t) for t in NAMES):
             check("charts follow the theme: an SVG chart with lines is on the Input shaper tab", False,
                   "no .chartbox svg lines found")
         elif not pairs:
-            note("--s1 is the same in all three themes (%s): chart colour change cannot be observed" % s1)
+            note("--s1 is the same in every theme (%s): chart colour change cannot be observed" % s1)
         else:
             a, c = pairs[0]
             await pg.evaluate("n => setTheme(n)", a)
@@ -468,13 +492,40 @@ async def main():
                 st = strokes_by_theme.get(t) or []
                 check("%s: Input shaper chart uses this theme's series colours" % t,
                       any(x in series[t] for x in st), sorted(set(st))[:8])
+        # the box beside the pointer lies outside the chart: its marks and text must still be the chart's (0.42.0)
+        for t in NAMES:
+            await pg.evaluate("n => setTheme(n)", t)
+            await go_tab(pg, "shaper", 900)
+            hit = pg.locator("#t-shaper .chartbox .hit").first
+            await hit.scroll_into_view_if_needed()
+            box = await hit.bounding_box()
+            await pg.mouse.move(box["x"] + box["width"] * 0.35, box["y"] + box["height"] * 0.5)
+            await pg.wait_for_timeout(200)
+            tip = await pg.evaluate("""() => { const e = document.getElementById('tip'), cs = getComputedStyle(e);
+              return {shown: cs.display !== 'none', bg: cs.backgroundColor, color: cs.color,
+                muted: getComputedStyle(e.querySelector('.muted')).color,
+                marks: [...e.querySelectorAll('.sw')].map(x => getComputedStyle(x).backgroundColor),
+                legend: [...document.querySelector('#t-shaper .chartbox .legend').querySelectorAll('i')].map(x => getComputedStyle(x).borderTopColor)}; }""")
+            check("%s: the box beside the pointer: marks as in the chart's legend, readable text" % t,
+                  tip["shown"] and tip["marks"] and all(m in tip["legend"] for m in tip["marks"])
+                  and min(ratio(rgb(tip["color"]), rgb(tip["bg"])), ratio(rgb(tip["muted"]), rgb(tip["bg"]))) >= 4.5, tip)
+            await pg.mouse.move(2, 2)
         check("no errors while switching themes on a chart", not errs, take())
+
+        # ---- 4b. picker order, and a stored name this page does not know
+        order = await pg.evaluate("[...document.querySelectorAll('#themeMenu [data-theme-pick]')].map(b=>b.dataset.themePick)")
+        check("the picker lists the themes from dark to light", order == NAMES, order)
+        if not INJECTED:
+            await pg.evaluate("localStorage.setItem('motioncal.theme','no-such-theme')")
+            await pg.reload()
+            await pg.wait_for_timeout(1300)
+            check("an unknown stored theme falls back to Bench instrument", await theme_now(pg) == "instrument", await theme_now(pg))
 
         # ---- 5b. camera card the same in all three ------------------------
         if len(cam_shapes) == len(NAMES):
             ref = cam_shapes[NAMES[0]]
             diff = [t for t in NAMES[1:] if cam_shapes[t] != ref]
-            check("camera card has the same contents in all three themes", not diff,
+            check("camera card has the same contents in every theme", not diff,
                   {t: cam_shapes[t] for t in [NAMES[0]] + diff})
         await b.close()
     print("screenshots: %s" % SHOTS)

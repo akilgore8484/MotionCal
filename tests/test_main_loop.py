@@ -399,6 +399,72 @@ class LoopBase:
                         "%.3f s)" % (res["worst_s"], old))
         self.assertEqual(ext.samples_array([]).shape, (0, 4))
 
+    def test_a_recording_is_read_batch_by_batch_and_the_loop_runs(self):
+        """0.42.0: the same samples as the client's own get_samples, without
+        an object for every one of them, and Klipper's loop keeps its turn."""
+        import collections
+        Acc = collections.namedtuple(
+            "Accel_Measurement", ("time", "accel_x", "accel_y", "accel_z"))
+
+        class Client(object):
+            def __init__(self, n, batch):
+                raw = [(i * 0.0003, 1.0 + i, 2.0 - i, 9.8) for i in range(n)]
+                self.msgs = [{"data": raw[i:i + batch], "errors": 0}
+                             for i in range(0, n, batch)] + [{"data": []}]
+                self.request_start_time = 100.5 * 0.0003
+                self.request_end_time = (n - 50.5) * 0.0003
+                self.asked = 0
+
+            def get_samples(self):
+                self.asked += 1
+                out = []
+                for m in self.msgs:
+                    for t, x, y, z in m["data"]:
+                        if t < self.request_start_time:
+                            continue
+                        if t > self.request_end_time:
+                            break
+                        out.append(Acc(t, x, y, z))
+                return out
+        from motioncal import sensors
+        c = Client(400000, 330)
+        whole = sensors.samples_array(c.get_samples())
+        c.asked = 0
+        ml, _ = host(self.reactor, self.tmp)
+        res, out, _ = run_on_loop(self.reactor,
+                                  lambda: ml.offload(ext._samples, c))
+        self.assertTrue(np.array_equal(out, whole))
+        self.assertEqual(c.asked, 0)
+        self.assertLess(res["worst_s"], LIMIT)
+        # a client that keeps its batches in another way is asked, as before
+        d = Client(1000, 100)
+        want = sensors.samples_array(d.get_samples())
+        d.msgs = tuple(d.msgs)
+        self.assertTrue(np.array_equal(sensors.read_samples(d), want))
+        d.msgs = [{"other": 1}]
+        d.get_samples = lambda: [(1., 2., 3., 4.)]
+        self.assertEqual(sensors.read_samples(d).tolist(), [[1., 2., 3., 4.]])
+        d.msgs = []
+        self.assertEqual(len(sensors.read_samples(Client(0, 10))), 0)
+
+    def test_no_recording_is_read_on_the_main_loop(self):
+        """The vibrations test read them on it until 0.41.0 and held Klipper
+        up for 0.3 to 2.1 s after every direction."""
+        import re
+        src = open(ext.__file__).read()
+        calls = [ln.strip() for ln in src.splitlines()
+                 if re.search(r"\b_samples\(", ln)]
+        # its definition and samples_of, which the tests hand to offload
+        self.assertEqual(sorted(calls), ["def _samples(client):",
+                                         "return _samples(client)"])
+        self.assertGreaterEqual(src.count("self.offload(_samples, "), 6)
+        here = os.path.dirname(os.path.dirname(os.path.abspath(ext.__file__)))
+        for dirpath, _dirs, files in os.walk(os.path.join(here, "motioncal")):
+            for f in files:
+                if f.endswith(".py") and f != "sensors.py":
+                    self.assertNotIn("get_samples()", open(os.path.join(
+                        dirpath, f)).read(), f)
+
     # -- the helper -----------------------------------------------------------------------
     def test_offload_returns_and_raises(self):
         ml, _ = host(self.reactor, self.tmp)

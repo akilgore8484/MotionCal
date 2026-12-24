@@ -970,6 +970,14 @@ def card_faults(r):
         out.append("a range ends on the rising top end")
     if r["rising"]["bottom"] and s[0] in in_range:
         out.append("a range begins on the rising bottom end")
+    for q in r.get("speed_ranges_counted") or []:       # 0.42.0
+        inside = [v for v in s if q["from"] <= v <= q["to"]]
+        if r["speed_ranges"]:
+            out.append("ranges of both kinds at once")
+        if max(worst[v] for v in inside) > level or listed & set(inside) \
+                or any(p["speed"] in inside for p in r["one_pass"]):
+            out.append("%g-%g is not quiet as far as counted"
+                       % (q["from"], q["to"]))
     for q in r["speed_ranges"]:
         a, b = s.index(q["from"]), s.index(q["to"])
         if b - a < 1:
@@ -1424,6 +1432,58 @@ class AboveTheCountedRange(unittest.TestCase):
         above = {k: [0.9 if k[1] >= 250 else 0.05] for k in above}
         r = V.speed_advice("corexy", by, above)
         self.assertNotIn("above_range", r["notes"])
+
+    def test_no_range_at_all_names_what_is_quiet_as_far_as_counted(self):
+        # 0.42.0 (Voron 2.4, run 20261223-204334, Beacon): every quiet speed
+        # has a third or more of its energy above 1000 Hz. A bare "none"
+        # hid that they are quiet below it
+        by = energies(np.random.default_rng(2),
+                      lambda a, v: 1. + 3. * (v >= 200), 0.08)
+        above = {(a, float(v)): [0.75 if v < 200 else 0.05]
+                 for a in by for v in SPEEDS}
+        r = V.speed_advice("corexy", by, above)
+        self.assertEqual(r["speed_ranges"], [])
+        self.assertEqual([(q["from"], q["to"])
+                          for q in r["speed_ranges_counted"]], [(100., 190.)])
+        self.assertNotIn("ranges", r["notes"])
+        self.assertRegex(r["notes"]["above_range"],
+                         r"^At 100, 110, .* and 190 mm/s a third or more of "
+                         r"the vibration lies above 1000 Hz, which this test "
+                         r"does not count\. With that part counted too, they "
+                         r"are above the quiet level\.$")
+        self.assertEqual(card_faults(r), [])
+        self.assertEqual(V.counted_text(r),
+                         "100-190 mm/s (below 1000 Hz only)")
+        # the remark names the speeds it is about, not the whole range
+        some = {k: [0.75 if k[1] in (120., 150., 180.) else 0.05]
+                for k in above}
+        r = V.speed_advice("corexy", by, some)
+        self.assertTrue(r["speed_ranges"])          # 100-110, 130-140, ...
+        self.assertNotIn("speed_ranges_counted", r)
+        self.assertEqual(V.counted_text(r), "")
+        # no quiet stretch below 1000 Hz either: the reason, as before
+        steep = energies(np.random.default_rng(2),
+                         lambda a, v: 1. if v == 100 else 4., 0.02)
+        r = V.speed_advice("corexy", steep, above)
+        self.assertNotIn("speed_ranges_counted", r)
+        self.assertTrue(r["notes"]["ranges"].startswith("None: "))
+        # a result with a quiet range, or stored without the field: nothing
+        self.assertEqual(V.counted_text({"speed_ranges": []}), "")
+
+    def test_report_and_summary_say_the_same(self):
+        from motioncal import report_sections, runs
+        r = V.analyze("corexy", passes_for(np.random.default_rng(4), flat,
+                                           0.06))
+        r["speed_ranges"] = []
+        r["speed_ranges_counted"] = [{"from": 100., "to": 160., "mean": 1.}]
+        r["notes"] = {"above_range": "At 100 mm/s a third or more."}
+        vib = {"vibrations": {"beacon": {"on": r}}}
+        self.assertIn("100-160 mm/s (below 1000 Hz only)<br>At 100 mm/s a "
+                      "third or more.", report_sections.sec_vibrations(vib))
+        line = [x for x in runs.summary_lines({}, vib)
+                if x.startswith("Vibrations")][0]
+        self.assertIn("; quiet 100-160 mm/s (below 1000 Hz only); symmetry",
+                      line)
 
     def test_through_the_whole_analysis(self):
         ps = passes_for(np.random.default_rng(4), flat, 0.06)

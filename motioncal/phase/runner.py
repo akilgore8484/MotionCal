@@ -19,6 +19,7 @@ from . import coolstep
 from . import engine as eng
 from . import tables
 from . import verify as ver
+from .. import sensors
 from ..analysis import orders
 
 SETTLE = 0.25
@@ -215,7 +216,7 @@ class PhaseRunner:
         client.finish_measurements()
         th.flush_step_generation()
 
-        s = self._off(self._sample_array, client.get_samples())
+        s = self._off(sensors.read_samples, client)
         if len(s) < 100:
             raise RunError("no samples from [%s] at %g mm/s" % (chip[0], v))
         # The stepper's past positions come from Klipper itself, so they are
@@ -231,18 +232,6 @@ class PhaseRunner:
             if settle:
                 settle(0.05)
         return s, mcu
-
-    @staticmethod
-    def _sample_array(raw):
-        """See samples_array in klippy_extras/motioncal.py (same reason)."""
-        import time
-        n = len(raw) if raw else 0
-        out = np.empty((n, 4), dtype=float)
-        for i in range(0, n, 5000):
-            part = raw[i:i + 5000]
-            out[i:i + len(part)] = [tuple(x)[:4] for x in part]
-            time.sleep(0)
-        return out
 
     def _off(self, func, *args):
         """Off Klipper's main loop where the host offers that."""

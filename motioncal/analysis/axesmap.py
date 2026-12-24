@@ -352,7 +352,7 @@ def analyze(t, xyz, moves, test_accel, current_map="x,y,z", bed_z=None):
         i = int(order[0])
         found[ax] = (AX[i], 1 if sig[ax][i] > 0 else -1)
         conf[ax] = float(1. - s[order[1]] / s[i]) if s[i] > 0 else 0.
-    computed = []
+    computed, by_gravity = [], False
     # Z on a bed-Z printer: much weaker than X/Y -> from gravity
     xy_peak = max(moved.get("x", 0.), moved.get("y", 0.))
     if ("z" not in found or bed_z or moved.get("z", 0.) < 0.2 * xy_peak) \
@@ -363,6 +363,7 @@ def analyze(t, xyz, moves, test_accel, current_map="x,y,z", bed_z=None):
             found["z"] = (AX[gi], 1 if grav[gi] > 0 else -1)
             conf.pop("z", None)
             computed.append("z")
+            by_gravity = True
     used = [f[0] for f in found.values()]
     if len(set(used)) < len(used):
         out.update(result="unable to determine", suggested=None,
@@ -381,7 +382,32 @@ def analyze(t, xyz, moves, test_accel, current_map="x,y,z", bed_z=None):
     M = np.zeros((3, 3))
     for p_ax, (m_ax, sgn) in found.items():
         M[AX.index(p_ax), AX.index(m_ax)] = sgn
-    det = float(np.linalg.det(M))
+    # The readings have already been through the configured axes_map. When
+    # that one is itself a mirror image, the readings are mirrored too, and
+    # the map found must turn them back (0.42.0).
+    det = float(np.linalg.det(M)) * _handed(current_map)
+    if det < 0 and by_gravity:
+        # 0.42.0: gravity says plainly which way is up. X and Y that do not
+        # fit it mean that one of the two moves was read the wrong way
+        # round; turning Z over to match, as until 0.41.0, gave a map that
+        # looked fine and was wrong.
+        out.update(result="unable to determine", suggested=None,
+                   found={k: "%s%s" % ("-" if v[1] < 0 else "", v[0])
+                          for k, v in found.items()},
+                   reason="the X and Y moves do not fit the direction of "
+                          "gravity",
+                   advice="Together with gravity, the directions read for X "
+                          "and Y describe a mirror image, which no way of "
+                          "mounting the sensor gives. One of the moves was "
+                          "probably read the wrong way round. %s" % (
+                              _too_slow(moves, test_accel) if noisy or max(
+                                  moves[ax][2] for ax in "xy") < USUAL_SPEED
+                              or (test_accel and test_accel < USUAL_ACCEL)
+                              else "Run the test again; if it says the same, "
+                              "check that the toolhead really moves the way "
+                              "the printer thinks (motor directions), and how "
+                              "the sensor is mounted."))
+        return out
     if det < 0 and computed:
         # a computed axis takes the sign that makes a proper rotation
         c = computed[0]
@@ -417,6 +443,17 @@ def analyze(t, xyz, moves, test_accel, current_map="x,y,z", bed_z=None):
     except Exception:
         out["tilt"] = None
     return out
+
+
+def _handed(axes_map):
+    """-1. when an axes_map is a mirror image, else 1."""
+    m = np.zeros((3, 3))
+    try:
+        for i, term in enumerate(s.strip() for s in axes_map.split(",")):
+            m[i, AX.index(term.lstrip("-"))] = -1. if term[0] == "-" else 1.
+    except (AttributeError, ValueError, IndexError):
+        return 1.
+    return -1. if np.linalg.det(m) < -0.5 else 1.
 
 
 def health(t, xyz, still=False):

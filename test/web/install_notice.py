@@ -5,7 +5,7 @@ After an update through Moonraker install.sh has not run. When the new code
 needs it, the Klipper module keeps that sentence as the last line of the
 status log (motioncal/installrev.py), and the page, unchanged, draws the log
 in the Status card. This test starts its own mock printer (no data needed),
-once without and once with the notice, and looks at the card in all three
+once without and once with the notice, and looks at the card in every
 themes.
 
   python3 test/web/install_notice.py [screenshot folder]
@@ -30,7 +30,7 @@ from motioncal import installrev      # noqa: E402
 
 SHOTS = sys.argv[1] if len(sys.argv) > 1 else ""
 SENTENCE = installrev.message()
-THEMES = ("instrument", "clean", "machined")
+THEMES = ("instrument", "slate", "titanium", "duotone", "machined", "clean")
 FAILS = []
 
 

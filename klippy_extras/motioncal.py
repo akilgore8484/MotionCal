@@ -341,7 +341,7 @@ class MotionCal:
                 th.dwell(self.SENSOR_SECONDS)
                 th.wait_moves()
                 client.finish_measurements()
-                smp = _samples(client)
+                smp = self.offload(_samples, client)
                 errors, overflows = sensors.counters(client)
                 r.update(sensors.judge(smp[:, 0], smp[:, 1:4], self.SENSOR_SECONDS,
                                        errors=errors, overflows=overflows))
@@ -1837,7 +1837,7 @@ class MotionCal:
         th.dwell(1.0)
         for _, c in clients:
             c.finish_measurements()
-        still = {n: _samples(c) for n, c in clients}
+        still = {n: self.offload(_samples, c) for n, c in clients}
         accel = min(3000., amax)
         self._set_limits(min(vmax, 150.), accel)
         th.dwell(.2)
@@ -2025,7 +2025,9 @@ class MotionCal:
                             seg["cruise"] = [m["print_time"] + 0.05 * m["move_t"],
                                              m["print_time"] + 0.95 * m["move_t"]]
                     for n, c in clients:
-                        s = _samples(c)
+                        # (0.42.0: off the main loop. Read on it, this
+                        # held Klipper up for 0.3 to 2.1 s per direction)
+                        s = self.offload(_samples, c)
                         recs.append({"chip": n, "angle": ang, "arm": arm,
                                      "t": s[:, 0] if len(s) else np.zeros(0),
                                      "xyz": (s[:, 1:4] if len(s) else
@@ -2858,7 +2860,7 @@ class MotionCal:
         "Find the StallGuard "
         "sensitivity for sensorless homing on AXIS=X|Y by limited homing moves "
         "into the end of travel; the axis must already home "
-        "[REPEATS=3 DIST= SPEED= ACCEL= CURRENT= MARGIN= PAUSE=]")
+        "[REPEATS=3 PARK= DIST= START= SPEED= ACCEL= CURRENT= MARGIN= PAUSE=]")
 
     def cmd_MOTIONCAL_TUNE_HOMING(self, gcmd):
         from motioncal import exp_homing
@@ -3201,26 +3203,11 @@ def _num(x):
     return None if x is None else float(x)
 
 
-SAMPLES_AT_ONCE = 5000
-
-
-def samples_array(raw):
-    """Accelerometer samples (a list of (time, x, y, z, ...)) as an n x 4
-    array. Built a few thousand at a time with a pause in between: turning
-    400,000 samples into an array in one call holds Python's interpreter
-    lock throughout (about 1.2 s on a Pi 4, seen in run 20261220-204400), so
-    Klipper's main loop could not run even with this in a worker thread."""
-    n = len(raw) if raw else 0
-    out = np.empty((n, 4), dtype=float)
-    for i in range(0, n, SAMPLES_AT_ONCE):
-        part = raw[i:i + SAMPLES_AT_ONCE]
-        out[i:i + len(part)] = [tuple(x)[:4] for x in part]
-        time.sleep(0)               # let other threads have the interpreter
-    return out
+samples_array = sensors.samples_array
 
 
 def _samples(client):
-    return samples_array(client.get_samples())
+    return sensors.read_samples(client)
 
 
 def _safe(name):

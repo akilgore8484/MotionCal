@@ -87,12 +87,20 @@ Options of `MOTIONCAL_TUNE_HOMING`:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `REPEATS` | 3 (1 to 8) | How often each edge and the recommended value must behave the same. |
-| `DIST` | 60 mm, or half the axis | Start this far from the end. |
+| `PARK` | the middle of its travel, or the test point | Where the other axis stands during the trials, as a coordinate: `AXIS=Y PARK=115` tunes Y with X at 115. It goes there first and goes back before the printer homes again. |
+| `DIST` | 60 mm, or half the axis | Start this far from the end. The least is about 3 mm on most printers (1 mm or 1.5 electrical periods, whichever is more, plus 4 periods, plus the way to get up to speed); a shorter start is refused with the figure. |
+| `START` | from `DIST` | The same as a coordinate of the tuned axis. Give one of the two. |
 | `SPEED` | the axis' `homing_speed` | Speed of the trial moves: 0.5 to 2 times `homing_speed`, at most 150 mm/s. With another speed than `homing_speed` the result is shown but not offered for saving. |
 | `ACCEL` | Kalico's `homing_accel` if set, else `max_accel` | Acceleration of the trial moves. Shown, not offered, when it differs from what real homing uses. |
 | `CURRENT` | as it is (Kalico: `home_current` if set) | Motor current during the trials, at most the configured `run_current`; put back afterwards. Shown, not offered, as for `ACCEL`. |
 | `MARGIN` | 3 mm or 4 electrical periods (1 to 10) | How far past the true end a trial may push. |
 | `PAUSE` | 2 s (0.5 to 10) | Standstill before each trial. |
+
+The value found fits the position it was tuned at; the result names it. If
+your homing homes Y while X is near an end, tune Y with X there (`PARK=`), or
+let your homing move X to the middle first. A short start only shows false
+triggers on that short way: if the axis is also homed from further away,
+repeat the test with the usual start and use a value that worked in both.
 
 ## The waiting list
 

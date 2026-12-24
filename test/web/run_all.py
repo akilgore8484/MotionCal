@@ -4,7 +4,7 @@
   python3 test/web/run_all.py                 all tests, 3 at a time
   python3 test/web/run_all.py --jobs 2
   python3 test/web/run_all.py --only flows,exp_apply
-  python3 test/web/run_all.py --theme machined
+  python3 test/web/run_all.py --theme machined     (instrument, slate, titanium, duotone, machined, clean)
   python3 test/web/run_all.py --page /path/to/another/index.html
 
 Each test gets a fresh copy of its mock printer folder (from --mocks, default
@@ -34,9 +34,10 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-TIMEOUT = 400
+TIMEOUT = 600
 BAD_LAST = re.compile(r"FAIL|bad: \[.+\]|errors: \[|failed: \[")
 SERVICE_PORT = 7150
+THEMES = ("instrument", "slate", "titanium", "duotone", "machined", "clean")      # as in the page's picker
 
 
 class T:
@@ -80,6 +81,10 @@ UNITS = (
        # 0.41.0: speeds to avoid per measured direction, "still rising", "too narrow to measure";
        # writes its own runs into the copy
        U("mock", [T("vib_view", args=("{data}",))]),
+       # 0.42.0: long lines on the Overview's result cards; writes its own runs into the copy
+       U("mock4", [T("overview_cards", args=("{data}",))], clean=M4),
+       # 0.42.0: the Tips card, "Copy for AI" and the copy buttons on plain http; writes its own run into the copy
+       U("mock", [T("tips_view", args=("{data}",))]),
        U("mock2", [T("phase_view", args=("{data}",))]),
        # 0.41.0: the headline's range, a harmonic made worse, points measured twice; and results
        # without those fields; writes its own runs into the copy
@@ -371,7 +376,8 @@ def main():
     ap = argparse.ArgumentParser(description="Run the dashboard browser tests side by side.")
     ap.add_argument("--jobs", type=int, default=3, help="how many run at once (default 3)")
     ap.add_argument("--only", default="", help="comma-separated test names")
-    ap.add_argument("--theme", default="", help="run every test in this dashboard theme")
+    ap.add_argument("--theme", default="", choices=("",) + THEMES,
+                    help="run every test in this dashboard theme: " + ", ".join(THEMES))
     ap.add_argument("--mocks", default=os.environ.get("MC_MOCKS", "/tmp"), help="folder holding mock, mock2, ...")
     ap.add_argument("--page", default="", help="test this dashboard file instead of web/index.html")
     ap.add_argument("--logdir", default="")

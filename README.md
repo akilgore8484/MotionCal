@@ -35,13 +35,13 @@ The dashboard has these tabs:
 | --- | --- |
 | Overview | The printer's status, the camera, the buttons that start the tests, and the latest results. **Everything** runs the whole set in one go. |
 | Phase correction | Calibrates and verifies a step-timing correction for each X/Y motor, and switches it on and off. The correction is stored per motor and applied at every Klipper start. |
-| Input shaper | Runs the resonance test, shows the spectrum and a short list of recommended shapers (the fit itself is the installed Klipper's own), and saves the one you choose. It can also write a print file of the standard ringing tower from Klipper's documentation whose bands each use a different shaper, to compare them on a real print. |
+| Input shaper | Runs the resonance test, shows the spectrum and a short list of recommended shapers (the fit itself is the installed Klipper's own), and saves the one you choose. Tips read the result together with the belt test and the last run, and **Copy for AI** puts the figures on the clipboard as text. It can also write a print file of the standard ringing tower from Klipper's documentation whose bands each use a different shaper, to compare them on a real print. |
 | Belts | CoreXY only. Sweeps both belt paths and compares their responses: similarity, imbalance, a health rating. |
 | Vibrations | Measures vibration across speeds and directions: speeds to avoid, quiet speed ranges, motor resonance. |
 | Live view | A live spectrum and spectrogram from the accelerometer, shaking at one chosen frequency to find rattles, and the note of a plucked belt. |
 | History | Every stored run with its report, and a comparison of any two runs. |
 | Drivers | For each motor with a TMC driver: what the chip can do, what it is set to now (read from the chip), where that goes against Trinamic's documents, and what MotionCal would set for the motor you name. |
-| Sensorless homing | Finds the stall sensitivity for an axis that already homes without a switch, by repeated short homing moves, and shows the range of values that work. |
+| Sensorless homing | Finds the stall sensitivity for an axis that already homes without a switch, by repeated short homing moves, and shows the range of values that work. You choose where the other axis stands meanwhile. |
 | Experimental | Further tests, each with its own explanation: a ringing check with real stops, the shaper test at several points of the bed, measured driver (chopper) tuning, a speed and acceleration limit test, StealthChop self-tuning, and two extruder tests (vibration against flow, driver tuning) that run without filament. |
 
 Smaller tests on the Overview: a sensor check (is each accelerometer

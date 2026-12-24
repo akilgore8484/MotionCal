@@ -403,6 +403,7 @@ class World:
         self.lag = 0.13
         self.crashes = self.pushes = self.clicks = self.homing_moves = 0
         self.field = None
+        self.model_at = None    # model from the other axis' position (0.42.0)
 
     def free(self, cmd):
         return cmd - self.sign * self.lag
@@ -460,6 +461,10 @@ class StockHomingMove:
         if th.ml.break_move is not None and th.world.homing_moves >= th.ml.break_move:
             raise Err("Communication timeout during homing")
         th.events.append(("homing_move", round(movepos[a], 3), speed, th.accel))
+        th.path.append(("trial",) + tuple(th.pos[:2]))
+        if th.world.model_at:
+            w = th.world
+            w.false_above, w.touch_from, w.none_below = w.model_at(th.pos[1 - a])
         stop, hit = th.world.homing(th.pos[a], movepos[a], th.ml.tmc.field_value())
         th.pos[a] = stop
         out = list(th.pos)
@@ -543,6 +548,7 @@ class Toolhead:
         self.pos = list(pos) + [0.0]
         self.homed = "xyz"
         self.events = []
+        self.path = []          # ("move" | "trial" | "g28 X", x, y): both axes
         self.accel = 10000.0
         self.others_moved = 0
         kin.th = self
@@ -570,6 +576,7 @@ class Toolhead:
                 self.others_moved += 1
         self.world.plain_move(xyz[self.axis])
         self.pos[:3] = list(xyz)
+        self.path.append(("move",) + tuple(self.pos[:2]))
         self.events.append(("move", round(xyz[self.axis], 3), speed, self.accel))
 
 
@@ -615,6 +622,7 @@ class GcodeSide:
             if ml.refuse_g28:
                 raise Err("No trigger on x after full movement")
             th.events.append(("g28", p[1]))
+            th.path.append(("g28 " + p[1],) + tuple(th.pos[:2]))
             if p[1].lower() != "xyz"[a]:        # the other axis: on its own endstop
                 if p[1].lower() not in th.homed:
                     th.homed += p[1].lower()
@@ -938,7 +946,7 @@ class Runner(unittest.TestCase):
         self.assertEqual(cur[0], "SET_TMC_CURRENT STEPPER=stepper_x CURRENT=0.5000")
         self.assertEqual(cur[-1], "SET_TMC_CURRENT STEPPER=stepper_x CURRENT=0.7000")
         self.assertEqual(ml.tmc.run, 0.7)
-        with self.assertRaises(Err):
+        with self.assertRaises(hm.HomingError):
             run_tune(self.ml(voron02(), info(steps=400)),
                      "MOTIONCAL_TUNE_HOMING AXIS=X DIST=500 CONFIRM=1")
 
@@ -2716,6 +2724,232 @@ class FixRound(unittest.TestCase):
         self.assertTrue(b["text"].endswith(
             "255 homes with a single clean touch, and no value triggered falsely "
             "in this test; 254 stops one step period late."), b["text"])
+
+
+class StartPlaces(unittest.TestCase):
+    """0.42.0: where the other axis is parked (PARK) and where the tuned one
+    starts (DIST without the 10 mm minimum, START)."""
+
+    setUp, tearDown, ml = Runner.setUp, Runner.tearDown, Runner.ml
+
+    def v02(self, axis="y", kin="corexy", **kw):
+        return self.ml(voron02(), info(kin=kin, steps=400), axis=axis, **kw)
+
+    def go(self, ml, opts, axis="Y"):
+        return run_tune(ml, "MOTIONCAL_TUNE_HOMING AXIS=%s %s CONFIRM=1" % (axis, opts))[0]
+
+    def test_nothing_entered_is_as_before(self):
+        ml = self.v02()
+        res = self.go(ml, "")
+        self.assertEqual(ml.th.others_moved, 0)
+        self.assertEqual((res["park_axis"], res["park"], res["park_set"]), ("x", 60.0, False))
+        self.assertEqual((res["distance"], res["start"]), (60.0, 60.0))
+        self.assertEqual(hm.headline(res), "Y: SGTHRS 87 recommended (works from 70 "
+                                           "to 120, comfortable)")
+        self.assertFalse(any("parked" in m and "check: " not in m for m in ml.msgs), ml.msgs)
+        p = hm.analyze({"homing": {"y": res}})["y"]["place"]
+        self.assertEqual(p["short"], "X at 60, Y from 60")
+        self.assertIn("X parked at 60 (the middle of its travel)", p["text"])
+        self.assertIsNone(p["short_run"])
+
+    def test_every_trial_and_repeat_uses_the_parking_position(self):
+        # near X's end this Y needs another value than with X in the middle
+        ml = self.v02()
+        ml.world.model_at = lambda x: (120, 70, 55) if x < 100 else (90, 40, 25)
+        res = self.go(ml, "PARK=115 DIST=5")
+        self.assertEqual((res["upper"], res["lower"], res["recommended"]), (90, 40, 57))
+        trials = [p for p in ml.th.path if p[0] == "trial"]
+        self.assertEqual(len(trials), len(res["trials"]))
+        self.assertEqual(set(round(p[1], 6) for p in trials), {115.0})
+        self.assertEqual(set(round(p[2], 6) for p in trials), {112.0})   # 115 less the margin
+        self.assertEqual(sum(1 for t in res["trials"] if t["value"] == 57), 3)
+        self.assertEqual(sum(1 for t in res["trials"] if "recommended" in t["why"]), 3)
+        self.assertGreater(res["counts"]["early"], 5)
+        self.assertEqual(ml.world.crashes, 0)
+        # stored, and said wherever the result is read
+        self.assertEqual((res["park"], res["park_set"], res["start"], res["distance"]),
+                         (115.0, True, 115.0, 5.0))
+        h = hm.analyze({"homing": {"y": res}})["y"]
+        self.assertIn(", with X at 115", h["headline"])
+        self.assertIn("Found with X parked at 115 (5 mm from the nearer end", h["place"]["text"])
+        self.assertIn("started at Y 115, 5 mm before the end", h["place"]["text"])
+        self.assertIn("If your homing leaves X somewhere else", h["place"]["advice"])
+        self.assertIn("only 5 mm long", h["place"]["short_run"])
+        said = " ".join(ml.msgs)
+        self.assertIn("with X parked at 115", said)
+        self.assertIn("only 5 mm long", said)
+
+    def test_the_way_out_and_back(self):
+        ml = self.v02()
+        self.go(ml, "PARK=115 DIST=5")
+        path = ml.th.path
+        # out: X alone while Y is mid-travel, then Y; from then on X stays
+        self.assertEqual(path[:2], [("move", 115.0, 60.0), ("move", 115.0, 115.0)])
+        i = [n for n, p in enumerate(path) if p[0] == "trial"][-1]
+        # back: Y off its end first, further than the short start, then X,
+        # and only then the homing, each axis from where it always was homed
+        self.assertEqual(path[i + 1:], [
+            ("move", 115.0, 60.0), ("move", 60.0, 60.0), ("g28 Y", 60.0, 60.0),
+            ("move", 60.0, 60.0), ("g28 X", 60.0, 60.0), ("move", 60.0, 60.0)])
+        self.assertEqual(ml.rehomes, [(90, True)])
+        self.assertEqual(ml.th.homed, "xyz")
+
+    def test_the_homing_position_of_the_run_is_kept_apart(self):
+        # X= still says where the run stands before and after; PARK only the trials
+        ml = self.v02()
+        g = Gcmd("MOTIONCAL_TUNE_HOMING AXIS=Y X=40 PARK=5 CONFIRM=1")
+        res = ml._execute(g, ["homing"])
+        self.assertEqual(set(p[1] for p in ml.th.path if p[0] == "trial"), {5.0})
+        self.assertEqual(ml.th.path[-1][1], 40.0)
+        ml = self.v02()
+        res = ml._execute(Gcmd("MOTIONCAL_TUNE_HOMING AXIS=Y X=40 CONFIRM=1"), ["homing"])
+        self.assertEqual((res["park"], res["park_set"]), (40.0, False))
+        self.assertEqual(set(p[1] for p in ml.th.path if p[0] == "trial"), {40.0})
+
+    def test_cartesian_goes_back_and_homes_one_axis(self):
+        ml = self.v02(kin="cartesian")
+        res = self.go(ml, "PARK=0")
+        self.assertEqual(ml.th.path[-3:], [("move", 60.0, 60.0), ("g28 Y", 60.0, 60.0),
+                                           ("move", 60.0, 60.0)])
+        self.assertEqual(res["rehomed"], "Y")
+        self.assertIsNone(hm.place(res)["advice"])
+
+    def test_stop_failure_and_a_failed_closing_home(self):
+        for kin in ("corexy", "cartesian"):
+            ml = self.v02(kin=kin)
+            ml.stop_after = 7
+            meta = {"errors": [], "warnings": []}
+            with self.assertRaises(webapi.Stopped):
+                hm.tune(ml, Gcmd("MOTIONCAL_TUNE_HOMING AXIS=Y PARK=115 DIST=5"),
+                        "/nowhere", ml.center, meta)
+            h = meta["homing"]["y"]
+            self.assertEqual(ml.th.path[-1][0], "trial")    # no motion after the stop
+            self.assertEqual(ml.rehomes, [])
+            self.assertEqual(ml.tmc.fields.vals["sgthrs"], 90)
+            self.assertEqual(ml.th.homed, "z" if kin == "corexy" else "xyz")
+            self.assertIn("Tested with X parked at 115", hm.place(h)["text"])
+            if kin == "corexy":
+                self.assertIn("to the middle of both axes by hand", h["after"])
+        # stopped before the first trial: nothing has moved, X is not parked yet
+        ml = self.v02()
+        ml.stop_after = 0
+        with self.assertRaises(webapi.Stopped):
+            self.go(ml, "PARK=115 DIST=5")
+        self.assertEqual((ml.th.path, ml.th.homed), ([], "xyz"))
+        # a trial that breaks: no guess, no further motion
+        ml = self.v02()
+        ml.break_move = 5
+        with self.assertRaises(Err):
+            self.go(ml, "PARK=115 DIST=5")
+        self.assertEqual((ml.th.homed, ml.rehomes), ("z", []))
+        self.assertEqual(ml.th.path[-1][:2], ("move", 115.0))
+        # the closing home fails: X is away from its end by then
+        ml = self.v02()
+        ml.refuse_g28 = True
+        res = self.go(ml, "PARK=115 DIST=5")
+        self.assertIs(res["rehomed"], False)
+        self.assertEqual(ml.th.path[-1], ("move", 60.0, 60.0))
+        self.assertEqual(ml.th.homed, "z")
+
+    def test_the_shortest_start(self):
+        # 1 mm counts as "at the end", 4 periods of 0.4 mm, 0.125 mm to get to speed
+        self.assertAlmostEqual(hm.least_start(0.4, 50.0, 10000.0, 3.0), 2.8)
+        self.assertLess(hm.least_start(0.8, 50.0, 3000.0, 3.2), 5.0)
+        # a slow start needs more, never more than the old minimum
+        self.assertAlmostEqual(hm.least_start(0.4, 50.0, 500.0, 3.0), 5.1)
+        self.assertEqual(hm.least_start(0.4, 100.0, 500.0, 3.0), 10.0)
+        # where the margin is shorter than the slowing down, the start makes up for it
+        self.assertAlmostEqual(hm.least_start(0.4, 60.0, 1000.0, 1.0), 1.0 + 1.6 + 2.6)
+        # at that start a false trigger is told from the end, homing either way
+        for end in (120.0, 0.0):
+            s = voron02()
+            s["stepper_y"].update(position_endstop=end)
+            ml = self.ml(s, info(steps=400), axis="y")
+            res = self.go(ml, "DIST=2.8")
+            self.assertEqual((res["upper"], res["lower"]), (120, 70))
+            self.assertAlmostEqual(res["start"], abs(end - 2.8))
+            self.assertEqual(ml.world.crashes, 0)
+
+    def test_a_false_trigger_close_to_the_end_is_not_the_end(self):
+        """From a short start a value that triggers after 2 mm stops inside
+        the last millimetre and looks like the end. The next stop is then
+        short of it: the test ends and says to start further away."""
+        class Early(World):
+            after = 2.0
+
+            def homing(self, start, target, value):
+                gap = (self.wall - self.free(start)) * self.sign
+                if self.sc.index(value) > 120 and self.after < gap:
+                    self.homing_moves += 1
+                    return start + self.sign * self.after, True
+                return World.homing(self, start, target, value)
+        for dist, after, ok in (("2.8", 2.0, False), ("5", 4.5, False),
+                                ("10", 2.0, True)):
+            ml = self.ml(voron02(), info(kin="corexy", steps=400), axis="y")
+            ml.world.__class__ = Early
+            ml.world.after, ml.world.false_above = after, 256
+            res = run_tune(ml, "MOTIONCAL_TUNE_HOMING AXIS=Y DIST=%s "
+                           "CONFIRM=1" % dist)[0]
+            if ok:
+                self.assertEqual((res["lower"], res["upper"]), (70, 120))
+            else:
+                self.assertIsNone(res.get("recommended"))
+                self.assertIn("start further from the end", res["error"])
+
+    def test_start_as_a_coordinate(self):
+        res = self.go(self.v02(), "START=115")
+        self.assertEqual((res["distance"], res["start"]), (5.0, 115.0))
+        s = voron02()
+        s["stepper_y"].update(position_endstop=0.0)
+        res = self.go(self.ml(s, info(steps=400), axis="y"), "START=30")
+        self.assertEqual((res["distance"], res["start"]), (30.0, 30.0))
+
+    def test_refusals_say_why_before_anything_moves(self):
+        for opts, words in (
+                ("DIST=2", "at least 2.7 mm is needed here (Y 117.3)"),
+                ("START=119", "would start 1 mm before the end of travel"),
+                ("START=121", "START must be a position on Y from 0 to 120"),
+                ("DIST=5 START=115", "give one of them"),
+                ("DIST=nan", "at least"),
+                ("DIST=118", "at most 115 mm is possible"),
+                ("PARK=121", "PARK must be a position on X from 0 to 120"),
+                ("PARK=-1", "where X stands while Y is tuned"),
+                ("PARK=nan", "PARK must be")):
+            ml = self.v02()
+            line = "MOTIONCAL_TUNE_HOMING AXIS=Y %s CONFIRM=1" % opts
+            with self.assertRaises(hm.HomingError) as e:
+                run_tune(ml, line)
+            self.assertIn(words, str(e.exception), opts)
+            with self.assertRaises(Err) as e:           # the command: no run begins
+                hm.command(ml, Gcmd(line))
+            self.assertIn("nothing was started", str(e.exception))
+            self.assertIsNone(ml.executed)
+            self.assertEqual(ml.th.events, [])
+
+    def test_what_the_form_is_told(self):
+        p = hm.live_plan(self.v02(), "y")
+        self.assertEqual((p["other"], p["other_min"], p["other_max"]), ("x", 0.0, 120.0))
+        self.assertEqual((p["usual_distance"], p["usual_margin"], p["start_cap"]),
+                         (60.0, 3.0, 10.0))
+        self.assertAlmostEqual(p["start_base"], 2.6)
+        self.assertIn("PARK", webapi.COMMANDS["tune_homing"][1])
+        self.assertIn("START", webapi.COMMANDS["tune_homing"][1])
+        notes = [f["text"] for f in hm.findings(p) if f["text"].startswith("A value fits")]
+        self.assertIn("if your homing moves Y while X is near an end, tune Y with X "
+                      "parked there, or let your homing move X to the middle first",
+                      notes[0])
+
+    def test_without_confirm_the_parking_move_is_announced(self):
+        ml = self.v02()
+        hm.command(ml, Gcmd("MOTIONCAL_TUNE_HOMING AXIS=Y PARK=115 DIST=5"))
+        self.assertIn("X is moved to 115 first", ml.msgs[-1])
+        self.assertIsNone(ml.executed)
+
+    def test_a_result_stored_before_has_no_place(self):
+        h = analysed("v02_y")
+        self.assertNotIn("place", h)
+        self.assertNotIn(", with X", h["headline"])
+        self.assertIsNone(hm.place({"axis": "y", "distance": 60.0}))
 
 
 if __name__ == "__main__":

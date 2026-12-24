@@ -9,7 +9,7 @@ id is there twice. Checked here: where they sit on both tabs, that the status
 keeps updating on the tab in view (a test running, Stop, a lost connection),
 that the camera picture is not started again by a tab change or a redraw, the
 Camera button, a report open, a reload, a narrow window, and the layout in the
-three themes. Last, a printer without a webcam: no camera card, the Status
+themes. Last, a printer without a webcam: no camera card, the Status
 card takes the whole row on both tabs, and the Camera button says why there is
 no picture. And the sentence shown when the printer is not homed, which names
 the Overview on the Experimental tab (the Home button is there).
@@ -28,7 +28,7 @@ from playwright.async_api import async_playwright
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
 SHOTS = os.environ.get("MC_SHOTS", "/tmp/cam_exp_shots")
 INJECTED = os.environ.get("MC_THEME", "")
-THEMES = ["instrument", "machined", "clean"]
+THEMES = ["instrument", "slate", "titanium", "duotone", "machined", "clean"]
 Q = "**/printer/objects/query*"
 FAILS = []
 
@@ -283,7 +283,7 @@ async def main():
         await pg.wait_for_function("document.querySelector('#st h2').textContent.includes('Idle')", timeout=8000)
         await pg.wait_for_timeout(1500)
 
-        # ---- the three themes: the same layout on both tabs, readable heading
+        # ---- every theme: the same layout on both tabs, readable heading
         seen = {}
         for th in THEMES:
             await pg.evaluate("n => setTheme(n)", th)
@@ -305,8 +305,8 @@ async def main():
                   e["ink"] and e["ink"] != e["bg"] and e["head"].startswith("Status: Idle") and e["help"],
                   (e["ink"], e["bg"], e["head"]))
             seen[th] = (e["ink"], e["bg"])
-        check("the three themes give the Status card different colours (the theme reaches it on Experimental)",
-              len(set(seen.values())) == 3, seen)
+        check("the themes give the Status card different colours (the theme reaches it on Experimental)",
+              len(set(seen.values())) == len(THEMES), seen)
         await pg.evaluate("n => setTheme(n)", INJECTED or "instrument")
         await pg.wait_for_timeout(300)
 

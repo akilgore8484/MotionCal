@@ -1009,9 +1009,43 @@ def ringing_peaks(freqs, psd, peaks, main, zeta, window=None):
         out.append({"freq": float(p["freq"]), "rel": h, "damping": float(z),
                     "measured": measured,
                     "weight": float(z * np.sqrt(h * max(raw or z, z) / z)
-                                    * p["freq"] ** -1.5),
+                                    * p["freq"] ** -1.5
+                                    * (1. if own else small_peak_share(h))),
                     "significant": bool(p.get("significant")), "main": own})
     return _shares(out)
+
+
+def small_peak_share(rel):
+    """0.42.0: how much a peak of this height (against the main peak) counts:
+    nothing at PEAK_MARK, in full from shaper_pick.PEAK_FULL on, in
+    proportion in between. A peak right at the mark comes and goes from run
+    to run; it must not carry its full weight the moment it is marked."""
+    full = shaper_pick.PEAK_FULL
+    return float(min(1., max(0., (rel - PEAK_MARK) / (full - PEAK_MARK))))
+
+
+def seen_by_all(rings, allow):
+    """0.42.0, two sensors on one axis: leave out of each sensor's resonances
+    the small ones (under shaper_pick.SMALL_PEAK of its main peak) that not
+    every other sensor marks too, within `allow` Hz. rings: [{"spots",
+    "far"}], changed in place; the shares are worked out again.
+    -> [{"chip", "freq", "rel"}] of what was left out."""
+    out = []
+    marks = [[p["freq"] for p in q["spots"] + q["far"]] for q in rings]
+    for i, q in enumerate(rings):
+        keep = []
+        for p in q["spots"]:
+            small = not p["main"] and p["rel"] < shaper_pick.SMALL_PEAK
+            if small and not all(
+                    any(abs(f - p["freq"]) <= allow + 1e-9 for f in m)
+                    for k, m in enumerate(marks) if k != i):
+                out.append({"chip": q.get("chip"), "freq": p["freq"],
+                            "rel": p["rel"]})
+            else:
+                keep.append(dict(p))
+        if len(keep) < len(q["spots"]):
+            q["spots"] = _shares(keep)
+    return out
 
 
 def _shares(spots):
@@ -1242,6 +1276,7 @@ def fit(kfit, cd, *, sweep_max, scv=5., shapers=None,
     if ring:
         notes_on_peaks(opts, rec, [{"spots": ring, "far": far}],
                        lambda o: [at_each(o["shaper"], o["freq"])], score)
+    shaper_pick.mark_lots_left(opts, rec, score)        # 0.42.0, a label only
     peak_info = None
     if judges:
         peak_info = {"freq": None, "band_pct": shaper_pick.PEAK_BAND_PCT,
@@ -1500,6 +1535,81 @@ def choose_recommended(c, pool=None):
             at = i
     return {"at": at, "chosen": c.fams[at][1], "none_good": True,
             "weighed": [], "moved_from": None}
+
+
+def less_soft(c, d):
+    """0.42.0: the pick, unless it is needlessly soft (shaper_pick, above
+    SOFT_HALF, has the reason and the figures).
+
+    d: what the choosing function returned. Compared by the figure that
+    function goes by: the firmware's share of the vibration (c.left), or on
+    a firmware whose figure is a score what is left after a corner
+    (c.judge). Only listed types that leave PEAK_LOT or less at the main
+    peak and that the firmware does not bar or score badly. -> d itself, or a new one with "why", "steps" and "traded" {"from":
+    {shaper, freq, left, at_peak_pct, smoothing}, "left", "smoothing"}."""
+    first = d.get("chosen")
+    score = c.policy.get("figure") == "score"
+    fig = c.judge if score else c.left
+    if first is None or fig(first) is None or c.peak(first) is None:
+        return d
+    sp = shaper_pick
+    pool = []
+    own = [r for _i, r in c.flat]
+    for name, r in c.candidates + [(r.name, r) for r in own]:
+        if not recommendable(name) or c.barred(r) or (
+                score and 100. * float(r.vibrs) > sp.BOTH_SCORE_MAX + 1e-9):
+            continue
+        v, p = fig(r), c.peak(r)
+        if v is None or p is None or p > sp.PEAK_LOT + 1e-9 \
+                or v > sp.SOFT_MAX + 1e-9:
+            continue
+        pool.append((v, c.smoothing(r), r, any(r is q for q in own)))
+    now = first
+    while True:
+        v0, s0 = fig(now), c.smoothing(now)
+        if s0 <= sp.SOFT_FROM + 1e-9:
+            break
+        ok = [x for x in pool if
+              (x[1] <= sp.SOFT_HALF * s0 + 1e-9
+               and x[0] <= v0 + sp.SOFT_PTS + 1e-9)
+              or (x[3] and base_type(x[2].name) != base_type(now.name)
+                  and x[1] <= sp.SOFT_SAME * s0 + 1e-9
+                  and x[0] <= GOOD_PCT + 1e-9)]
+        if not ok:
+            break
+        # the least left; equal: the less smoothing (each step takes away a
+        # quarter of the smoothing or more, so this ends)
+        now = min(ok, key=lambda x: (x[0], x[1]))[2]
+    if now is first:
+        return d
+    a, b = c.smoothing(first), c.smoothing(now)
+    hz = lambda r: "%s %.1f Hz" % (str(r.name).upper(), float(r.freq))
+    where = " after a corner" if score else ""
+    why = ("Leaves %.1f %%%s, %.1f %% at the main peak. %s leaves %.1f %% but "
+           "rounds corners %.1f times as much (%.3f mm against %.3f)." % (
+               fig(now), where, c.peak(now), hz(first), fig(first),
+               a / b if b else 0., a, b))
+    if d.get("none_good"):
+        why += (" No recommended type gets under %g %% here; look for a "
+                "mechanical cause." % GOOD_PCT)
+    at = next((i for i, (_t, _m, rs) in enumerate(c.fams)
+               if any(base_type(r.name) == base_type(now.name) for r in rs)),
+              d.get("at"))
+    return {"at": at, "chosen": now, "none_good": bool(d.get("none_good")),
+            "weighed": [],
+            "moved_from": None, "why": why,
+            "steps": list(d.get("steps") or []) + [
+                {"from": first.name, "to": now.name,
+                 "why": "%s rounds corners %.1f times as much for %.1f points "
+                        "less%s" % (hz(first), a / b if b else 0.,
+                                    max(0., fig(now) - fig(first)), where)}],
+            "traded": {"from": {"shaper": first.name,
+                                "freq": round(float(first.freq), 1),
+                                "left": fig(first),
+                                "at_peak_pct": c.peak(first),
+                                "smoothing": a},
+                       "left": fig(now), "smoothing": b,
+                       "none_good": bool(d.get("none_good"))}}
 
 
 def choose_robust(c, at, chosen):
@@ -2293,6 +2403,12 @@ def choose(curves, klipper_pick, printer_accel=None, who="Klipper",
     if d2.get("chosen") is not d.get("chosen"):
         d = d2
         out, rec, rec_row = build(d)
+    # 0.42.0: a pick that is needlessly soft gives way
+    d3 = less_soft(ctx, d)
+    if d3 is not d:
+        d = d3
+        out, rec, rec_row = build(d)
+        rec["traded"] = d["traded"]
     chosen, none_good, moved = d["chosen"], d["none_good"], d.get("moved_from")
     pa = peak(chosen) if chosen is not None else None
     lot = pa is not None and pa > pol["peak_lot"] + 1e-9
@@ -2424,6 +2540,12 @@ def combine(kfit, sensors, *, scv=5., printer_accel=None, policy=None,
              for s in use]
     for q in rings:
         q["spots"], q["far"] = q.get("peaks") or [], q.get("out_of_reach") or []
+    alone = []
+    if all(q["spots"] for q in rings):
+        alone = seen_by_all(rings, shaper_pick.AGREE_BINS * max(
+            [float(s["fit"]["freqs"][1]) - float(s["fit"]["freqs"][0])
+             for s in use if s["fit"].get("freqs") is not None
+             and len(s["fit"]["freqs"]) > 1] or [1.6]))
     by_corner = score and all(q["spots"] for q in rings)
     each = {}
 
@@ -2547,6 +2669,7 @@ def combine(kfit, sensors, *, scv=5., printer_accel=None, policy=None,
     if all(q["spots"] for q in rings):
         notes_on_peaks(opts, rec, rings, lambda o: at_each(
             o["shaper"], o["freq"], zc), score)
+    shaper_pick.mark_lots_left(opts, rec, score)        # 0.42.0, a label only
     out_ = [j for j in judged if j.barred and j.src and recommendable(j.name)]
     if out_:
         # name the ones that would otherwise have been good enough
@@ -2613,7 +2736,11 @@ def combine(kfit, sensors, *, scv=5., printer_accel=None, policy=None,
     if rec_row is not None:
         left = (rec_row["after_corner_pct" if by_corner else "at_peak_pct"]
                 if score else round(rec_row["vibrations_pct"], 1))
-        none_good = left is not None and left > GOOD_PCT + pol["tie_pct"] + 1e-9
+        # a pick that gave way to a less soft one: what counts is whether
+        # any row was good enough before that
+        none_good = (left is not None
+                     and (rec.get("traded") or {"none_good": True})["none_good"]
+                     and left > GOOD_PCT + pol["tie_pct"] + 1e-9)
         if none_good:
             notes.append(
                 "No row is good enough on %s: the recommended one %s. Each "
@@ -2648,6 +2775,8 @@ def combine(kfit, sensors, *, scv=5., printer_accel=None, policy=None,
         "spread_hz": float(spread), "agree_hz": allow, "agree": bool(agree),
         "none_good": bool(none_good), "notes": notes,
         "fitted_by": kfit.flavour(), "figure": pol.get("figure") or "share"}
+    if alone:
+        out["seen_by_one"] = alone
     if by_corner:
         out["after_corner"] = {"sensors": [
             {"chip": q["chip"], "peaks": q["spots"], "out_of_reach": q["far"]}

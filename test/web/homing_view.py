@@ -19,8 +19,10 @@ switch):
   list, one save); a result measured at another speed, current or
   acceleration is shown but not offered; a window of one value (both values
   side by side); a test that was stopped says what to do next; a test that
-  found a wiring fault reports the reason; earlier runs; the commands that
-  are sent; all three themes; phone width;
+  found a wiring fault reports the reason; the position of the other axis and
+  the start of the trials (0.42.0: the fields, what is refused, what is sent,
+  the card, results without them); earlier runs; the commands that
+  are sent; every theme; phone width;
   the four runs made on real printers (test/web/fixtures/homing_0402_*.json):
   Voron 2.4 narrow (the clean value and the value beside it side by side, no
   "only value that works" wording, keeping the current value needs no
@@ -61,7 +63,7 @@ NONE = len(sys.argv) > 3 and sys.argv[3] == "none"
 SGT = len(sys.argv) > 3 and sys.argv[3] == "sgt"
 SHOTS = os.environ.get("MC_SHOTS", "/tmp/homing_shots")
 START = os.environ.get("MC_THEME") or "instrument"      # the theme every load starts in
-THEMES = ("instrument", "machined", "clean")
+THEMES = ("instrument", "slate", "titanium", "duotone", "machined", "clean")
 RUN, RUN_SPEED, RUN_FAULT = "20270102-130000", "20270102-130500", "20270102-131000"
 RUN_CUR, RUN_ACC, RUN_ONE, RUN_STOP = ("20270102-130600", "20270102-130700",
                                        "20270102-130800", "20270102-130900")
@@ -344,7 +346,7 @@ async def main():
         opts = await pg.eval_on_selector_all("#homAxis option", "els => els.map(e => [e.value, e.disabled, e.selected, e.textContent])")
         check("axis list: X chosen, Y cannot be chosen",
               opts == [["X", False, True, "X"], ["Y", True, False, "Y (cannot be tuned)"]], opts)
-        helps = ["hm_axis", "hm_rep", "hm_dist", "hm_spd", "hm_acc", "hm_cur", "hm_mar", "tag"]
+        helps = ["hm_axis", "hm_px", "hm_py", "hm_dist", "hm_sx", "hm_sy", "hm_rep", "hm_spd", "hm_acc", "hm_cur", "hm_mar", "tag"]
         missing = [h for h in helps if await pg.locator("#homOpts [data-fh=%s]" % h).count() != 1]
         check("every option has its help", not missing, missing)
         await pg.click("#homOpts [data-fh=hm_mar]")
@@ -517,7 +519,7 @@ async def main():
               and "reached the end (not judged)" in tr, tr[:300])
         check("earlier runs: none yet, said in words", "None yet" in await pg.inner_text("#homEarlier"))
 
-        # ---- the three themes
+        # ---- every theme
         for theme in THEMES:
             await pg.evaluate("t => setTheme(t)", theme)
             await pg.wait_for_timeout(500)
@@ -796,6 +798,7 @@ async def main():
 
         await not_on_experimental(pg)
         await real_runs(pg)
+        await start_places(pg)
         mock_homing.set_mode(DATA, None)
         await finish(b, errs)
 
@@ -1329,6 +1332,127 @@ async def sgt(pg, res, errs):
     check("sgt: the command sent", len(ap) == 1 and "AXIS=X" in ap[0] and "VALUE=-2" in ap[0], ap)
     await clean(pg, "sgt, after Use")
     await not_on_experimental(pg)
+
+
+async def start_places(pg):
+    """0.42.0: where the other axis is parked and where the trials start, on
+    the printer with two sensorless axes (120 x 120 mm)."""
+    def fld(n):
+        return "#homOpts [data-exp=%s]" % n
+
+    async def shown():
+        return [n for n in ("hm_px", "hm_py", "hm_dist", "hm_sx", "hm_sy") if await pg.is_visible(fld(n))]
+    mock_homing.set_mode(DATA, "v02")
+    # a result stored before 0.42.0 is the older run; one made with X at 115 the newest
+    old = mock_homing.make_fixture_run(DATA, "v02_y", "20270109-090000")["y"]
+    new = mock_homing.make_fixture_run(DATA, "v02_y", "20270109-100000", change={
+        "park_axis": "x", "park": 115.0, "park_set": True, "park_min": 0.0, "park_max": 120.0,
+        "start": 115.0, "distance": 5.0, "usual_distance": 60.0})["y"]
+    before = len(sent("MOTIONCAL_TUNE_HOMING"))
+    await open_tab(pg, "20270109-100000", "y")
+    card = await pg.inner_text(card_of("y") + " [data-hom-place=y]")
+    check("place: the card says where the value was found, what it fits, and what a short start misses",
+          "Found with X parked at 115 (5 mm from the nearer end of its travel); every trial move started at Y 115, "
+          "5 mm before the end." in card and "If your homing leaves X somewhere else" in card
+          and "Each trial move was only 5 mm long" in card and new["place"]["text"] in card, card)
+    check("place: the figures name the short start", "starting 5 mm from the end" in await pg.inner_text(card_of("y")))
+    rows = await pg.inner_text("#homEarlier")
+    check("place: earlier runs have a Position column; a result without the fields gives only its start",
+          "Position" in rows and "from 60 mm before the end" in rows and "undefined" not in rows, rows[:500])
+    await shot(pg, card_of("y"), "place_card.png")
+    await pg.click(card_of("y") + " [data-hom-use=y]")
+    await pg.wait_for_selector("#xsDlg[open]")
+    check("place: the Use dialog names the position too",
+          "Found with X parked at 115" in await pg.inner_text("#xsHomPlace"))
+    await pg.click("#xsDlg button:has-text('Not now')")
+    await pg.click('#homEarlier [data-hom-show="20270109-090000"]')
+    await wait_run(pg, "20270109-090000", "y")
+    check("place: a result without the fields is shown as before", "place" not in old
+          and await pg.locator(card_of("y") + " [data-hom-place]").count() == 0
+          and "starting 60 mm from the end" in await pg.inner_text(card_of("y")))
+
+    # ---- the form
+    for n in ("hm_px", "hm_py", "hm_dist", "hm_sx", "hm_sy", "hm_spd", "hm_acc", "hm_rep", "hm_cur", "hm_mar"):
+        await pg.evaluate("s => { const e = document.querySelector(s); e.value = ''; e.dispatchEvent(new Event('input')) }", fld(n))
+    await pg.select_option("#homAxis", "X")
+    check("place: X tuned: only the Y position and X's own start are shown", await shown() == ["hm_py", "hm_dist", "hm_sx"], await shown())
+    await pg.select_option("#homAxis", "Y")
+    check("place: Y tuned: only the X position and Y's own start are shown", await shown() == ["hm_px", "hm_dist", "hm_sy"], await shown())
+    ph = [await pg.get_attribute(fld(n), "placeholder") for n in ("hm_px", "hm_dist", "hm_sy")]
+    check("place: the empty fields show what is used and allowed", ph == ["60 (0 to 120)", "60 (2.8 at least)", "60"], ph)
+    line = await pg.inner_text("#homPlaceLine")
+    check("place: one line says where the trials start",
+          line == "Every trial starts with Y at 60, 60 mm before its end, and X at 60.", line)
+    for vals, words in (({"hm_px": "121"}, "The X position must be from 0 to 120"),
+                        ({"hm_px": "-1"}, "The X position must be from 0 to 120"),
+                        ({"hm_dist": "2"}, "at least 2.8 mm is needed with these settings (Y 117.2)"),
+                        ({"hm_sy": "119"}, "Y would start 1 mm before the end; at least 2.8 mm"),
+                        ({"hm_sy": "121"}, "Y would start outside its travel (0 to 120)"),
+                        ({"hm_dist": "118"}, "at most 115 mm is possible"),
+                        ({"hm_dist": "5", "hm_sy": "115"}, "say the same thing: empty one of them")):
+        for n, v in vals.items():
+            await pg.fill(fld(n), v)
+        why = await pg.inner_text("#homWhy")
+        check("place: %s is refused on the form with the reason" % vals, await pg.is_disabled(GO) and words in why, why)
+        for n in vals:
+            await pg.fill(fld(n), "")
+    # the page and the command refuse at the same point
+    same = []
+    for spd, acc, mar in (("", "", ""), ("30", "500", ""), ("80", "1000", "1"), ("100", "500", ""), ("55", "3000", "2")):
+        for n, v in (("hm_spd", spd), ("hm_acc", acc), ("hm_mar", mar)):
+            await pg.fill(fld(n), v)
+        page = await pg.evaluate("() => homPlace(homAxes().y, homVals()).least")
+        same.append((page, hm.least_start(0.4, float(spd or 55), float(acc or 10000), float(mar or 3))))
+    check("place: the least start on the page is the command's", all(abs(a - b) < 1e-9 for a, b in same), same)
+    for n in ("hm_spd", "hm_acc", "hm_mar"):
+        await pg.fill(fld(n), "")
+    await pg.click("#homOpts [data-fh=hm_px]")
+    await pg.wait_for_timeout(200)
+    check("place: the field's help says when to use it",
+          "If your homing leaves X near an end and then homes Y, enter that place" in await pg.inner_text("#homOpts"))
+    await pg.click("#homOpts [data-fh=hm_px]")
+
+    # ---- what goes out
+    await pg.select_option("#homAxis", "X")
+    await pg.fill(fld("hm_py"), "10")           # typed for X: kept, never sent for Y
+    await pg.select_option("#homAxis", "Y")
+    await pg.fill(fld("hm_px"), "115")
+    await pg.fill(fld("hm_dist"), "5")
+    line = await pg.inner_text("#homPlaceLine")
+    check("place: the line follows the fields and names what a short start misses",
+          line.startswith("Every trial starts with Y at 115, 5 mm before its end, and X at 115.") and "is not caught" in line, line)
+    await shot(pg, SEC, "place_form.png")
+    await pg.click(GO)
+    await pg.wait_for_selector("#confirm[open]")
+    dlg = await pg.inner_text("#confirm")
+    check("place: the box says that the other axis moves first, and repeats the options",
+          "X goes to 115 first and stays there during the trials. At the end both axes move back and home." in dlg
+          and "X position while Y is tuned: 115 mm" in dlg and "Y position while X" not in dlg, dlg[:600])
+    await pg.click("#confirm button:has-text('Start')")
+    await pg.wait_for_timeout(1500)
+    st = sent("MOTIONCAL_TUNE_HOMING")[before:]
+    check("place: the command carries the X position and the start, and nothing typed for the other axis",
+          len(st) == 1 and "AXIS=Y" in st[0] and "PARK=115" in st[0] and "DIST=5" in st[0] and "START" not in st[0], st)
+    mock("/printer/motioncal/stop", {})
+    await pg.wait_for_function("!busy()", timeout=15000)
+    await pg.evaluate("() => document.querySelector('#homAxis') && 1")
+    await open_tab(pg, "20270109-100000", "y")
+    kept = [await pg.input_value(fld(n)) for n in ("hm_px", "hm_py", "hm_dist")]
+    check("place: the positions are remembered per axis", kept == ["115", "10", "5"], kept)
+    # phone width: nothing wider than the screen
+    size = pg.viewport_size
+    await pg.set_viewport_size({"width": 390, "height": 844})
+    await pg.wait_for_timeout(400)
+    wide = await pg.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+    check("place: fits a phone", wide <= 1, wide)
+    await shot(pg, SEC, "place_phone.png")
+    await pg.set_viewport_size(size)
+    # a MotionCal in Klipper from before 0.42.0: no position fields, nothing refused by the page
+    mock_homing.set_mode(DATA, "v02+old")
+    await open_tab(pg, "20270109-100000", "y")
+    check("place: with an older MotionCal in Klipper the position fields are not offered",
+          await shown() == ["hm_dist"] and await pg.inner_text("#homPlaceLine") == "" and not await pg.is_disabled(GO), await shown())
+    await clean(pg, "place")
 
 
 def mock_value():

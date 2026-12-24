@@ -374,7 +374,7 @@ async def main():
                                ".find(h => h.textContent.trim().indexOf('Input shaper') === 0 && h.closest('#t-overview'));"
                                " return h ? h.closest('.card').innerText : '' }")
         check("overview: the last test's line names the score, not vibration",
-              "the firmware's own pick" in ov and "Kalico score 0.02" in ov and "% vibr." not in ov
+              "recommended" in ov and "the firmware's own pick" not in ov and "Kalico score 0." in ov and "% vibr." not in ov
               and "lowest vibration found" not in ov, ov)
 
         # ============ the same printer as stored before this change

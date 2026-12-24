@@ -359,6 +359,7 @@ def render(meta, res):
             ", ".join("%s from %s" % (k, v["run_id"]) for k, v in prev.items())))
     body.append(rs.sec_shaper(meta, res))
     body.append(rs.sec_belts(res))
+    body.append(rs.sec_tips(res))
     body.append(rs.sec_vibrations(res))
     body.append(sec_motors(meta, res))
     body.append(rs.sec_axes(res))

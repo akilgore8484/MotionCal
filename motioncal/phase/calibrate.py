@@ -336,7 +336,7 @@ class Point:
         zero = [abs(a) for c, a in zip(cs, as_) if c == 0j]
         base = min(zero) if zero else abs(as_[0])
         for key in ("candidate", "c_rejected", "steps", "admitted_by",
-                    "tried_a", "best_z"):
+                    "tried_a", "best_z", "limited", "refitted"):
             st.pop(key, None)
         st.update(d=d, G=G, residual=res_g, noise=noise, base=base,
                   best_c=0j, best_a=base, strokes=len(rows))
@@ -418,13 +418,33 @@ class Point:
             base_a = a if c == base_c else None
             if base_a is None:
                 st["status"] = "accepted" if good else "no improvement"
+                if st.get("refitted"):      # the step after the limit was
+                    st["limited"] = True    # no better: it ends there too
                 st.pop("candidate", None)
                 continue
             nxt = base_c - base_a / st["G"]
-            if abs(nxt) > LIMIT_RAD.get(h, 0.06):
-                st["status"] = "accepted" if good else "correction too large"
-                st.pop("candidate", None)
-                continue
+            limit = LIMIT_RAD.get(h, 0.06)
+            if abs(nxt) > limit:
+                # 0.42.0: the first estimate of the response comes from three
+                # small probes and can be 15 % off; near the limit that alone
+                # sends the next step over it. The passes taken since say
+                # more: fit all of them together before giving up. (SecKit,
+                # run 20261223-171033, stepper_y + at 10.3 mm/s: 3.6 um was
+                # left at a correction of 0.080 rad; all passes together ask
+                # for 0.068.)
+                rows = [(q[0][h], q[1][h][0]) for q in self.passes if h in q[1]]
+                d2, g2, _res = identify([r[0] for r in rows],
+                                        [r[1] for r in rows])
+                nxt = -d2 / g2 if g2 else nxt
+                if abs(nxt) <= limit and abs(nxt - base_c) > 1e-6:
+                    st["refitted"] = True
+                else:
+                    st["status"] = ("accepted" if good
+                                    else "correction too large")
+                    # stopped by the limit, not because it was good enough
+                    st["limited"] = True
+                    st.pop("candidate", None)
+                    continue
             st["candidate"] = nxt
             more = True
         if not more:
@@ -492,8 +512,13 @@ class Point:
                     # number in um, from which keep_neighbours() works out
                     # what another correction would leave here
                     row["old_gates"] = bool(st.get("old_gates"))
+                    if st.get("limited"):
+                        row["limited"] = True
+                    if st.get("refitted"):
+                        row["refitted"] = True
                     z = st.get("best_z")
-                    if z is not None and not row["old_gates"]:
+                    if z is not None and (not row["old_gates"]
+                                          or row.get("limited")):
                         row["own_vec_um"] = [um(z.real, f), um(z.imag, f)]
             if st["status"] == "accepted":
                 row["c"] = to_table(st["best_c"])
@@ -591,7 +616,13 @@ KEPT = "neighbours' value kept"     # status of a point that was left out so
 
 def new_point(row):
     """True for a point (a harmonic's row of Point.summary()) that only the
-    rules of 0.41.0 let in."""
+    rules of 0.41.0 let in. 0.42.0: or one whose correction was still being
+    improved when it met the limit (LIMIT_RAD). left_out() then takes the
+    better of its own value and the one filled in from its neighbours."""
+    return bool(row.get("limited")) or _new_rules(row)
+
+
+def _new_rules(row):
     if "old_gates" in row:
         return not row["old_gates"]
     return row.get("admitted_by") == "scatter" or bool(row.get("remeasured"))
@@ -614,14 +645,28 @@ def left_out(points, h):
     have accepted somewhere below and somewhere above. However many such
     points follow each other, the table runs straight across them, as
     0.40.3's did. A harmonic stored as one value has no neighbours to fill in
-    from: there every accepted point is one reading for the median."""
+    from: there every accepted point is one reading for the median.
+    0.42.0: a point that met the limit and would have passed 0.40.3's rules
+    stays out only when the filled-in value leaves less there than its own."""
     if int(h) in CONSTANT_HARMONICS:
         return set()
     passed = _passed(points, h)
     good = [v for v, r in passed if not new_point(r)]
     if len(good) < 2:
         return set()
-    return {v for v, r in passed if new_point(r) and good[0] < v < good[-1]}
+    out = set()
+    for v, r in passed:
+        if not new_point(r) or not good[0] < v < good[-1]:
+            continue
+        if not _new_rules(r):
+            use = [q for q in passed if not new_point(q[1])]
+            c = [float(np.interp(v, [q[0] for q in use],
+                                 [q[1]["c"][i] for q in use])) for i in (0, 1)]
+            own = r.get("own_after_um", r.get("after_um"))
+            if own is not None and _left_with(r, from_table(*c)) >= own:
+                continue
+        out.add(v)
+    return out
 
 
 def _accepted(points, h):

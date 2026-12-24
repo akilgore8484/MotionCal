@@ -233,7 +233,7 @@ async def main():
               and abs(bm["damping"] - 0.05) < 0.0125 and abs(bm["resonance_hz"] - 150) < 1.5,
               "rising: motor resonances with damping (%s; %s)" % (V.motor_text(a), V.motor_text(bm)))
         check("undefined" not in t and "NaN" not in t and "null" not in t, "rising: no stray text")
-        for theme in ("instrument", "machined", "clean"):
+        for theme in ("instrument", "slate", "titanium", "duotone", "machined", "clean"):
             await pg.evaluate("setTheme('%s')" % theme)
             await pg.wait_for_timeout(700)
             t = await card_text()
@@ -392,6 +392,15 @@ async def main():
               "overview: the newest vibrations run in a line, with 'still rising'")
         line = await pg.evaluate("() => [viOverview({avoid: [{speed: 270}], speed_ranges: [{from: 100, to: 210}]}), viOverview({avoid: [], speed_ranges: []})]")
         check(line == ["avoid 270 mm/s · quiet 100–210", "avoid none · quiet none"], "overview: an older result's line (%s)" % line)
+        # 0.42.0: quiet only as far as the test counts: the card, the tile and the report's words agree
+        cnt = {"speeds": [100., 110., 120.], "speed_ranges": [], "f_range": 1000., "avoid": [], "rising": {}, "one_pass": [], "small_peaks": [],
+               "speed_ranges_counted": [{"from": 100., "to": 160., "mean": 1.}],
+               "notes": {"above_range": "At 100 mm/s a third or more of the vibration lies above 1000 Hz."}}
+        got = await pg.evaluate("v => [viAvoidHtml(v), viOverview(v)]", cnt)
+        said = V.counted_text(cnt).replace("-", "–")
+        check(said == "100–160 mm/s (below 1000 Hz only)" and "Quiet speed ranges: %s" % said in strip(got[0])
+              and cnt["notes"]["above_range"] in strip(got[0]) and "none · quiet " + said == strip(got[1])[len("avoid "):],
+              "quiet below 1000 Hz only: card and tile (%s | %s)" % (strip(got[0]), got[1]))
         check(errs == [], "no page errors %s" % (errs or ""))
         await b.close()
     print("vib_view: %s" % ("PASS" if not fails else "FAIL %d: %s" % (len(fails), fails)))

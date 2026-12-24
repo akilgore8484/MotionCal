@@ -218,7 +218,7 @@ class TheMainPeakCounts(unittest.TestCase):
         rs = [R("mzv", 87.6, 10.6, 0.034, 22400, peak=8.5),
               R("ei", 29.0, 5.6, 0.39, 1200, peak=70.),
               R("2hump_ei", 58.2, 4.2, 0.166, 3300, peak=7.3),
-              R("2hump_ei", 118.0, 7.9, 0.049, 14900, peak=0.5),
+              R("2hump_ei", 118.0, 9.9, 0.049, 14900, peak=0.5),
               R("3hump_ei", 54.4, 1.3, 0.296, 1600, peak=1.3)]
         o, rec = choose(rs, accel=12000.)
         row = rec_row(o, rec)
@@ -231,7 +231,7 @@ class TheMainPeakCounts(unittest.TestCase):
         self.assertFalse(pk["better"]["more_smoothing"])
         self.assertEqual(pk["text"], "2HUMP_EI 58.2 Hz leaves 7.3 % at the main peak "
                          "(44.7 Hz). 2HUMP_EI 118.0 Hz leaves 0.5 % there with less "
-                         "smoothing, but 7.9 % vibration overall against 4.2 %.")
+                         "smoothing, but 9.9 % vibration overall against 4.2 %.")
         self.assertTrue(any(x["id"] == pk["better"]["id"] for x in o))
 
     def test_a_lot_and_only_rows_with_more_smoothing_do_better(self):
@@ -380,6 +380,12 @@ class PolicyHooks(unittest.TestCase):
         self.assertEqual(got[("smooth_zvd_ei", 45.0)], (0.3, 0.181, 3300.))
 
 
+# 0.42.0: the one of them whose pick was needlessly soft (its 0.41.0 row:
+# 2HUMP_EI 58.2 Hz, 4.2 % left, smoothing 0.166 mm)
+LESS_SOFT = {("20261218-072517", "y"):
+             ["3hump_ei", 132.6, 7.42, 0.0565, 12100, 3.7]}
+
+
 class RealRecordings(unittest.TestCase):
     """The rule on the figures of the eight real recordings."""
 
@@ -407,6 +413,13 @@ class RealRecordings(unittest.TestCase):
         for t in self.data:
             row, rec = self.run_one(t)
             key = "%s %s %s" % (t["run"], t["axis"], t["chip"])
+            soft = LESS_SOFT.get((t["run"], t["axis"]))
+            if soft:
+                self.assertEqual([row["shaper"], row["freq"]], soft[:2], key)
+                self.assertEqual(rec["traded"]["from"]["shaper"], t["rec"][0])
+                self.assertEqual(rec["traded"]["from"]["freq"], t["rec"][1])
+                continue
+            self.assertNotIn("traded", rec, key)
             self.assertEqual([row["shaper"], row["freq"]], t["rec"][:2], key)
             self.assertEqual(row["at_peak_pct"], t["rec"][5], key)
             self.assertEqual((rec["peak"]["moved_from"] or {}).get("shaper"),

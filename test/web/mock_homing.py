@@ -34,6 +34,7 @@ import os
 import sys
 import threading
 import time
+import types
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 from motioncal import cfgsave               # noqa: E402
@@ -171,6 +172,13 @@ def info(data):
                 span = p["position_max"] - p["position_min"]
                 p["expect"] = hm.expect(p["homing_speed"], 10000.0,
                                         min(60.0, span / 2.0), 2.0)
+                # 0.42.0: where the trials are made (positions of the form)
+                p["usual_distance"] = hm.default_start(p)
+                lim = {"min": p["position_min"], "max": p["position_max"]}
+                mid = (lim["min"] + lim["max"]) / 2.0
+                hm._live_place(types.SimpleNamespace(
+                    info={"axes": {"x": lim, "y": lim}},
+                    _default_point=lambda mid=mid: [mid, mid, 20.0]), p)
         p["findings"] = hm.findings(p)
         if old and p["tunable"] and p.get("autotune") and p.get("field") == "sgt":
             # the fixed sentence 0.40.2 had in place of the CoolStep line
@@ -200,7 +208,9 @@ def result(speed=None, current=None, accel=None, model=None):
     v = speed or 40.0
     res.update(original=NOW[MODE if MODE in NOW else ""]["x"] if SGT else 90,
                speed=v, accel=accel or 10000.0,
-               distance=60.0, margin=3.0,
+               distance=60.0, margin=3.0, start=60.0, usual_distance=60.0,
+               park_axis="y", park=60.0, park_set=False, park_min=0.0,
+               park_max=120.0,
                repeats=3, pause=2.0, period_mm=0.4,
                label=hm.label_for(plan["field"]),
                expect=hm.expect(v, accel or 10000.0, 60.0, 2.0),

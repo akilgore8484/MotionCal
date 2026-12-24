@@ -33,7 +33,9 @@ each pass is analysed. Results:
   neighbour as high as one within the scatter, a speed not clear in every
   pass, a rising end, or a speed that has a third or more of its energy above
   the counted frequency range and is over the quiet level once that part is
-  counted too (speed_ranges);
+  counted too (speed_ranges). When that last rule alone leaves no range, the
+  stretches that are quiet up to the end of the counted frequency range are
+  given apart (speed_ranges_counted), with a remark about the part above it;
 * good angle ranges: the 30 % rule on the surface, so angles other than the
   measured ones are computed, not measured. Ranges wrap around 0 degrees;
 * per motor, the strongest line of its direction's mean spectrum that falls
@@ -1068,14 +1070,30 @@ def speed_advice(kin, by, above_at=None, f_range=DEFAULT_RANGE_HZ):
     high = {i for i, x in enumerate(above_speed)
             if x >= ABOVE_RANGE and full[i] > level}
     listed = {i for ps in loud.values() for p in ps["peaks"] for i in span(p)}
-    aside = high | rising_idx | {index[p["speed"]] for p in one_pass}
+    single_idx = {index[p["speed"]] for p in one_pass}
+    aside = high | rising_idx | single_idx
     quiet_ranges, why_none = speed_ranges(speeds, worst, level, listed, aside)
+    # no range at all because of that part: the stretches that are quiet as
+    # far as this test counts are named, with the remark, not a bare "none"
+    counted = []
+    if not quiet_ranges and high:
+        counted, _ = speed_ranges(speeds, worst, level, listed,
+                                  rising_idx | single_idx)
     notes = {}
-    if why_none:
+    if why_none and not counted:
         notes["ranges"] = why_none
     cut = [speeds[i] for i in sorted(high)
            if worst[i] <= level and i not in listed]
-    if cut:
+    if counted:
+        there = [s for s in cut
+                 if any(r["from"] <= s <= r["to"] for r in counted)]
+        notes["above_range"] = (
+            "At %s a third or more of the vibration lies above %s Hz, which "
+            "this test does not count. With that part counted too, %s above "
+            "the quiet level."
+            % (_speeds_text(there), _num(f_range),
+               "it is" if len(there) == 1 else "they are"))
+    elif cut:
         notes["above_range"] = (
             "%s %s not called quiet: a third or more of the vibration there "
             "lies above %s Hz, which this test does not count, and with that "
@@ -1088,18 +1106,21 @@ def speed_advice(kin, by, above_at=None, f_range=DEFAULT_RANGE_HZ):
             "against a repeat and the scatter is assumed (%s %%): the "
             "speeds listed here are less certain."
             % _num(100. * SCATTER_ASSUMED))
-    return {"speeds": speeds, "measured": measured,
-            "energy_vs_speed_worst": list(map(float, worst)),
-            "avoid": av, "avoid_basis": "measured directions",
-            "rules": RULES, "small_peaks": small_peaks,
-            "rising": rising, "one_pass": one_pass,
-            "scatter": scatter, "scatter_assumed": scatter is None,
-            "travel_ratio": {str(a): travel[a] for a in sorted(travel)},
-            "speed_step": step, "quiet_level": level,
-            "speed_ranges": quiet_ranges,
-            "speed_ranges_basis": "worst measured direction",
-            "energy_above_by_speed": above_speed,
-            "energy_vs_speed_full": full, "notes": notes}
+    out = {"speeds": speeds, "measured": measured,
+           "energy_vs_speed_worst": list(map(float, worst)),
+           "avoid": av, "avoid_basis": "measured directions",
+           "rules": RULES, "small_peaks": small_peaks,
+           "rising": rising, "one_pass": one_pass,
+           "scatter": scatter, "scatter_assumed": scatter is None,
+           "travel_ratio": {str(a): travel[a] for a in sorted(travel)},
+           "speed_step": step, "quiet_level": level,
+           "speed_ranges": quiet_ranges,
+           "speed_ranges_basis": "worst measured direction",
+           "energy_above_by_speed": above_speed,
+           "energy_vs_speed_full": full, "notes": notes}
+    if counted:
+        out["speed_ranges_counted"] = counted
+    return out
 
 
 def analyze(kin, passes, f_range=DEFAULT_RANGE_HZ):
@@ -1267,6 +1288,17 @@ def twin_text(q):
     if q.get("measured"):
         return " (measured: no peak there)"
     return ""
+
+
+def counted_text(v):
+    """The ranges that are quiet only as far as this test counts, or "" (a
+    result with ordinary quiet ranges, or none of either kind, has none)."""
+    r = v.get("speed_ranges_counted") or []
+    if v.get("speed_ranges") or not r:
+        return ""
+    return "%s mm/s (below %s Hz only)" % (
+        ", ".join("%g-%g" % (q["from"], q["to"]) for q in r),
+        _num(v.get("f_range") or DEFAULT_RANGE_HZ))
 
 
 def small_text(v):

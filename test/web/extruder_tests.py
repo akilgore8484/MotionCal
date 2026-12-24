@@ -16,7 +16,7 @@ for what is ticked, STAGES always sent); the vibration card; the tuning card
 every row with what it did, Use… per row: the StealthChop note from
 Klipper's documentation, the caution on the higher current, the waiting
 list, put back); a result as MotionCal 0.40.1 stored it still opens, without
-a winner; all three themes; phone width.
+a winner; every theme; phone width.
 "filament" (MOCK_EXTTEST=filament): a switch sensor reports filament, so
 Start stays greyed out even with the box ticked, and the reason is shown.
 "autotune": the Use… dialog offers to switch TMC autotune off and saving
@@ -364,7 +364,7 @@ async def main():
         check("opened again: StealthChop and the run current are unticked again",
               boxes == [["chopper", True], ["toff", True], ["interpolate", True],
                         ["mode", False], ["current", False]], boxes)
-        for theme in ("instrument", "machined", "clean"):
+        for theme in ("instrument", "slate", "titanium", "duotone", "machined", "clean"):
             await pg.evaluate("t => setTheme(t)", theme)
             await pg.wait_for_timeout(250)
             await pg.locator("#confirm").screenshot(path=os.path.join(SHOTS, "dialog_tune_%s.png" % theme))
@@ -446,7 +446,7 @@ async def main():
         rows = await pg.locator(CARD_T + " details table tr").count()
         check("card: every flow rate is listed", rows == len(c["points"]) + 1, rows)
         colours = {}
-        for theme in ("instrument", "machined", "clean"):
+        for theme in ("instrument", "slate", "titanium", "duotone", "machined", "clean"):
             await pg.evaluate("t => setTheme(t)", theme)
             await pg.wait_for_timeout(250)
             colours[theme] = await pg.evaluate(
@@ -523,7 +523,7 @@ async def main():
         check("tuning card: the row with the higher current: what the driver held, and the heat",
               "0.92 A" in ht and "0.94" not in ht and "0.95" not in ht and "More current means more heat" in ht
               and ("rated current was not checked" in ht) == (MODE != "autotune"), ht)
-        for theme in ("instrument", "machined", "clean"):
+        for theme in ("instrument", "slate", "titanium", "duotone", "machined", "clean"):
             await pg.evaluate("t => setTheme(t)", theme)
             await pg.wait_for_timeout(250)
             await pg.locator(CARD_U).screenshot(path=os.path.join(SHOTS, "card_tune_%s.png" % theme))
@@ -561,7 +561,7 @@ async def main():
               and OLD not in xs.lower() and "under-extrudes" in xs)
         will = await pg.inner_text("#xsWill")
         check("Use… dialog: what will be sent", "MODE=stealthchop" in will and "CURRENT" not in will, will)
-        for theme in ("instrument", "machined", "clean"):
+        for theme in ("instrument", "slate", "titanium", "duotone", "machined", "clean"):
             await pg.evaluate("t => setTheme(t)", theme)
             await pg.wait_for_timeout(250)
             await pg.locator("#xsDlg").screenshot(path=os.path.join(SHOTS, "dialog_use_stealth_%s.png" % theme))

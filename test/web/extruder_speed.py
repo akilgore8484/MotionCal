@@ -15,7 +15,7 @@ the table "By wall speed" has one row per tested speed: the movement in µm, or
 seen. The last column names the line that carries most of that movement (186
 Hz at 255 mm/s, 157 Hz at 430 mm/s: not the line that reads highest in mm/s²),
 and a row whose unseen lines could hide more than was measured says so. The
-two help texts, the three themes, a phone-wide window. Made-up data through
+two help texts, every theme, a phone-wide window. Made-up data through
 the page's own functions: a very small movement, a range without a multiple.
 
 Then exactly as 0.40.2 stored it (new=False: no by_speed, the old verdict, and
@@ -41,7 +41,7 @@ PORT = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("MC_PORT", 
 DATA = sys.argv[2] if len(sys.argv) > 2 else None
 SHOTS = os.environ.get("MC_SHOTS") or __import__("tempfile").mkdtemp(prefix="mc-extspeed-")
 INJECTED = os.environ.get("MC_THEME", "")
-THEMES = ["instrument", "machined", "clean"]
+THEMES = ["instrument", "slate", "titanium", "duotone", "machined", "clean"]
 RUN_NEW, RUN_OLD, RUN_OLDTUNE = "20270104-100000", "20270104-110000", "20270104-090000"
 CARD = "#expDetail [data-help=ex_extruder]"
 SLOT = "#expReports [data-rep=ex_extruder]"
@@ -293,7 +293,7 @@ async def main():
         await pg.click(CARD + ' > .helpbox[data-helpbox="ex_extruder"] .hx')
         await pg.wait_for_timeout(200)
 
-        # ---- the three themes: colours from the theme, readable, nothing sideways
+        # ---- every theme: colours from the theme, readable, nothing sideways
         seen = {}
         for th in THEMES:
             await pg.evaluate("n => setTheme(n)", th)
@@ -315,7 +315,7 @@ async def main():
             rows_t = await pg.evaluate(CELLS, CARD + " [data-ext=speedtable]")
             check("%s: the table reads the same" % th, rows_t[1:] == TABLE)
             await pg.locator(CARD).screenshot(path=os.path.join(SHOTS, "card_%s.png" % th))
-        check("the three themes colour the box differently", len(set(seen.values())) == 3, seen)
+        check("the themes colour the box differently", len(set(seen.values())) == len(THEMES), seen)
         await pg.evaluate("n => setTheme(n)", INJECTED or "instrument")
 
         # ---- phone width

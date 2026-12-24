@@ -99,7 +99,7 @@ async def main():
               and "On a Cartesian printer each motor drives its own axis" in helptext)
         await pg.click("#drvPair .hbtn")        # and close it again
         check("CoreXY pair: reading it sent nothing to the printer", applied() == [], applied())
-        for t in ("machined", "clean", "instrument"):
+        for t in ("slate", "titanium", "duotone", "machined", "clean", "instrument"):
             await pg.evaluate("setTheme('%s')" % t)
             await pg.wait_for_selector("#drvPair")
             await pg.wait_for_timeout(400)
@@ -384,8 +384,8 @@ async def main():
         z = await pg.inner_text(card("stepper_z"))
         check("after the save: the motor comes from printer.cfg", "(from printer.cfg)" in z and "48 V" in z)
 
-        # the three themes, and a phone
-        for t in ("machined", "clean", "instrument"):
+        # the themes, and a phone
+        for t in ("slate", "titanium", "duotone", "machined", "clean", "instrument"):
             await pg.evaluate("setTheme('%s')" % t)
             await pg.wait_for_selector(card("stepper_z1"))
             await pg.wait_for_timeout(500)

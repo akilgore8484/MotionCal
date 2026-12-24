@@ -119,7 +119,7 @@ def write_runs():
 PIXEL = """([sel, fx, fy]) => {const cv = document.querySelector(sel); const d = cv.getContext('2d').getImageData(
   Math.round(fx * cv.width), Math.round(fy * cv.height), 1, 1).data; return [d[0], d[1], d[2], d[3]]}"""
 CSSRGB = """(name) => {const c = document.createElement('canvas').getContext('2d'); c.fillStyle =
-  getComputedStyle(document.documentElement).getPropertyValue(name).trim(); const n = parseInt(c.fillStyle.slice(1), 16);
+  getComputedStyle(document.getElementById('scr')).getPropertyValue(name).trim(); const n = parseInt(c.fillStyle.slice(1), 16);
   return [n >> 16 & 255, n >> 8 & 255, n & 255]}"""
 STRONGEST = """(sel) => {const cv = document.querySelector(sel), w = cv.width, h = cv.height,
   d = cv.getContext('2d').getImageData(50, 10, w - 60, h - 34).data; const lo = %s, hi = %s; let best = 0;
@@ -242,7 +242,7 @@ async def new_in_0410(b, check, real):
     check(how[0] == "90.4 % similarity × 0.68 (level difference) − 9.3 (lone peak, belt B, 128 Hz) = 52"
           and how[1] == "92.8 % similarity × 0.70 (level difference) × 2/3 (3 peak pairs) = 43"
           and how[2] == "98.1 % similarity × 2/3 (3 peak pairs) = 65", "arithmetic line: as 0.40.3 words it: %s" % how)
-    for theme in ("instrument", "machined", "clean"):
+    for theme in ("instrument", "slate", "titanium", "duotone", "machined", "clean"):
         await pg.evaluate("setTheme('%s')" % theme)
         await pg.wait_for_selector(a)
         await pg.wait_for_timeout(500)
@@ -421,7 +421,7 @@ async def on_a_phone(b, check):
     await pg.wait_for_timeout(200)
     read = await pg.locator("#t-belts .swm-one .swm-read").first.inner_text()
     check(read.startswith("At ") and " Hz: " in read, "phone: pointing at a cell still reads the right cell: %s" % read)
-    for theme in ("instrument", "machined", "clean"):
+    for theme in ("instrument", "slate", "titanium", "duotone", "machined", "clean"):
         await pg.evaluate("setTheme('%s')" % theme)
         await pg.wait_for_selector(a)
         await pg.wait_for_timeout(500)

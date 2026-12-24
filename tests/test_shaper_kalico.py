@@ -797,7 +797,7 @@ class StockIsNotTouched(unittest.TestCase):
             key = "%s %s" % (t["run"], t["axis"])
             self.assertEqual([row["shaper"], row["freq"], row["vibrations_pct"],
                               row["smoothing"], row["max_accel"], row["at_peak_pct"]],
-                             t["rec"], key)
+                             tp.LESS_SOFT.get((t["run"], t["axis"]), t["rec"]), key)
             self.assertNotIn("rule", rec, key)
             self.assertNotIn("score", row["why"], key)
             # every offered row is one the 0.41.0 first round offered, with

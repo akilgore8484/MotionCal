@@ -215,9 +215,9 @@ async def main():
             await pg.locator("#t-belts .fhelp[data-fhelp=capture]").all_inner_texts()))
         await pg.locator("#t-belts [data-capture] button[data-fh=capture]").first.click()
 
-        # ============ the three themes (instrument is dark, machined and clean are light)
+        # ============ every theme (instrument and slate are dark, the others have light panels)
         seen = {}
-        for theme in ("instrument", "machined", "clean"):
+        for theme in ("instrument", "slate", "titanium", "duotone", "machined", "clean"):
             await pg.evaluate("setTheme('%s')" % theme)
             await pg.wait_for_timeout(700)
             cards = await pg.evaluate(LINES, "belts")
@@ -230,7 +230,7 @@ async def main():
             if SHOTS:
                 await pg.locator("#t-belts [data-capture]").screenshot(
                     path=os.path.join(SHOTS, "capture-belts-%s.png" % theme))
-        check("the warning takes each theme's own warning colour", len(set(seen.values())) == 3, seen)
+        check("the warning takes each theme's own warning colour", len(set(seen.values())) == len(seen), seen)
         await pg.evaluate("setTheme('instrument')")
         await pg.wait_for_timeout(600)
 

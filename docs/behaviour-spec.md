@@ -257,6 +257,15 @@ import of Klipper CSV files.
     that leaves 6 % or less there and smooths least (never more than the
     fit it replaces), when another row shows that half or less is possible
     without more smoothing.
+  - The pick must not be needlessly soft (0.42.0, every firmware). One that
+    smooths more than 0.10 mm gives way to a fit of a listed type that
+    leaves 6 % or less at the main peak and either has half the smoothing or
+    less and at most 5 points more left, or is another type's own fit with
+    5 % or less left and three quarters of the smoothing or less. Repeated
+    while it gains; never above 15 %. On a firmware with a score, not one it scores above 5.
+    MotionCal's own rule and figures.
+  - A row outside the recommendation that leaves more than 10 % is labelled
+    "not recommended" (0.42.0; a label only).
   - Peaks above the swept range, and a bump in the last bin and a half under
     its top, are marked as such and are never the main peak while another
     exists (the analysis range itself is unchanged).
@@ -274,7 +283,9 @@ import of Klipper CSV files.
     of 5 % or more the sweep passed through, each weighted by the ringing
     that resonance makes after a corner, damping x sqrt(height) x
     frequency^-1.5 (development notes 0.41.0, SHAPER3 has the derivation and the
-    proof). The rows stay the firmware's own fits. The firmware's column is
+    proof). Since 0.42.0 a peak from 5 to 8 % of the main peak counts
+    gradually, and with two sensors one under 12 % counts only when both
+    sensors mark it. The rows stay the firmware's own fits. The firmware's column is
     named "Kalico score" and is never held against the 5 % line.
     Recommended: of the fits of MZV, EI, 2HUMP_EI, 3HUMP_EI and their smooth
     versions that leave 5 % or less after a corner, the one with the least
@@ -432,7 +443,11 @@ import of Klipper CSV files.
     third or more of its energy above the counted frequency range and is over
     the quiet level with that part counted too; a stretch
     of two speeds between two speeds to avoid is not offered; when there is
-    no range the result says why. Good angle ranges keep the surface model, so
+    no range the result says why. When that high-frequency part is the only reason
+    for having none (0.42.0), the stretches that are quiet below the counted
+    limit are given with "below 1000 Hz only" and the speeds concerned are
+    named; the dashboard, the report and the summary line say the same.
+    Good angle ranges keep the surface model, so
     angles that were not measured are computed.
   - Motor resonance: one Hann window as long as the constant-speed parts
     allow (the whole part when it has 1024 samples or more), no averaging

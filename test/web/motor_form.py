@@ -3,7 +3,7 @@
 Stands on its own: it puts two picker hosts of its own on the page (the way
 the Drivers view leaves them) and checks the list, the search, the datasheet
 links, what choosing a motor sends, the typed-in form with its warnings, and
-the look in all three themes and on a phone-width window.
+the look in every theme and on a phone-width window.
 
 Usage: python3 motor_form.py PORT        screenshots: $MC_SHOTS (default /tmp/motor_shots)
 """
@@ -262,10 +262,10 @@ async def main():
         check("no other project is named in the picker or its help",
               not any(s in alltext + hidden for s in ("wobblescope", "autotune", "shake&tune", "shaketune")))
 
-        # -- three themes, phone width ---------------------------------------------------
+        # -- every theme, phone width ---------------------------------------------------
         await y.locator('[data-mot-f="resistance"]').fill("14")
         await pg.wait_for_timeout(700)
-        for theme in ("instrument", "machined", "clean"):
+        for theme in ("instrument", "slate", "titanium", "duotone", "machined", "clean"):
             await pg.evaluate("t=>document.documentElement.setAttribute('data-theme',t)", theme)
             await pg.wait_for_timeout(250)
             low = [c for c in await pg.evaluate(CONTRAST, "#motTest .mot-now,#motTest .mot-vals,#motTest th,#motTest td,"

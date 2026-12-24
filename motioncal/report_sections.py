@@ -235,7 +235,9 @@ def _shaper_least(t, rr, why):
         "and their smooth versions that leave %g %% or less %s, the one "
         "with the least smoothing; a fit within %g points of the line gives "
         "way to the next one clearly under it only when that leaves %g "
-        "point less. ZV is listed but never recommended. &ldquo;More "
+        "point less. A pick that is needlessly soft gives way to one that "
+        "rounds corners far less and leaves a few points more. "
+        "ZV is listed but never recommended. &ldquo;More "
         "robust&rdquo; is %s's own pick, when it leaves no more than the "
         "recommended row plus %g point. &ldquo;Reaches your "
         "max_accel&rdquo; is offered only when a fit of the recommended "
@@ -586,6 +588,23 @@ def _hints(items):
             % "".join("<li>%s.</li>" % esc(h) for h in items))
 
 
+def sec_tips(res):
+    """0.42.0: tips from this test and others together (motioncal/tips.py)."""
+    tips = res.get("tips") or []
+    if not tips:
+        return ""
+    out = ["<h2>Tips</h2><div class='hints'>"]
+    for kind, head in (("together", "From the tests together"),
+                       ("change", "Changed since the last test")):
+        rows = [t["text"] for t in tips if t.get("kind") == kind]
+        if rows:
+            out.append("<b>%s</b><ul>%s</ul>" % (head, "".join(
+                "<li>%s</li>" % esc(x) for x in rows)))
+    out.append("<p class='sub'>Rules of thumb from measured figures: a place "
+               "to start looking, not a diagnosis.</p></div>")
+    return "".join(out)
+
+
 def _belt_point(ex):
     pt = (ex or {}).get("point")
     return ("X %g, Y %g" % (pt[0], pt[1])) if pt else None
@@ -882,6 +901,7 @@ def _vib_block(chip, label, v, before=None, before_label=None):
               "<br>".join(esc(x) for x in [", ".join(
                   "%g-%g mm/s" % (r["from"], r["to"])
                   for r in v["speed_ranges"])
+                  or _vib.counted_text(v)
                   or (v.get("notes") or {}).get("ranges") or "none",
                   (v.get("notes") or {}).get("above_range")] if x)],
              ["Good angle ranges" + (" (angles not measured are computed)"

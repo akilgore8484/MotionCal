@@ -5,6 +5,83 @@ MotionCal's README up to 0.40.2. For what MotionCal is and how to install it
 see [README.md](../README.md), [install.md](install.md) and
 [commands.md](commands.md).
 
+# MotionCal 0.42.0
+
+**After updating:** results made by earlier versions keep showing as they
+were. To see an old run worked out by the new rules, send
+`MOTIONCAL_ANALYZE RUN=<id>` in the console. Saved shapers and phase tables
+stay as they are until you change them.
+
+## Changes in 0.42.0
+
+**Input shaper**
+
+* **The recommendation is no longer needlessly soft.** On an axis that hardly
+  rings, the 5 % rule could pick a shaper that rounds corners two or three
+  times as much for a few points less vibration. The pick is now checked once
+  more. When another one has half the smoothing or less and leaves only
+  about 5 points more (never above 15 %), that one is recommended, and the row says
+  what it replaced and what the difference is.
+* **Two sensors:** a small peak that only one of them sees no longer steers
+  the answer for both. A line under the card names it.
+* **Kalico bleeding edge:** a peak right at the 5 % mark could count for
+  nothing in one test and in full in the next, and turn the recommendation
+  over. Small peaks now count gradually, from 5 to 8 % of the main peak.
+* **Rows that leave more than 10 % are marked "Not recommended"** in the full
+  list and in the dialog.
+
+**Tips and Copy for AI** (Input shaper and Belts tabs)
+
+* **Tips from the tests together.** On a CoreXY printer the shaper and belt
+  results are read side by side: a wide peak with belts that match points to
+  the rail or the toolhead, the same peak with belts that are apart says to
+  even the belts first.
+* **Changes since the last test:** a main peak that has moved, or become much
+  wider or narrower.
+* **"Worth checking" knows three more patterns:** two similar peaks close
+  together, a gap between peaks that drops to nothing, and a ragged curve.
+* **Copy for AI** copies a run's figures as plain text with a question on top,
+  to paste into an AI chat of your choice. MotionCal itself sends nothing and
+  needs no account.
+* **"Copy for printer.cfg" now works on a plain http page**, which is how most
+  printers are opened.
+
+**Sensorless homing tuning**
+
+* **You choose where it is tuned.** "X position while Y is tuned" (and the
+  reverse), or `PARK=` on the command. If your homing stops X near its end and
+  then homes Y, tune Y with X there. Left empty it is the middle, as before.
+* **The start no longer has a 10 mm minimum.** The least distance is worked
+  out from your settings (about 3 mm on a typical printer) and the form names
+  it. The start can also be given as a position (`START=`).
+* The result says where the value was found, and warns that a short start only
+  shows false triggers on that short way.
+
+**Phase correction**
+
+* When a refinement step comes out larger than MotionCal allows, the value is
+  worked out again from all passes of that point. If it is still too large,
+  the neighbouring speeds' value is measured and the better one kept.
+
+**Vibrations and sensors**
+
+* **The printer no longer pauses after each direction.** Reading a long
+  recording held up Klipper for up to two seconds. It is now read a piece at a
+  time, off Klipper's main loop.
+* **"Quiet: none" was sometimes misleading.** When only vibration above
+  1000 Hz spoke against a speed range, it is now shown, for example
+  "100-160 mm/s (below 1000 Hz only)".
+* **Axes map:** when the X and Y moves do not fit the direction of gravity, no
+  map is given instead of a wrong one.
+
+**Dashboard**
+
+* **Three new looks:** Slate, Titanium and Two-tone, between Bench instrument
+  (still the default) and Machined aluminum.
+* **Overview:** long lines stay inside their cards, each shaper line names its
+  sensor, and the card shows what MotionCal recommends. With two sensors the
+  answer from both comes first.
+
 # MotionCal 0.41.0
 
 MotionCal's analysis was compared with three other tools (Shake&Tune,

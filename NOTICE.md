@@ -54,7 +54,7 @@ the languages either uses, three ways: identical lines, lines identical after
 renaming every identifier, and shared literals (colour values and quoted
 text). The last pass is the one that works across languages.
 
-Result for MotionCal 0.41.0 against klipper-phase-correction cb6f06d
+Result for MotionCal 0.42.0 against klipper-phase-correction cb6f06d
 (2026-12-18), Wobblescope 1875ecc (2026-12-22) and Shake&Tune 354ee4b
 (2026-01-16):
 

@@ -142,6 +142,53 @@ OTHER_PEAK_PCT = 10.0
 OTHER_PEAK_SHARE = 0.10
 
 
+# -- 0.42.0: small peaks count gradually, and a pick must not be needlessly soft --
+# PEAK_FULL: a peak is marked from 5 % of the main peak's height on
+#   (shaper_fit.PEAK_MARK). Until 0.41.0 it then counted in full at once. On
+#   the owner's printer a bump at 25.6 Hz read 4.9 % in one run and 5.3 % in
+#   the next, two hours later: it counted for nothing, then for a third of
+#   the ringing, and the recommendation went from SMOOTH_2HUMP_EI 44.9 Hz
+#   (smoothing 0.123 mm) to SMOOTH_MZV 27.4 Hz (0.281 mm). Now it counts for
+#   nothing at the mark and in full from this share on, and in proportion in
+#   between. MotionCal's own choice; 12 % was tried and gave real low
+#   resonances of 6 to 10 % too little weight on test signals.
+PEAK_FULL = 0.08
+# SMALL_PEAK: with two sensors on one axis, a peak smaller than this counts
+#   only when every sensor marks one within AGREE_BINS steps of it: one
+#   sensor's small bump must not swing the answer for both.
+SMALL_PEAK = 0.12
+#
+# "Needlessly soft": the rules above ask for 5 % or less and take what gets
+# there, whatever it costs in corner rounding. On an axis that hardly rings
+# (a low, broad spectrum) that is a poor bargain: 2HUMP_EI 57.4 Hz left 4.1 %
+# with 0.171 mm of smoothing where 3HUMP_EI 121.4 Hz left 8.0 % with 0.066.
+# So the pick is held against the listed types once more (shaper_fit.
+# less_soft): another fit takes its place when it leaves PEAK_LOT or less at
+# the main peak, the pick smooths more than SOFT_FROM (mm), and either
+#   * the other one (a fit of a listed type at any frequency the firmware
+#     tried) has SOFT_HALF of the smoothing or less and leaves at most
+#     SOFT_PTS points more, and never more than SOFT_MAX; or
+#   * (another listed type's own fit) is good enough itself (GOOD_PCT) with
+#     SOFT_SAME of the smoothing or less.
+# This is repeated until nothing changes, so that the end can lie more than
+# SOFT_PTS above the start (SOFT_MAX is the hard limit). On a firmware whose figure is a
+# score, a fit that it scores above BOTH_SCORE_MAX is never taken this way.
+# The owner's decision ("keep the 5 % rule first, then this check"); the
+# figures are MotionCal's own choice, set on his printers' recordings and on
+# test signals with a known answer.
+SOFT_FROM = 0.10
+SOFT_HALF = 0.5
+SOFT_PTS = 5.0
+SOFT_MAX = 15.0
+SOFT_SAME = 0.75
+# LOTS_LEFT: a row outside the recommendation that leaves more than this (by
+# the figure that decides on the firmware) is labelled "not recommended", in
+# the full list and the dialog, unless the recommended row itself leaves as
+# much. A label only; the same 10 % as ACCEL_PEAK_MAX.
+LOTS_LEFT = 10.0
+LOTS_LEFT_TEXT = "Not recommended: leaves more than %g %% of the vibration."
+
+
 def left_words(entry):
     """What the deciding figure of this stored result is called in a
     sentence: "after a corner" (third round) or "at the main peak"."""
@@ -154,6 +201,25 @@ def is_score(entry):
     policy) is a score and not a share of the vibration. Results made before
     0.41.0 do not say; they are read as before."""
     return bool(entry) and entry.get("figure") == "score"
+
+
+def mark_lots_left(options, rec, by_corner):
+    """0.42.0: label the rows that leave more than LOTS_LEFT. Called when
+    everything is chosen: it changes no choice. by_corner: the firmware's
+    figure is a score, so what is left after a corner decides (at the main
+    peak where that is not known)."""
+    def left(o):
+        if not by_corner:
+            return o.get("vibrations_pct")
+        v = o.get("after_corner_pct")
+        return o.get("at_peak_pct") if v is None else v
+    mine = [left(o) for o in options if o.get("id") == (rec or {}).get("id")]
+    line = max([LOTS_LEFT] + [v for v in mine if v is not None])
+    for o in options:
+        v = left(o)
+        if o.get("tier") != "main" and not o.get("caution") \
+                and v is not None and v > line + 1e-9:
+            o["caution"] = LOTS_LEFT_TEXT % LOTS_LEFT
 
 
 def figure_who(entry):
@@ -299,6 +365,14 @@ def rule_words(entry):
     """What MotionCal recommends on this result's firmware, for one line of
     the summary."""
     rr = (entry or {}).get("recommend") or {}
+    if rr.get("traded"):            # 0.42.0
+        t = rr["traded"]
+        return ("this one leaves %.1f %%; the %g %% rule alone gives %s %.1f "
+                "Hz, which leaves %.1f %% but rounds corners %.1f times as "
+                "much" % (t["left"], GOOD_PCT, str(t["from"]["shaper"]).upper(),
+                          t["from"]["freq"], t["from"]["left"],
+                          t["from"]["smoothing"] / t["smoothing"]
+                          if t["smoothing"] else 0.))
     if rr.get("rule") == RULE_LEAST_SMOOTHING:
         return ("the fit of MZV, EI, 2HUMP_EI, 3HUMP_EI or a smooth version "
                 "that leaves %g %% or less %s with the least "
@@ -357,6 +431,12 @@ def extra_lines(entry):
     rr = (entry or {}).get("recommend") or {}
     out = [(rr.get(k) or {}).get("text") for k in
            ("other_peak", "out_of_reach", "keep", "left_out")]
+    one = (entry or {}).get("seen_by_one")
+    if one and (entry or {}).get("after_corner"):       # 0.42.0
+        out.append("Not counted here: %s." % "; ".join(
+            "a small peak at %.1f Hz (%.0f %% of the main peak) that only "
+            "the %s shows" % (p["freq"], 100. * p["rel"], p["chip"])
+            for p in one))
     return [t for t in out if t]
 
 

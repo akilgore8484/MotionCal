@@ -174,7 +174,7 @@ async def orbiter(pg):
     check("and keeps its phase correction note", "Phase correction is held back" in await pg.inner_text("#xsNote"))
     await pg.click("#xsNo")
 
-    for t in ("machined", "clean", "instrument"):
+    for t in ("slate", "titanium", "duotone", "machined", "clean", "instrument"):
         if t == THEME:
             continue
         await pg.evaluate("setTheme('%s')" % t)
