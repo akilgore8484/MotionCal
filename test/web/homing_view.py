@@ -315,12 +315,12 @@ async def main():
               "Finds the stall sensitivity at which an axis homes without a switch" in intro
               and "Looking at this page changes nothing" in intro, intro[:300])
         about = await pg.inner_text(SEC + " .hom-intro details.ahelp")
-        check("About this test: many moves reach the end (not 'most'), both axes homed on CoreXY, first-time setup planned",
+        check("About this test: many moves reach the end (not 'most'), both axes homed on CoreXY, no first-time setup",
               "About this test" in about and "Klipper's documentation" in about
               and "Many of the trial moves reach the end of travel at homing speed" in about
               and "most of" not in (await tab_text(pg)).lower()
               and "on a CoreXY printer both X and Y" in about
-              and "first-time setup is planned" in about, about)
+              and "setting up sensorless homing for the first time is not part of it" in about, about)
         await help_checks(pg)
 
         # ---- the axes

@@ -5,6 +5,39 @@ MotionCal's README up to 0.40.2. For what MotionCal is and how to install it
 see [README.md](../README.md), [install.md](install.md) and
 [commands.md](commands.md).
 
+# MotionCal 0.42.1
+
+**After updating:** if you chose a shaper from a Pulse test, run the input
+shaper test once with Sweep and compare. To have an old Pulse run checked by
+the new rule, send `MOTIONCAL_ANALYZE RUN=<id>` in the console.
+
+## Changes in 0.42.1
+
+* **The input shaper test now uses Sweep by default**, even when
+  `[resonance_tester]` has `sweeping_period: 0`. Pulse shakes the toolhead on
+  the spot, and an axis with drag can barely move in it: on one printer the
+  main resonance of an axis read 140 times as much in Sweep as in Pulse, where
+  it was missing from the graph. Pulse stays available in the test's Mode
+  field, with `MODE=PULSE`, or as `shaper_mode: pulse` in `[motioncal]`.
+* **No recommendation from a Pulse test that barely moved an axis.** MotionCal
+  shows the graph and the fits, says why it recommends none of them, and asks
+  for a Sweep run. The save dialog leaves that axis unticked.
+* **Pulse compared with Sweep.** When Sweep is much stronger than the last
+  Pulse run (or the other way round), a tip points to drag in the rails,
+  bearings or belt path. A difference between the two modes is no longer read
+  as a belt that lost tension.
+* **Corrected:** the tip for an axis that answers weakly said it had less
+  ringing for a shaper to remove. It now says what a weak answer often means.
+* **The help explains Sweep and Pulse**: Sweep for choosing a shaper and for
+  regular calibration, Pulse for troubleshooting (loose parts, drag).
+* **Room for Sweep.** Sweep travels about 20 mm each way. A default test point
+  closer than that to the end of an axis is moved inward, and the console says
+  so; a point you give yourself is never moved. The bed map keeps the same
+  distance on small beds.
+* **"Copy for AI" is gone.** The report of a run holds the same figures.
+* Small: easier to read small text and EMERGENCY STOP button in the Bench
+  instrument look, and two sentences in the console summary put right.
+
 # MotionCal 0.42.0
 
 **After updating:** results made by earlier versions keep showing as they

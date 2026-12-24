@@ -222,6 +222,30 @@ def mark_lots_left(options, rec, by_corner):
             o["caution"] = LOTS_LEFT_TEXT % LOTS_LEFT
 
 
+FIT_LABEL = "Best fit of this recording"
+FIT_CAUTION = "Not recommended: this Pulse recording cannot be trusted."
+
+
+def withdraw(entry):
+    """0.42.1: this result keeps its rows and figures, but none of them is a
+    recommendation any more (tips.mark_untrusted): the recommended row is
+    named the best fit of the recording, the two others beside it go to the
+    full list."""
+    rid = (entry.get("recommend") or {}).get("id")
+    if entry.get("notes"):      # both sensors: a note on the recommended row
+        entry["notes"] = [n for n in entry["notes"]
+                          if not n.startswith("No row is good enough")]
+    for o in entry.get("options") or []:
+        if o.get("id") == rid:
+            o.update(role=None, label=FIT_LABEL, group="fit",
+                     caution=FIT_CAUTION)
+        elif o.get("tier") == "main":
+            o["tier"] = "all"
+            if o.get("group") == "recommended":
+                o["group"] = "fit"
+            o["role"] = None
+
+
 def figure_who(entry):
     return ("Kalico" if str((entry or {}).get("fitted_by") or "")
             .startswith("kalico") else "Firmware")
@@ -367,7 +391,7 @@ def rule_words(entry):
     rr = (entry or {}).get("recommend") or {}
     if rr.get("traded"):            # 0.42.0
         t = rr["traded"]
-        return ("this one leaves %.1f %%; the %g %% rule alone gives %s %.1f "
+        return ("the row below: it leaves %.1f %%; the %g %% rule alone gives %s %.1f "
                 "Hz, which leaves %.1f %% but rounds corners %.1f times as "
                 "much" % (t["left"], GOOD_PCT, str(t["from"]["shaper"]).upper(),
                           t["from"]["freq"], t["from"]["left"],
@@ -388,6 +412,8 @@ def both_lines(axis, b):
     (results.shaper.both[axis]); [] when it has no recommendation."""
     if not b or not (b.get("recommend") or {}).get("id"):
         return []
+    if b.get("untrusted"):              # 0.42.1: each sensor's line says why
+        return []
     rec = recommended_row(b)
     if not rec:
         return []
@@ -401,7 +427,8 @@ def both_lines(axis, b):
                figure_words(b, rec), rec["smoothing"], rec["max_accel"],
                damping_words(b))]
     for n in list(b.get("notes") or []) + extra_lines(b):
-        out.append("%s: %s" % (head, n[:1].lower() + n[1:].rstrip(".")
+        low = n[:1].lower() if n[1:2].islower() else n[:1]   # not "mZV"
+        out.append("%s: %s" % (head, low + n[1:].rstrip(".")
                                .replace(u"mm/s\u00b2", "mm/s^2")))
     return out
 

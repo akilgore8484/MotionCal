@@ -1,18 +1,20 @@
 """Tips from more than one test (0.42.0): what the input shaper and the belt
-test say together, and what changed since the last run; and one plain text
-with a run's figures that a user can paste into an AI chat.
+test say together, and what changed since the last run; and whether a
+Pulse recording can be trusted at all (0.42.1).
 
 One graph alone rarely has one cause. A wide X peak can come from the belts,
 the rail or the toolhead; a belt test that matches takes the belts out of it.
-Everything here is worked out from stored results; nothing changes a result
-or a recommendation, and nothing is sent anywhere. The causes named are the
+Everything here is worked out from stored results. The tips change no result;
+mark_untrusted() does: it takes the recommendation off an axis that barely
+moved in a Pulse test. The causes named are the
 rules of thumb of analysis/hints.py (from the Voron community's experience as
 collected by Reth), worded as what "often" is behind something. The limits
 are MotionCal's own choice.
 
 results["tips"]: [{"kind": "together" | "change", "where": "shaper" |
 "belts", "axis": "x" | "y" | None, "text": one or two sentences}]
-results["ai_text"]: the text."""
+An axis without a recommendation: "untrusted" (the sentence that says why) in
+each of its shaper tests and in its result for both sensors."""
 import json
 import os
 import time
@@ -25,7 +27,23 @@ MATCH_HZ = 1.6          # belts: every peak pair this close or closer
 DIFFER_HZ = 3.0         # ... and clearly apart from here on
 MOVED_HZ = 3.0          # a main peak has moved: by this much ...
 MOVED_SHARE = 0.04      # ... and by this share of its frequency
-WEAK = 8.               # one axis answers with 1/8 of the other's power or less
+# One axis answers with 1/8 of the other's power or less. Over the stored
+# recordings of four CoreXY printers: 12, 54 and 67 times in the three Pulse
+# runs whose axis was sticking (up to 118 on a second sensor), 5.3 at most in
+# the six others.
+WEAK = 8.
+# What the sensor reads when the toolhead just follows the test: power per
+# (accel_per_hz x frequency)^2, for a test over 130 Hz. Between 12 and 20 Hz,
+# below every resonance, it was 3.3 to 5.9 in 1e-4 on all 27 recordings of
+# four printers, both sensors, Pulse and Sweep. At a resonance the axis moves
+# more than that: 1.6 times and up in power on every recording that was right
+# (most over 5), 0.05 to 0.24 times on the axis that stuck.
+FOLLOWS = 4e-4
+STUCK = 1.0             # less than the test asked for, even at the main peak
+# A "main peak" this low can be the point where a stuck axis stops following;
+# a real resonance there still stands out (a damping of 0.3 gives 2.8).
+LOW_PEAK, LOW_STUCK = 36., 1.7
+STRONGER = 8.           # Sweep against Pulse at the same peak: drag
 WIDER = 1.4             # its width has changed: by this factor or more
 LOOK_BACK = 40          # runs that are looked through for another test
 KEEP_DAYS = 60.         # an older test says little about the printer today
@@ -92,9 +110,9 @@ def _made(ex):
 
 
 # -- another test of the same printer ----------------------------------------------
-def newest(run_dir, test, load=True):
-    """The newest run before this one with `test` ("shaper", "belts",
-    "vibrations", "phase_verification"): (run id, its results) or None.
+def newest(run_dir, test):
+    """The newest run before this one with `test` ("shaper" or "belts"):
+    (run id, its results) or None.
     meta.json, which is small, says which tests a run has; only the one
     that is used is read whole."""
     root = os.path.dirname(os.path.abspath(run_dir.rstrip("/")))
@@ -115,10 +133,9 @@ def newest(run_dir, test, load=True):
             done = done.get("done") or done.get("tests") or []
             if not any(str(x).startswith(test) for x in done):
                 continue
-            with open(os.path.join(d, "phase.json" if test.startswith("phase")
-                                   else "results.json")) as f:
+            with open(os.path.join(d, "results.json")) as f:
                 r = json.load(f)
-            got = r if test.startswith("phase") else r.get(test)
+            got = r.get(test)
             if test == "shaper":
                 got = (got or {}).get("tests")
             if got:
@@ -173,6 +190,79 @@ def _belt_words(b, when, later=False):
     return ""
 
 
+def mode_of(test):
+    """"pulse" or "sweep" of a shaper test (a result that does not say was
+    made by a version that knew only Pulse, unless it has a carrier)."""
+    ex = (test or {}).get("excitation") or {}
+    return ex.get("mode") or ("sweep" if ex.get("carrier") else "pulse")
+
+
+def moved(t):
+    """How much an axis moved at its main peak against what the test asked
+    for (power, see FOLLOWS), or None when it cannot be told."""
+    f0, ex = t.get("main_peak"), t.get("excitation") or {}
+    aph, sweep = ex.get("accel_per_hz"), t.get("sweep") or []
+    if not f0 or not aph or len(sweep) != 2 or None in sweep \
+            or sweep[1] <= sweep[0]:
+        return None
+    top = max([p for f, p in zip(_l(t.get("freqs")), _l(t.get("psd")))
+               if abs(f - f0) <= 0.05 * f0] or [0.])
+    if top <= 0.:
+        return None
+    return top * (sweep[1] - sweep[0]) / 130. / (aph * f0) ** 2 / FOLLOWS
+
+
+def is_stuck(t):
+    """True when even the main peak of this test is no more than the
+    toolhead following the test, or less."""
+    m = moved(t)
+    return m is not None and m < (
+        LOW_STUCK if t["main_peak"] <= LOW_PEAK else STUCK)
+
+
+STICKS = ("An axis that sticks can barely move in a Pulse test, and its real "
+          "resonance can be missing from the graph")
+
+
+def untrusted_axes(shaper, corexy):
+    """{axis: sentence} of the axes that barely moved in a Pulse test. A
+    shaper chosen from such a recording can miss the real resonance."""
+    tests = [t for t in (shaper or {}).get("tests") or [] if t.get("peaks")]
+    pulse = {a: [t for t in tests if t.get("axis") == a] for a in "xy"}
+    pulse = {a: ts for a, ts in pulse.items()
+             if ts and all(mode_of(t) == "pulse" for t in ts)}
+    out = {}
+    weak = weak_axis(shaper) if corexy and len(pulse) == 2 else None
+    for a, ts in sorted(pulse.items()):
+        if weak and weak[0] == a:
+            why = "it answered this Pulse test with only about 1/%d of %s's " \
+                "power, allowing for the damping" % (
+                    weak[1], "Y" if a == "x" else "X")
+        elif all(is_stuck(t) for t in ts):
+            why = "even at its strongest peak it moved no more than this " \
+                "Pulse test asked for, so no resonance shows"
+        else:
+            continue
+        out[a] = "No recommendation for %s: %s. %s. Run the test again with " \
+            "Sweep and choose from that one." % (a.upper(), why, STICKS)
+    return out
+
+
+def mark_untrusted(shaper, corexy):
+    """0.42.1: take the recommendation off those axes. The sentence is stored
+    as "untrusted" in each of the axis' tests and in its result for both
+    sensors; the recommended row becomes the best fit of the recording."""
+    from . import shaper_pick
+    out = untrusted_axes(shaper, corexy)
+    for a, text in out.items():
+        both = ((shaper.get("both") or {}).get(a),)
+        for t in [t for t in shaper["tests"] if t.get("axis") == a
+                  and t.get("peaks")] + [b for b in both if b]:
+            t["untrusted"] = text
+            shaper_pick.withdraw(t)
+    return out
+
+
 def weak_axis(shaper):
     """(axis, how many times less power) when one axis answers with a small
     part of the other's power on every sensor, else None. A resonance's
@@ -214,13 +304,25 @@ def together(meta, shaper, belts, when, later=False):
             if min(t["damping"] for t in ts) > WIDE}
     said = _belt_words(b, when, later)
     weak = weak_axis(shaper)
+    pulse = weak and all(mode_of(t) == "pulse" for ts in by.values()
+                         for t in ts)
     if weak:
-        out.append((weak[0], "%s answers the test much more weakly than %s: "
-                    "allowing for the damping, about 1/%d of the power. Its "
-                    "peaks are small in themselves, so the shape of its curve "
-                    "says less, and it has less ringing for a shaper to "
-                    "remove." % (weak[0].upper(),
-                                 "Y" if weak[0] == "x" else "X", weak[1])))
+        a, o = weak[0].upper(), "Y" if weak[0] == "x" else "X"
+        if pulse:
+            out.append((weak[0], "%s answered this Pulse test with only about "
+                        "1/%d of %s's power, allowing for the damping. %s. Run the test with Sweep at "
+                        "the same spot and compare: if Sweep is much "
+                        "stronger, look for drag in the rails, bearings and "
+                        "belt path." % (a, weak[1], o, STICKS)))
+        else:
+            out.append((weak[0], "%s answers the test much more weakly than "
+                        "%s, with Sweep too: about 1/%d of the power, "
+                        "allowing for the damping. With "
+                        "the motors off, slide the toolhead along %s by hand "
+                        "and feel for drag or rough spots."
+                        % (a, o, weak[1], a)))
+    if pulse:
+        wide = {}           # the weak axis' width says nothing here
     if len(wide) == 2:
         out.append((None, "Both main peaks are wide (damping %.3f on X, %.3f "
                     "on Y). What both directions share is worth checking "
@@ -263,9 +365,38 @@ def _strong(t, f, near):
                for p in ps)
 
 
-def shaper_changes(shaper, before, run_id):
+def _pulse_and_sweep(t, o, run_id):
+    """The same axis and sensor in Pulse and in Sweep: (size, sentence) when
+    Sweep is much stronger at its own main peak, else None."""
+    sw, pu = (t, o) if mode_of(t) == "sweep" else (o, t)
+    f = sw.get("main_peak")
+    a, b = ((x.get("excitation") or {}).get("accel_per_hz") for x in (sw, pu))
+    if not f or not a or not b:
+        return None
+
+    def at(x):
+        return max([p for q, p in zip(_l(x.get("freqs")), _l(x.get("psd")))
+                    if abs(q - f) <= 0.05 * f] or [0.])
+    if at(pu) <= 0.:
+        return None
+    r = at(sw) / at(pu) * (b / a) ** 2      # the same shaking strength
+    if r < STRONGER:
+        return None
+    return r, ("%s (%s): at its main peak, %.1f Hz, Sweep reads about %d times "
+               "as much as Pulse (%s was made with %s). The axis probably "
+               "sticks on the very small moves of a Pulse test: look for drag "
+               "in the rails, bearings and belt path, and choose a shaper "
+               "from the Sweep run." % (
+                   t["axis"].upper(), t.get("chip"), f, round(r), _day(run_id),
+                   "Pulse" if pu is o else "Sweep"))
+
+
+def shaper_changes(shaper, before, run_id, corexy=True):
     """What moved on each axis since the last input shaper run, sensor by
     sensor; one tip per axis (the sensor that shows it most)."""
+    # a Pulse test that barely moved an axis says nothing about its peak
+    no = set(untrusted_axes(shaper, corexy)) | set(
+        untrusted_axes(before, corexy))
     old = {(t.get("axis"), t.get("chip")): t
            for t in (before or {}).get("tests") or []}
     best = {}
@@ -282,6 +413,13 @@ def shaper_changes(shaper, before, run_id):
             return float(max(ps, key=lambda p: p["psd"])["freq"]) if ps else None
         f1, f0 = main(t), main(o)
         if not f1 or not f0:
+            continue
+        if mode_of(t) != mode_of(o):    # 0.42.1: no cause can be read from
+            tip = _pulse_and_sweep(t, o, run_id)            # the difference
+            if tip and tip[0] > best.get(t["axis"], (0.,))[0]:
+                best[t["axis"]] = tip
+            continue
+        if t.get("axis") in no:
             continue
         near = max(MOVED_HZ, MOVED_SHARE * f0)
         swapped = abs(f1 - f0) >= near and (
@@ -324,6 +462,9 @@ def belt_changes(belts, before, run_id):
         o = (before or {}).get(chip)
         if not r or not o or not r.get("pairs") or not o.get("pairs"):
             continue
+        if mode_of({"excitation": r.get("sweep")}) != mode_of(
+                {"excitation": o.get("sweep")}):
+            continue            # Pulse against Sweep: not like for like
         top = lambda x: max(x["pairs"], key=lambda p: p.get("a_psd") or 0.)
         a, b = top(r), top(o)
         d = [(a[k] - b[k]) / b[k] for k in ("a_hz", "b_hz")
@@ -347,17 +488,14 @@ def belt_changes(belts, before, run_id):
 
 
 def make(run_dir, meta, results):
-    """{"tips": [...], "ai_text": text} for a run being analysed."""
-    me = str(meta.get("run_id") or os.path.basename(run_dir.rstrip("/")))
+    """{"tips": [...]} for a run being analysed."""
     shaper, belts = results.get("shaper"), results.get("belts")
     has_shaper = bool((shaper or {}).get("tests"))
     prev = results.get("previous") or {}
     out, others = [], {}
-    if not has_shaper and not belts and not results.get("vibrations"):
-        return {"tips": [], "ai_text": None}
-    for key, have in (("shaper", has_shaper), ("belts", bool(belts)),
-                      ("vibrations", bool(results.get("vibrations"))),
-                      ("phase_verification", False)):
+    if not has_shaper and not belts:
+        return {"tips": []}
+    for key, have in (("shaper", has_shaper), ("belts", bool(belts))):
         if not have:
             got = newest(run_dir, key)
             if got:
@@ -383,176 +521,8 @@ def make(run_dir, meta, results):
                               if not h.startswith(("Two peaks", "A ragged"))]
     if has_shaper and prev.get("shaper"):
         out += shaper_changes(shaper, prev["shaper"].get("data"),
-                              prev["shaper"].get("run_id"))
+                              prev["shaper"].get("run_id"), is_corexy(meta))
     if belts and prev.get("belts"):
         out += belt_changes(belts, prev["belts"].get("data"),
                             prev["belts"].get("run_id"))
-    try:
-        text = ai_text(me, meta, results, others, out)
-    except Exception:
-        text = None         # the text is a convenience: never lose a run for it
-    return {"tips": out, "ai_text": text}
-
-
-# -- one text for an AI chat ------------------------------------------------------------------
-ASK = ("I ran motion calibration tests on my 3D printer with MotionCal, a "
-       "Klipper plugin. Below are the measured figures. Please tell me in "
-       "plain words what stands out, what the likely causes are and how sure "
-       "you are, what I should check on the printer first, and whether the "
-       "recommended input shapers make sense for how I print. Do not invent "
-       "figures that are not here.")
-
-
-def _curve(freqs, psd, lo=5., hi=140., step=3.):
-    """The curve as "Hz:percent of its highest point", every few Hz."""
-    top = max([float(p) for f, p in zip(freqs, psd) if lo <= f <= hi] or [0.])
-    if top <= 0:
-        return None
-    out, edge = [], lo
-    while edge < hi:
-        v = [float(p) for f, p in zip(freqs, psd) if edge <= f < edge + step]
-        if v:
-            out.append("%d:%d" % (round(edge + step / 2.),
-                                  round(100. * max(v) / top)))
-        edge += step
-    return " ".join(out)
-
-
-def _shaper_text(s):
-    from . import shaper_pick
-    out = []
-    for t in (s or {}).get("tests") or []:
-        if not t.get("peaks"):
-            continue
-        out.append("%s axis, sensor %s: damping ratio %s; peaks %s" % (
-            t["axis"].upper(), t.get("chip"),
-            "%.3f" % t["damping"] if t.get("damping") else "not measured",
-            ", ".join("%.1f Hz (%d %%)" % (p["freq"], round(100. * p["psd"] / max(
-                q["psd"] for q in t["peaks"]))) for p in _in_sweep(t["peaks"]))))
-        out.append("  strongest response %.3g; curve (Hz:%% of the highest "
-                   "point) %s" % (max(t["psd"]) if len(_l(t.get("psd"))) else 0.,
-                                  _curve(_l(t.get("freqs")), _l(t.get("psd")))))
-        r = shaper_pick.recommended_row(t)
-        if r:
-            out.append("  MotionCal recommends %s %.1f Hz: %s, smoothing %.3f "
-                       "mm, suggested max_accel %d" % (
-                           r["shaper"].upper(), r["freq"],
-                           shaper_pick.figure_words(t, r), r["smoothing"],
-                           r["max_accel"]))
-        c = t.get("current")
-        if c and c.get("shaper"):
-            out.append("  set in the printer during the test: %s %.1f Hz%s" % (
-                c["shaper"].upper(), c["freq"],
-                ", " + shaper_pick.figure_words(t, c)
-                if c.get("vibrations_pct") is not None else ""))
-    for a, b in sorted(((s or {}).get("both") or {}).items()):
-        r = shaper_pick.recommended_row(b)
-        if r:
-            out.append("%s axis, all sensors together: %s %.1f Hz, smoothing "
-                       "%.3f mm, suggested max_accel %d" % (
-                           a.upper(), r["shaper"].upper(), r["freq"],
-                           r["smoothing"], r["max_accel"]))
-    return out
-
-
-def _belts_text(bs):
-    out = []
-    for chip, r in sorted((bs or {}).items()):
-        if not r:
-            continue
-        sim = r.get("similarity")
-        out.append("sensor %s: rating %s%s; peak pairs (belt A / belt B) %s%s" % (
-            chip, r.get("verdict"),
-            ", similarity %.0f %%" % (100. * sim) if sim is not None else "",
-            ", ".join("%.1f / %.1f Hz" % (p["a_hz"], p["b_hz"])
-                      for p in r.get("pairs") or []) or "none",
-            "; peaks on one belt only" if (r.get("unpaired_a")
-                                           or r.get("unpaired_b")) else ""))
-    return out
-
-
-def _vib_text(vs):
-    from .analysis import vibrations
-    out = []
-    for chip, by in sorted((vs or {}).items()):
-        for arm, r in sorted((by or {}).items()):
-            if not isinstance(r, dict) or not r.get("speeds"):
-                continue
-            q = ", ".join("%g-%g" % (x["from"], x["to"])
-                          for x in r.get("speed_ranges") or []) \
-                or vibrations.counted_text(r) or "none"
-            av = ", ".join("%g" % x["speed"] for x in r.get("avoid") or []) \
-                or "none"
-            out.append("sensor %s%s (mm/s): quiet %s; to avoid %s; tested "
-                       "%g-%g" % (
-                           chip, ", phase correction %s" % arm
-                           if arm in ("on", "off") else "", q, av,
-                           min(r["speeds"]), max(r["speeds"])))
-    return out
-
-
-def _phase_text(ph):
-    out = []
-    for m, r in sorted(((ph or {}).get("results") or {}).items()):
-        h = (r.get("harm") or {}).get("total")
-        if h is not None:
-            out.append("%s: vibration from the motor's own pattern %+.0f %% with "
-                       "phase correction on" % (m, 100. * h))
-    return out
-
-
-def ai_text(run_id, meta, results, others, tips):
-    """The text behind "Copy for AI": figures only, no file paths, names of
-    computers or addresses."""
-    d = meta.get("discovery") or {}
-    lim, ax = d.get("limits") or {}, d.get("axes") or {}
-    head = ["Printer: %s kinematics, travel X %s x Y %s mm, max_velocity %s, "
-            "max_accel %s, square_corner_velocity %s" % (
-                (d.get("kinematics") or "unknown",) + tuple(
-                    "%g" % ax[a]["max"] if (ax.get(a) or {}).get("max")
-                    is not None else "?" for a in "xy") + tuple(
-                        "%g" % lim[k] if lim.get(k) is not None else "?"
-                        for k in ("max_velocity", "max_accel",
-                                  "square_corner_velocity"))),
-            "Firmware version: %s%s" % (
-                meta.get("software_version") or "unknown", " (Kalico)" if any(
-                    str(t.get("fitted_by") or "").startswith("kalico")
-                    for t in (results.get("shaper") or {}).get("tests") or [])
-                else "")]
-    for s in ("stepper_x", "stepper_y"):
-        q = ((d.get("steppers") or {}).get(s) or {}).get("driver") or {}
-        if q.get("type"):
-            head.append("%s: %s at %s A" % (s, q["type"], q.get("run_current")))
-    parts = [ASK, "\n".join(head)]
-    for key, title, fn in (("shaper", "Input shaper test", _shaper_text),
-                           ("belts", "Belt comparison", _belts_text),
-                           ("vibrations", "Vibrations by speed", _vib_text)):
-        r, rid = results.get(key), run_id
-        lines = fn(r) if r else []
-        if not lines and key in others:
-            rid = others[key][0]
-            lines = fn(others[key][1].get(key))
-        if lines:
-            parts.append("%s (%s):\n%s" % (title, _day(rid), "\n".join(lines)))
-    if "phase_verification" in others:
-        rid, r = others["phase_verification"]
-        lines = _phase_text(r)
-        if lines:
-            parts.append("Phase correction check (%s):\n%s" % (
-                _day(rid), "\n".join(lines)))
-    notes = [t["text"] for t in tips]
-    for t in (results.get("shaper") or {}).get("tests") or []:
-        notes += ["%s axis, %s: %s." % (t["axis"].upper(), t.get("chip"), h)
-                  for h in t.get("hints") or []]
-    for chip, r in sorted((results.get("belts") or {}).items()):
-        notes += ["Belts, %s: %s." % (chip, h) for h in (r or {}).get("hints") or []]
-    if notes:
-        parts.append("MotionCal's own notes (rules of thumb):\n" + "\n".join(
-            "- " + n for n in notes))
-    parts.append("How to read the figures: \"vibrations\" is the share of the "
-                 "vibration that is left with that shaper by the firmware's "
-                 "own estimate (on some Kalico versions a score instead); "
-                 "\"smoothing\" is how much corners are rounded at 5000 mm/s²; "
-                 "\"suggested max_accel\" is where that rounding becomes "
-                 "noticeable, not a hard limit.")
-    return "\n\n".join(parts)
+    return {"tips": out}

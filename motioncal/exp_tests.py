@@ -204,11 +204,17 @@ def ringing(ml, gcmd, run_dir, center, meta):
 
 
 # ------------------------------------------------------------------ bed map
+SWEEP_ROOM = 24.
+
+
 def bed_points(ml, n):
     ax = ml.info["axes"]
     x0, x1 = ax["x"]["min"], ax["x"]["max"]
     y0, y1 = ax["y"]["min"], ax["y"]["max"]
-    ix, iy = 0.15 * (x1 - x0), 0.15 * (y1 - y0)
+    # 15 % in from the edges, and at least SWEEP_ROOM: a Sweep test travels
+    # about 21 mm each way (0.42.1: a 120 mm bed has 18 mm at 15 %)
+    ix, iy = (min(max(0.15 * d, SWEEP_ROOM), d / 2.)
+              for d in (x1 - x0, y1 - y0))
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     corners = [(x0 + ix, y0 + iy), (x1 - ix, y0 + iy), (x1 - ix, y1 - iy),
                (x0 + ix, y1 - iy)]

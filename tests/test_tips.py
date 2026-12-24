@@ -1,5 +1,6 @@
 """0.42.0: tips from several tests together, hints from the shape of a curve,
-and the text behind "Copy for AI" (motioncal/tips.py, analysis/hints.py)."""
+and (0.42.1) what a Pulse test of an axis that barely moved is worth
+(motioncal/tips.py, analysis/hints.py)."""
 import json
 import os
 import re
@@ -12,7 +13,7 @@ sys.path.insert(0, ROOT)
 
 import numpy as np                                    # noqa: E402
 
-from motioncal import report_sections, tips           # noqa: E402
+from motioncal import report_sections, shaper_pick, tips   # noqa: E402
 from motioncal.analysis import hints                  # noqa: E402
 
 F = np.arange(5., 200., 1.5)
@@ -31,7 +32,7 @@ def swept(axis, *ps, chip="adxl345", damping=0.05, **kw):
     return dict({"axis": axis, "chip": chip, "freqs": F, "psd": bumps(*ps),
                  "peaks": peaks, "main_peak": max(ps, key=lambda p: p[1])[0],
                  "damping": damping, "hints": [], "excitation": {
-                     "mode": "vibration", "accel_per_hz": 60.}}, **kw)
+                     "mode": "pulse", "accel_per_hz": 60.}}, **kw)
 
 
 def belts(a, b, verdict="Good", chip="adxl345", **kw):
@@ -123,9 +124,17 @@ class Together(unittest.TestCase):
 
     def test_a_weak_axis(self):
         y = swept("y", (80., 5., 3.))
-        out = self.texts([swept("x", (66., 100., 3.)), y])
+        x = swept("x", (66., 100., 3.))
+        out = self.texts([x, y])            # no mode stored: a Pulse test
         self.assertEqual(len(out), 1)
-        self.assertIn("Y answers the test much more weakly than X", out[0])
+        self.assertIn("Y answered this Pulse test with only about 1/19 of "
+                      "X's power", out[0])
+        self.assertIn("Run the test with Sweep at the same spot", out[0])
+        for t in (x, y):
+            t["excitation"] = {"mode": "sweep", "accel_per_hz": 60.}
+        out = self.texts([x, y])
+        self.assertIn("much more weakly than X, with Sweep too", out[0])
+        self.assertNotIn("less ringing", out[0])
 
 
 class Changes(unittest.TestCase):
@@ -151,7 +160,7 @@ class Changes(unittest.TestCase):
 
     def test_made_with_other_settings(self):
         t, = self.one(swept("x", (60., 100., 4.), excitation={
-            "accel_per_hz": 90.}), swept("x", (66., 100., 4.)))
+            "mode": "pulse", "accel_per_hz": 90.}), swept("x", (66., 100., 4.)))
         self.assertIn("different settings", t)
 
     def test_the_same_or_another_sensor(self):
@@ -166,6 +175,157 @@ class Changes(unittest.TestCase):
         self.assertIn("lower than on 2026-12-18", out[0]["text"])
         self.assertEqual(f((60., 67.), (66., 67.)), [])     # one belt only
         self.assertEqual(f((65., 66.), (66., 67.)), [])
+
+
+PULSE = {"mode": "pulse", "accel_per_hz": 75.}
+SWEEP = {"mode": "sweep", "carrier": True, "accel_per_hz": 75.}
+
+
+def rising(f0=66., top=100., stuck=False):
+    """A response at 75 mm/s² per Hz that follows the test below its
+    resonance (power rising with frequency), or one that stops following
+    above 24 Hz. top: the resonance, in 1000."""
+    y = tips.FOLLOWS * (75. * F) ** 2 + 1000. * top / (
+        1. + ((F - f0) / 4.) ** 2)
+    return np.where(F > 24., y * 0.1, y) if stuck else y
+
+
+class PulseCannotBeTrusted(unittest.TestCase):
+    """0.42.1: no recommendation from a Pulse test that barely moved an axis."""
+    def shaper(self, y, mode=PULSE, **kw):
+        out = []
+        for a, psd in (("x", rising()), ("y", y)):
+            t = swept(a, (66., float(max(psd)), 4.), sweep=[5., 135.],
+                      excitation=dict(mode), psd=psd, **kw)
+            t["options"] = [
+                {"id": "o0", "tier": "main", "role": "recommended",
+                 "group": "recommended", "label": "Recommended"},
+                {"id": "o1", "tier": "main", "role": "robust",
+                 "group": "recommended", "label": "More robust"},
+                {"id": "o2", "tier": "all", "role": None, "group": "type",
+                 "label": "EI"}]
+            t["recommend"] = {"id": "o0"}
+            out.append(t)
+        return {"tests": out, "both": {"y": {
+            "chip": "both", "recommend": {"id": "o0"},
+            "options": [dict(o) for o in out[1]["options"]]}}}
+
+    def test_a_weak_axis(self):
+        s = self.shaper(rising() / 20.)
+        out = tips.mark_untrusted(s, True)
+        self.assertEqual(list(out), ["y"])
+        self.assertIn("about 1/20 of X's power", out["y"])
+        self.assertIn("Run the test again with Sweep", out["y"])
+        x, y = s["tests"]
+        self.assertNotIn("untrusted", x)
+        self.assertEqual(x["options"][0]["label"], "Recommended")
+        for e in (y, s["both"]["y"]):
+            self.assertEqual(e["untrusted"], out["y"])
+            self.assertEqual([o["tier"] for o in e["options"]],
+                             ["main", "all", "all"])
+            self.assertEqual([o["role"] for o in e["options"]], [None] * 3)
+            self.assertEqual(e["options"][0]["label"],
+                             "Best fit of this recording")
+            self.assertTrue(e["options"][0]["caution"])
+        self.assertEqual(shaper_pick.both_lines("y", s["both"]["y"]), [])
+
+    def test_an_axis_that_only_follows_or_less(self):
+        """Tested alone, on any printer: the main peak is no more than the
+        test's own movement."""
+        for corexy in (True, False):
+            s = self.shaper(rising(top=0.2, stuck=True))
+            s["tests"] = s["tests"][1:]
+            out = tips.mark_untrusted(s, corexy)
+            self.assertEqual(list(out), ["y"], corexy)
+            self.assertIn("moved no more than this Pulse test asked for",
+                          out["y"])
+
+    def test_nothing_but_the_20_hz_shoulder_is_left(self):
+        """Stuck so firmly that the end of the following part is the peak."""
+        t = self.shaper(rising(top=0., stuck=True))["tests"][1]
+        t["main_peak"] = float(F[F <= 24.][-1])
+        self.assertTrue(tips.is_stuck(t))
+        # a real resonance that low stands out
+        t = self.shaper(rising(f0=22., top=30.))["tests"][1]
+        t["main_peak"] = 22.
+        self.assertFalse(tips.is_stuck(t))
+
+    def test_healthy_or_sweep_is_left_alone(self):
+        self.assertEqual(tips.mark_untrusted(self.shaper(rising()), True), {})
+        self.assertEqual(tips.mark_untrusted(
+            self.shaper(rising() / 20., mode=SWEEP), True), {})
+        # another kind of printer: X and Y need not be alike
+        s = self.shaper(rising() / 9.)
+        self.assertEqual(tips.weak_axis(s)[0], "y")
+        self.assertEqual(tips.mark_untrusted(s, False), {})
+
+    def test_not_judged(self):
+        t = self.shaper(rising(top=0.2, stuck=True))["tests"][1]
+        self.assertTrue(tips.is_stuck(t))
+        for change in ({"sweep": None}, {"sweep": [5., None]},
+                       {"main_peak": None}, {"excitation": None},
+                       {"freqs": [], "psd": []}):
+            self.assertFalse(tips.is_stuck(dict(t, **change)), change)
+        self.assertEqual(tips.mark_untrusted({"tests": [
+            {"axis": "x", "chip": "a", "error": "recording too short"}]},
+            True), {})
+        self.assertEqual(tips.mark_untrusted({}, True), {})
+        self.assertEqual(tips.mark_untrusted(None, True), {})
+
+    def test_the_summary_says_no_recommendation(self):
+        from motioncal import runs
+        s = self.shaper(rising() / 20.)
+        tips.mark_untrusted(s, True)
+        s["tests"][1]["recommended"] = {"shaper": "ei", "freq": 60.}
+        lines = runs.summary_lines({}, {"shaper": {"tests": s["tests"][1:]}})
+        self.assertEqual(len([l for l in lines if "Shaper Y" in l]), 1)
+        self.assertIn("No recommendation for Y", "\n".join(lines))
+
+
+class NoCauseFromAnUntrustedRun(unittest.TestCase):
+    def test_a_withdrawn_axis_is_not_compared(self):
+        make = PulseCannotBeTrusted().shaper
+        was = make(rising() / 20.)
+        now = make(rising(f0=50.))
+        for t in now["tests"]:
+            t["main_peak"] = 50. if t["axis"] == "y" else 66.
+        for a, b in ((now, was), (was, now)):
+            self.assertEqual([t for t in tips.shaper_changes(
+                a, b, "20261223-201208") if t["axis"] == "y"], [])
+
+
+class PulseAgainstSweep(unittest.TestCase):
+    def pair(self, sweep_top, pulse_top, f_pulse=66., a=75.):
+        s = swept("y", (40., sweep_top, 4.), excitation=dict(SWEEP))
+        p = swept("y", (f_pulse, pulse_top, 4.),
+                  excitation=dict(PULSE, accel_per_hz=a))
+        return {"tests": [s]}, {"tests": [p]}
+
+    def test_much_stronger_in_sweep_is_drag(self):
+        s, p = self.pair(1000., 5.)
+        t, = tips.shaper_changes(s, p, "20261223-201208")
+        self.assertIn("at its main peak, 40.0 Hz, Sweep reads about",
+                      t["text"])
+        self.assertIn("(2026-12-23 was made with Pulse)", t["text"])
+        self.assertIn("look for drag", t["text"])
+        self.assertNotIn("tension", t["text"])
+        t, = tips.shaper_changes(p, s, "20261223-201208")   # the other order
+        self.assertIn("(2026-12-23 was made with Sweep)", t["text"])
+
+    def test_nothing_else_is_read_from_the_two_modes(self):
+        s, p = self.pair(100., 90., f_pulse=43.)
+        self.assertEqual(tips.shaper_changes(s, p, "20261223-201208"), [])
+
+    def test_the_shaking_strength_is_allowed_for(self):
+        s, p = self.pair(100., 25., f_pulse=40., a=25.)
+        self.assertEqual(tips.shaper_changes(s, p, "20261223-201208"), [])
+
+    def test_belts_of_two_modes_are_not_compared(self):
+        now = belts(50., 51., sweep=dict(SWEEP))
+        was = belts(66., 67., sweep=dict(PULSE))
+        self.assertEqual(tips.belt_changes(now, was, "20261218-072517"), [])
+        was = belts(66., 67., sweep=dict(SWEEP))
+        self.assertEqual(len(tips.belt_changes(now, was, "20261218-072517")), 1)
 
 
 class InARun(unittest.TestCase):
@@ -197,7 +357,6 @@ class InARun(unittest.TestCase):
         out = tips.make(d, dict(META, run_id="20261223-100000"), self.results())
         self.assertIn("The belts match (tested on 2026-12-20)",
                       out["tips"][0]["text"])
-        self.assertIn("Belt comparison (2026-12-20)", out["ai_text"])
 
     def test_an_old_run_is_not_used(self):
         self.run_dir("20260901-100000", ["belts"], {"belts": belts(60., 70.)})
@@ -208,21 +367,7 @@ class InARun(unittest.TestCase):
     def test_nothing_to_say(self):
         d = self.run_dir("20261223-100000", ["axes"])
         self.assertEqual(tips.make(d, META, {"previous": {}}),
-                         {"tips": [], "ai_text": None})
-
-    def test_the_text_holds_no_paths_names_or_addresses(self):
-        d = self.run_dir("20261223-100000", ["shaper_x", "shaper_y"])
-        meta = dict(META, run_id="20261223-100000", hostname="voron-host",
-                    klipper_path="/home/pi/klipper", software_version="v0.13")
-        t = tips.make(d, meta, self.results())["ai_text"]
-        self.assertTrue(t.startswith("I ran motion calibration tests"))
-        self.assertNotIn("voron-host", t)
-        self.assertNotIn("/home", t)
-        self.assertNotIn(self.tmp.name, t)
-        self.assertIsNone(re.search(r"\d+\.\d+\.\d+\.\d+", t))
-        self.assertLess(len(t), 9000)
-        self.assertIn("X axis, sensor adxl345", t)
-        json.dumps(t)
+                         {"tips": []})
 
     def test_the_report(self):
         out = report_sections.sec_tips({"tips": [

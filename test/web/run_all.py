@@ -83,8 +83,10 @@ UNITS = (
        U("mock", [T("vib_view", args=("{data}",))]),
        # 0.42.0: long lines on the Overview's result cards; writes its own runs into the copy
        U("mock4", [T("overview_cards", args=("{data}",))], clean=M4),
-       # 0.42.0: the Tips card, "Copy for AI" and the copy buttons on plain http; writes its own run into the copy
+       # 0.42.0: the Tips card and "Copy for printer.cfg" on plain http; writes its own run into the copy
        U("mock", [T("tips_view", args=("{data}",))]),
+       # 0.42.1: a Pulse run without a recommendation for Y; the words about Sweep and Pulse; writes its own run into the copy
+       U("mock", [T("untrusted_view", args=("{data}",))]),
        U("mock2", [T("phase_view", args=("{data}",))]),
        # 0.41.0: the headline's range, a harmonic made worse, points measured twice; and results
        # without those fields; writes its own runs into the copy

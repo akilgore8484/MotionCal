@@ -402,6 +402,7 @@ def printer(chips):
     ml.hz_per_sec, ml.accel_per_hz = 2., 60.
     ml.sweeping_accel, ml.sweeping_period = 400., 0.
     ml.move_speed, ml.belt_repeats, ml.belt_mode = 50., 2, "pulse"
+    ml.shaper_mode = "pulse"
     ml.fmin, ml.fmax, ml.test_z, ml.travel_speed = 5., 40., 20., 100.
     ml.accel_chips = []
     ml.phase = types.SimpleNamespace(engine=None)

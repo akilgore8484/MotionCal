@@ -515,6 +515,9 @@ def _analyze_shapers(run_dir, meta, kfit, out):
         mp = [e["main_peak"] for e in es if e.get("main_peak")]
         if len(mp) > 1:
             out["agreement"][axis] = max(mp) - min(mp)
+    # 0.42.1: no recommendation from a Pulse recording of an axis that stuck
+    from . import tips
+    tips.mark_untrusted(out, tips.is_corexy(meta))
     return out
 
 
@@ -731,7 +734,7 @@ def analyze_run(run_dir, klipper_path=None, write=True):
         errors.append("experimental: %s" % e)
         results["experimental"] = None
     results["previous"] = previous_results(run_dir, results)
-    try:        # tips from several tests together, and a text for an AI (0.42.0)
+    try:        # tips from several tests together (0.42.0)
         from . import tips
         results.update(tips.make(run_dir, meta, results))
     except Exception as e:
@@ -864,6 +867,14 @@ def summary_lines(meta, res):
         rr = e.get("recommend") or {}
         new = bool(rr.get("id"))        # 0.40.2: MotionCal's own recommendation
         rec = shaper_pick.recommended_row(e)
+        if e.get("untrusted"):          # 0.42.1
+            lines.append("Shaper %s (%s): %s" % (
+                e["axis"].upper(), e["chip"], e["untrusted"]))
+            for note in list(e.get("warnings") or []) + list(
+                    e.get("capture_notes") or []):
+                lines.append("Shaper %s (%s): %s" % (
+                    e["axis"].upper(), e["chip"], note))
+            continue
         if new:
             fp = shaper_pick.firmware_differs(e)
             if fp:

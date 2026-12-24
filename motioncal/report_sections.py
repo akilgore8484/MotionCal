@@ -283,6 +283,8 @@ def _shaper_both(ax, b):
              " The shapers here are built with damping %s, the mean of the "
              "sensors'." % shaper_pick.damping_words(b)
              if b.get("design_damping") else "")]
+    if b.get("untrusted"):                 # 0.42.1
+        p.append("<p class='warn'>%s</p>" % esc(b["untrusted"]))
     for n in b.get("notes") or []:
         p.append("<p class='warn'>%s</p>" % esc(n))
 
@@ -328,7 +330,7 @@ def _shaper_both(ax, b):
                 for s in sens)),
             "; %.1f Hz apart" % b["spread_hz"]
             if b.get("spread_hz") is not None else ""))
-    if b.get("snippet"):
+    if b.get("snippet") and not b.get("untrusted"):
         p.append("<pre>%s</pre>" % esc(b["snippet"]))
     head = (["Shaper", "Hz"] + ["%s, %s" % (fig, c) for c in chips]
             + (["left after a corner %%, %s" % c for c in chips]
@@ -406,12 +408,15 @@ def sec_shaper(meta, res):
         rec = shaper_pick.recommended_row(t)
         who = (rr.get("firmware_pick") or {}).get("who") or "Klipper"
         cur = t.get("current")
+        if t.get("untrusted"):             # 0.42.1
+            p.append("<p class='warn'>%s</p>" % esc(t["untrusted"]))
         series = [{"name": "measured", "x": t["freqs"], "y": t["psd"],
                    "color": "--s1"}]
         # the curve of the recommended row; where a new result has none stored
         # for it, the firmware's pick is drawn and named as such
         resp = rec.get("response") if new else t["recommended_response"]
-        drawn, tag = rec, "recommended"
+        drawn, tag = rec, ("best fit" if t.get("untrusted")
+                           else "recommended")
         if not resp:
             resp, drawn = t["recommended_response"], fwpick
             tag = "%s's own pick" % who
@@ -485,7 +490,8 @@ def sec_shaper(meta, res):
             o = shaper_pick.recommended_row(old)
             # an older run stored the firmware's own pick as its recommendation
             rows.append(cells(
-                "Recommended before" if (old.get("recommend") or {}).get("id")
+                "Best fit before (not recommended)" if old.get("untrusted")
+                else "Recommended before" if (old.get("recommend") or {}).get("id")
                 or not new else "Firmware's own pick before", o))
         p.append(table(["", "Shaper", "Hz", fig]
                        + (["left after a corner %"]
@@ -551,7 +557,8 @@ def sec_shaper(meta, res):
                          "rising)" if pk.get("at_sweep_end") else
                          "" if pk["significant"] else " (minor)")
                          for pk in t.get("peaks", [])) or "none")))
-        p.append("<pre>%s</pre>" % esc(t["snippet"]))
+        if not t.get("untrusted"):
+            p.append("<pre>%s</pre>" % esc(t["snippet"]))
         p.append(_hints(t.get("hints")))
         p.append(capture_lines(t))
         for w in t.get("warnings") or []:

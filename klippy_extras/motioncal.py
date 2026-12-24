@@ -208,6 +208,14 @@ class MotionCal:
         # how often each belt is swept in the belt test (A, B, A, B, ...)
         self.belt_repeats = config.getint("belt_repeats", 2, minval=1,
                                           maxval=3)
+        # 0.42.1: the input shaper test shakes in Sweep mode too, whatever
+        # sweeping_period [resonance_tester] has. Many printers carry
+        # "sweeping_period: 0" from an older guide, which made Pulse the
+        # default here, and an axis that sticks barely moves in Pulse: on
+        # 2026-12-24 the same axis read 140 times as much at its main
+        # resonance in Sweep as in Pulse, where that resonance was missing.
+        self.shaper_mode = config.getchoice("shaper_mode", {
+            "sweep": "sweep", "pulse": "pulse"}, "sweep")
         # The belt test's own defaults: Sweep mode at the centre of travel,
         # whatever [resonance_tester] says. Sweep moves the toolhead through
         # many positions instead of shaking it on the same motor steps, which
@@ -2052,7 +2060,7 @@ class MotionCal:
 
     # -- shaper / belt sweeps --------------------------------------------------------
     def sweep_defaults(self):
-        return {"mode": "sweep" if self.sweeping_period > 0 else "pulse",
+        return {"mode": self.shaper_mode,
                 "hz_per_sec": self.hz_per_sec, "accel_per_hz": self.accel_per_hz,
                 "sweeping_accel": self.sweeping_accel,
                 "sweeping_period": self.sweeping_period or 1.2,
@@ -2097,6 +2105,27 @@ class MotionCal:
                 "SWEEPING_PERIOD", d["sweeping_period"], above=0., maxval=10.)
         return p
 
+    def _room_for_sweep(self, gcmd, segs, center, axis):
+        """0.42.1: Sweep travels about 20 mm each way. A default test point
+        (the printer's probe point) that is closer than that to the end of
+        the axis is moved inward along it, and the console says so. A point
+        given with X= or Y= is never moved."""
+        i = "xy".index(axis)
+        lim = (self.info["axes"] or {}).get(axis) or {}
+        lo, hi = lim.get("min"), lim.get("max")
+        if gcmd.get(axis.upper(), None) is not None or lo is None or hi is None:
+            return center
+        reach = motion.profile_summary(segs)["max_excursion_mm"] + 2.5
+        want = min(max(center[i], lo + reach), hi - reach)
+        if hi - lo < 2. * reach or abs(want - center[i]) < 0.05:
+            return center
+        self._msg(gcmd, "test point %s %.1f is too close to the end for Sweep, "
+                  "which travels %.0f mm each way: testing at %s %.1f"
+                  % (axis.upper(), center[i], reach - 2.5, axis.upper(), want))
+        out = list(center)
+        out[i] = want
+        return out
+
     SWEEP_START_LOOK = 100  # moves queued before the first one's start is read back
     SWEEP_LEAD = 0.25       # s of dwell that fixes the clock before the first move
 
@@ -2124,6 +2153,8 @@ class MotionCal:
                                  "which the sweep mode needs; use MODE=PULSE")
         segs = motion.plan_profile(sp["fmin"], sp["fmax"], sp["accel_per_hz"],
                                    sp["hz_per_sec"], sp["sweeping_accel"], carrier)
+        if carrier and axis in "xy":
+            center = self._room_for_sweep(gcmd, segs, center, axis)
         try:
             summary = motion.check_profile(segs, center, DIRS[axis],
                                            self.info["axes"], vmax)
@@ -2976,12 +3007,14 @@ class MotionCal:
                 continue
             sh = res.get("shaper") or {}
             both = (sh.get("both") or {}).get(axis) or {}
-            if (both.get("recommend") or {}).get("id"):
+            if (both.get("recommend") or {}).get("id") \
+                    and not both.get("untrusted"):      # 0.42.1
                 row = runs.shaper_pick.recommended_row(both)
                 if row:
                     return row
             for e in (sh.get("tests") or []):
-                if e.get("axis") == axis and e.get("recommended"):
+                if e.get("axis") == axis and e.get("recommended") \
+                        and not e.get("untrusted"):
                     return runs.shaper_pick.recommended_row(e)
         return None
 

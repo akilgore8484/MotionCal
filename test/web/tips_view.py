@@ -1,6 +1,6 @@
-"""0.42.0: the Tips card on the Input shaper and Belts tabs, "Copy for AI" and
-the copy buttons on a plain http page, and the "not recommended" note on rows
-that leave a lot.
+"""0.42.0: the Tips card on the Input shaper and Belts tabs, "Copy for
+printer.cfg" on a plain http page, and the "not recommended" note on rows that
+leave a lot. 0.42.1: no tips, no card ("Copy for AI" is gone).
 
   python3 test/web/tips_view.py PORT DATA_DIR
 
@@ -18,7 +18,6 @@ DATA = sys.argv[2] if len(sys.argv) > 2 else ""
 SHOTS = os.environ.get("MC_SHOTS", "")
 RID = "20270110-100000"
 FAILS = []
-TEXT = "I ran motion calibration tests.\n\nPrinter: corexy \u00b7 5000 mm/s\u00b2 <b>"
 
 
 def check(name, ok, detail=""):
@@ -27,7 +26,7 @@ def check(name, ok, detail=""):
         FAILS.append(name)
 
 
-def store(tips, text):
+def store(tips, **more):
     f = [5. + 1.5 * i for i in range(90)]
     psd = [1. / (1. + ((x - 66.) / 5.) ** 2) for x in f]
     row = lambda i, sh, hz, v, **kw: dict({"id": "o%d" % i, "shaper": sh, "freq": hz, "vibrations_pct": v, "smoothing": 0.05,
@@ -45,7 +44,7 @@ def store(tips, text):
               open(os.path.join(d, "meta.json"), "w"))
     r = {"run_id": RID, "analyzed": 0, "analysis_version": "0.42.0", "errors": [], "shaper": {"tests": [t]}}
     if tips is not None:
-        r.update(tips=tips, ai_text=text)
+        r.update(tips=tips, **more)
     json.dump(r, open(os.path.join(d, "results.json"), "w"))
 
 
@@ -53,7 +52,7 @@ async def main():
     tips = [{"kind": "together", "where": "shaper", "axis": "x", "text": "Only the X peak is wide <i>."},
             {"kind": "change", "where": "shaper", "axis": "x", "text": "X: the main peak is at 60.0 Hz."},
             {"kind": "together", "where": "belts", "axis": "x", "text": "For the belts tab."}]
-    store(tips, TEXT)
+    store(tips)
     async with async_playwright() as p:
         b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--no-proxy-server"])
         pg = await b.new_page(viewport={"width": 1300, "height": 1000})
@@ -80,18 +79,16 @@ async def main():
         t = " ".join((await c.inner_text()).split())
         check("both kinds are headed", "From the tests together Only the X peak is wide <i>." in t and "Changed since the last test X: the main peak" in t, t)
         check("a tip for the other tab is not here", "belts tab" not in t, t)
-        check("it says that nothing is sent", "MotionCal itself sends nothing" in t, t)
-        await c.locator("[data-aicopy]").click()
+        check("it says how far to trust them", "not a diagnosis" in t, t)
+        cfg = pg.get_by_role("button", name="Copy for printer.cfg").first
+        await cfg.click()
         got = await pg.evaluate("window.__copied")
-        check("Copy for AI copies the whole text on a plain http page", got == [TEXT], got)
+        check("Copy for printer.cfg works on a plain http page", len(got) == 1 and "shaper_type_x: mzv" in got[0], got)
         check("no box asked to copy by hand", not asked, asked)
-        await pg.get_by_role("button", name="Copy for printer.cfg").first.click()
-        got = await pg.evaluate("window.__copied")
-        check("Copy for printer.cfg works there too", len(got) == 2 and "shaper_type_x" in got[1], got)
         await pg.evaluate("document.execCommand = () => false")
-        await c.locator("[data-aicopy]").click()
+        await cfg.click()
         await pg.wait_for_timeout(300)
-        check("when copying is refused the text is shown", len(asked) == 1 and asked[0].startswith("I ran motion"), asked)
+        check("when copying is refused the text is shown", len(asked) == 1 and "shaper_type_x: mzv" in asked[0], asked)
         if SHOTS:
             await c.scroll_into_view_if_needed()
             await pg.screenshot(path=os.path.join(SHOTS, "tips.png"))
@@ -100,11 +97,14 @@ async def main():
         t = " ".join((await pg.locator("[data-shaxis=x]").first.inner_text()).split())
         check("a row that leaves a lot is labelled in the full list", "Not recommended: leaves more than 10 % of the vibration." in t, t)
 
-        store([], TEXT)
+        store([])
         await load()
-        t = " ".join((await c.inner_text()).split())
-        check("no tips: said so, and the button stays", "From the tests" not in t and t.startswith("Copy for AI") and await c.locator("[data-aicopy]").count() == 1, t)
-        store(None, None)
+        check("no tips, no Tips card", await c.count() == 0)
+        store([], ai_text="stored by 0.42.0")
+        await load()
+        check("a 0.42.0 run's text for an AI shows nowhere", await c.count() == 0
+              and "Copy for AI" not in await pg.locator("#t-shaper").inner_text())
+        store(None)
         await load()
         check("a run of an earlier version has no Tips card", await c.count() == 0)
         check("no page errors", not errs, errs)
