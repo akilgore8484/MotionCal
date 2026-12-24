@@ -23,6 +23,7 @@ import zipfile
 import numpy as np
 
 from . import __version__
+from . import memory
 from . import shaper_pick
 from .analysis import axesmap, checks, orders, survey
 
@@ -413,6 +414,7 @@ def _analyze_shapers(run_dir, meta, kfit, out):
     # search for the shapers needs the memory more
     for path in _files(run_dir, "shaper_"):
         data = t = xyz = table = None
+        memory.give_back()      # before the next one is read (0.42.4)
         data, info = load_npz(path)
         axis = info["axis"]
         if axis not in ("x", "y"):
@@ -563,6 +565,7 @@ def analyze_belts(run_dir, meta, klipper_path=None):
             u = np.array((1., 1., 0.) if k == "a" else (1., -1., 0.)) / math.sqrt(2)
             for _, path, info in sorted(recs, key=lambda x: x[0]):
                 data = t = xyz = table = None
+                memory.give_back()      # before the next one is read (0.42.4)
                 data, _ = load_npz(path)
                 t, xyz = sweep_window(data["t"], data["xyz"], info)
                 data = None

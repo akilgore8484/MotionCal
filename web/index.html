@@ -667,7 +667,7 @@ let flashUntil=0;
    version is it loaded: by itself while nothing is open or typed in, otherwise with the button.
    Klipper names its version while it still starts, and MotionCal copies the page only once Klipper is
    ready: so nothing is asked before that, and one old answer is not reported yet. No answer says nothing. */
-const PAGE_VERSION="0.42.3";
+const PAGE_VERSION="0.42.4";
 let pageTouched=false,pageAsked=0,pageAsking=false,pageServer="",pageMiss=0,pageFor="";
 ["input","change"].forEach(n=>document.addEventListener(n,()=>{pageTouched=true},true));
 const pageUrl=()=>location.pathname+location.search;

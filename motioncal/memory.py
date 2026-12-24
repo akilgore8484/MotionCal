@@ -6,7 +6,10 @@ a webcam stream. When memory runs out the system ends the largest program,
 which during a test can be Klipper.
 """
 
+import os
+
 MEMINFO = "/proc/meminfo"
+ZONEINFO = "/proc/zoneinfo"
 
 # What a test takes, in MB. Recording: the packed samples of one sensor and
 # the array made of them, 31 MB for a sweep of 131 s at 3300 samples a second.
@@ -39,14 +42,38 @@ def give_back():
         pass
 
 
-def available_mb(path=None):
+def parked_mb(path=None):
+    """Free memory that the system's own figure leaves out, in MB (0.42.4).
+    Linux parks pages that a program gave back in a list per processor and
+    counts them neither as free nor as available, though it takes them back
+    before it runs out. On a computer with several GB that can be a good part
+    of what a test seems to use. 0 where the system does not say."""
+    pages, inside = 0, False
+    try:
+        with open(path or ZONEINFO) as f:
+            for line in f:
+                word = line.split()
+                if not word:
+                    continue
+                if word[0] == "Node":
+                    inside = False
+                elif word[0] == "pagesets":
+                    inside = True
+                elif inside and word[0] == "count:":
+                    pages += int(word[1])
+        return pages * os.sysconf("SC_PAGE_SIZE") / 1048576.
+    except (OSError, ValueError, IndexError, AttributeError):
+        return 0.
+
+
+def available_mb(path=None, zones=None):
     """Memory that programs can still get, in MB; None when the system does
     not say (then nothing is checked)."""
     try:
         with open(path or MEMINFO) as f:
             for line in f:
                 if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) / 1024.
+                    return int(line.split()[1]) / 1024. + parked_mb(zones)
     except (OSError, ValueError, IndexError):
         pass
     return None

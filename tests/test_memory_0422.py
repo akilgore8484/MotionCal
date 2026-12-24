@@ -301,7 +301,7 @@ class FreeMemory(unittest.TestCase):
     def test_reading_meminfo(self):
         p = self.meminfo("MemTotal: 926000 kB\nMemFree: 1 kB\n"
                          "MemAvailable:     358400 kB\n")
-        self.assertEqual(memory.available_mb(p), 350.)
+        self.assertEqual(memory.available_mb(p, "/no/such/file"), 350.)
         for text in ("MemTotal: 926000 kB\n", "", "MemAvailable:\n",
                      "MemAvailable: x kB\n"):
             self.assertIsNone(memory.available_mb(self.meminfo(text)))

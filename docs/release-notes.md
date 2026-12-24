@@ -5,6 +5,22 @@ MotionCal's README up to 0.40.2. For what MotionCal is and how to install it
 see [README.md](../README.md), [install.md](install.md) and
 [commands.md](commands.md).
 
+# MotionCal 0.42.4
+
+## Changes in 0.42.4
+
+* **A whole input shaper test takes about 100 MB**, with two sensors on
+  Kalico; it was about 370 MB in 0.42.1 and 140 MB in 0.42.3. Measured for
+  Klipper, the MotionCal service and the analysis together, with one recording
+  of 131 seconds played through each version. The results are the same to the
+  last digit.
+* **The live drawing of a running test keeps no samples any more.** It held the
+  whole recording a second time and went through all of it every 2 seconds.
+  The curve is the same.
+* **The free-memory check counts what Linux has set aside.** Memory that a
+  program has given back can wait in a list per processor for a while. The
+  system's own figure leaves it out, although it is free.
+
 # MotionCal 0.42.3
 
 **After updating:** reload the dashboard once with Ctrl+F5 (Cmd+Shift+R on a

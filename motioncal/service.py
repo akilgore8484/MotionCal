@@ -144,9 +144,10 @@ class KlippyConnection:
 # ----------------------------------------------------------- sensor stream
 class Stream:
     """Samples of some accelerometers, kept for the last `keep` seconds per
-    chip as arrays (time, x, y, z)."""
+    chip as arrays (time, x, y, z). With `spectra`, a RunningSpectrum per
+    chip, no samples are kept at all: they go into the spectra."""
 
-    def __init__(self, path, chips, keep=12.0):
+    def __init__(self, path, chips, keep=12.0, spectra=None):
         self.chips = list(chips)
         self.keep = keep
         self.buf = {c: collections.deque() for c in self.chips}
@@ -156,6 +157,7 @@ class Stream:
         self.started = time.time()
         self.error = None
         self.first_time = {}
+        self.spectra = spectra
 
     def start(self):
         np.ndarray              # load NumPy before the first samples come
@@ -166,8 +168,8 @@ class Stream:
 
     def stop(self):
         self.conn.close()
-        # a sweep's drawing holds 14 MB per sensor, and its analysis starts
-        # as soon as it ends: give the memory back now (0.42.2)
+        # the analysis starts as soon as a sweep ends: give the memory back
+        # now (0.42.2)
         with self.lock:
             for q in self.buf.values():
                 q.clear()
@@ -187,8 +189,11 @@ class Stream:
                     continue
                 a = np.asarray(rows, dtype=float)[:, :4]
                 self.first_time.setdefault(chip, float(a[0, 0]))
-                self.buf[chip].append(a)
                 self.count[chip] += len(a)
+                if self.spectra is not None:
+                    self.spectra[chip].add(a)
+                    continue
+                self.buf[chip].append(a)
                 last = a[-1, 0]
                 q = self.buf[chip]
                 while q and q[0][-1, 0] < last - self.keep:
@@ -240,6 +245,69 @@ def spectrum(a, nper=1024, axis="total", direction=None):
     P[1:-1] *= 2
     f = np.fft.rfftfreq(nper, 1 / fs)
     return f, P
+
+
+class RunningSpectrum:
+    """What `spectrum` says of everything added so far, without keeping the
+    samples (0.42.4). A sweep's drawing held up to 28 MB with two sensors and
+    went through all of it again every 2 seconds.
+
+    The same windows and the same figures: `spectrum` takes the mean of the
+    whole recording off first, which is only known at the end. A constant m
+    in a window adds m times the window's own transform W, so the sums of F
+    and |F|^2 are kept and the mean is taken off in the result:
+    |F - m W|^2 = |F|^2 - 2 m Re(F conj W) + m^2 |W|^2."""
+
+    def __init__(self, nper=2048, direction=None):
+        self.nper = nper
+        self.dirs = np.eye(3) if direction is None else \
+            np.asarray(direction, dtype=float).reshape(1, 3)
+        self.win = np.hanning(nper)
+        self.W = np.fft.rfft(self.win)
+        k = (len(self.dirs), nper // 2 + 1)
+        self.power, self.sum = np.zeros(k), np.zeros(k, dtype=complex)
+        self.n = self.count = 0
+        self.total = np.zeros(3)
+        self.base = None        # taken off at once: keeps the sums small
+        self.first = self.last = None
+        self.tail = np.zeros((0, 3))
+
+    def add(self, a):
+        """a: samples (time, x, y, z) in the order they were taken."""
+        if not len(a):
+            return
+        if self.base is None:
+            self.base = a[:, 1:4].mean(axis=0)
+            self.first = float(a[0, 0])
+        x = a[:, 1:4] - self.base
+        self.last = float(a[-1, 0])
+        self.count += len(a)
+        self.total += x.sum(axis=0)
+        x = np.concatenate([self.tail, x])
+        i, step = 0, self.nper // 2
+        while len(x) - i >= self.nper:
+            F = np.fft.rfft((x[i:i + self.nper] @ self.dirs.T).T * self.win)
+            self.power += np.abs(F) ** 2
+            self.sum += F
+            self.n += 1
+            i += step
+        self.tail = x[i:].copy()
+
+    @property
+    def seconds(self):
+        return self.last - self.first if self.count else 0.0
+
+    def result(self):
+        """(frequencies, power spectral density), or (None, None)."""
+        if self.count < 10 or not self.n or self.seconds <= 0:
+            return None, None
+        fs = (self.count - 1) / max(self.seconds, 1e-9)
+        m = (self.dirs @ (self.total / self.count))[:, None]
+        P = (self.power - 2 * m * np.real(self.sum * np.conj(self.W))
+             + self.n * m * m * np.abs(self.W) ** 2).sum(axis=0)
+        P = np.maximum(P, 0.) / (fs * np.sum(self.win ** 2) * self.n)
+        P[1:-1] *= 2
+        return np.fft.rfftfreq(self.nper, 1 / fs), P
 
 
 def top_peaks(f, P, fmin=5.0, fmax=None, n=3, sep_hz=8.0, rel=0.1):
@@ -379,7 +447,9 @@ class Progress:
             self.rec = rec
             if rec and rec.get("chips"):
                 try:
-                    st = Stream(self.svc.socket_path(), rec["chips"], keep=400.0)
+                    st = Stream(self.svc.socket_path(), rec["chips"], spectra={
+                        c: RunningSpectrum(2048, rec.get("direction"))
+                        for c in rec["chips"]})
                     st.start()
                     self.stream = st
                 except Exception as e:
@@ -392,14 +462,13 @@ class Progress:
         out = {"recording": rec, "chips": {}}
         fmax = float(rec.get("fmax") or 135.0) + 10
         for chip in st.chips:
-            a = st.window(chip)
-            f, P = spectrum(a, nper=2048, direction=rec.get("direction")) if len(a) \
-                else (None, None)
+            with st.lock:
+                f, P = st.spectra[chip].result()
+                span = st.spectra[chip].seconds
             if f is None:
                 continue
             m = (f >= 2) & (f <= fmax)
             # where the sweep is now, from the time since it started
-            span = a[-1, 0] - a[0, 0]
             f_now = None
             if rec.get("hz_per_sec"):
                 f_now = min(float(rec.get("fmin", 5)) + span * float(rec["hz_per_sec"]),
