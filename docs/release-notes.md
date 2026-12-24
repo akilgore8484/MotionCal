@@ -5,6 +5,47 @@ MotionCal's README up to 0.40.2. For what MotionCal is and how to install it
 see [README.md](../README.md), [install.md](install.md) and
 [commands.md](commands.md).
 
+# MotionCal 0.42.2
+
+**After updating:** set the shaper tower up once more before you print one. The
+file an earlier version left on the printer is renamed at the first start, so
+that it cannot be printed by mistake. Do not print copies of it that you saved
+under another name.
+
+## Changes in 0.42.2
+
+* **Corrected: the shaper tower could send the nozzle into the front left
+  corner at full speed.** The file named the place of the tower only after the
+  start lines. An adaptive purge macro in PRINT_START (KAMP's LINE_PURGE, for
+  example) then took X0 Y0 as its place and went there at the highest speed
+  in the config. The place now stands before the start lines, as slicers write it, so
+  the purge line lies next to the tower and an adaptive bed mesh covers just
+  its area.
+* **The start and end lines of the tower print are held to 200 mm/s and
+  3000 mm/s²**, unless your macros set limits of their own. Your limits come
+  back when the test begins and at the end of the file, and also when the
+  print is cancelled or fails.
+* **Tests use less than half the memory.** With two sensors, recording a sweep
+  takes about 50 MB instead of 220, and working out an input shaper run about
+  80 MB instead of 170 (100 instead of 130 with Kalico's smooth shapers).
+  Memory that a test has used goes back to the system when it ends, and the
+  MotionCal service needs 20 MB instead of 36 when idle. The results are the
+  same to the last digit: 34 stored runs were worked out again with both
+  versions, on stock Klipper and on Kalico.
+* **Free memory is checked before a test starts.** With too little, the test is
+  refused before anything moves, and the message says what helps.
+* **Corrected: a vibrations test stopped halfway left the sensors recording**,
+  for up to a quarter of an hour, which could fill the memory of a small
+  computer.
+* **The tower's setup button says why it is grey**: a box in the Tower column
+  has to be ticked first. The column stays in view when the table is wider
+  than the dialog.
+* **An axis that barely moved in a Pulse test** is told apart more exactly
+  above about 70 Hz. A strongly damped resonance up there could be taken for a
+  stuck axis.
+* The hardware that is needed is described more clearly in the README and the
+  install guide.
+
 # MotionCal 0.42.1
 
 **After updating:** if you chose a shaper from a Pulse test, run the input

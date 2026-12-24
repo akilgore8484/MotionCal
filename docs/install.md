@@ -23,6 +23,9 @@ Contents: [What you need](#what-you-need) ·
 
 * A printer running Klipper (v0.14 or newer) or Kalico (2026.11 or newer),
   with Moonraker and Mainsail or Fluidd.
+* For the computer Klipper runs on, a Raspberry Pi 4 with 2 GB of memory or
+  more is recommended. A Pi 3B or 3B+ (1 GB) may work, with little to
+  spare. The Pi Zero models, the Zero 2 W included, are not supported.
 * An accelerometer that already works in Klipper (the one you use for input
   shaping).
 * The printer's network address. It is what you type into the browser to

@@ -5,9 +5,11 @@ questions are answered: is the sensor connected (`ok`), and is what it sends
 complete (`lost`). No Klipper imports.
 """
 import time
+import weakref
 
 import numpy as np
 
+from . import memory
 from .analysis import checks
 from .analysis.orders import FMAX_FRACTION
 
@@ -37,6 +39,89 @@ def samples_array(raw):
     return out
 
 
+# -- recordings kept small (0.42.2) -------------------------------------------
+# Klipper's accelerometer client keeps every sample as a tuple of four Python
+# numbers: two sensors over a 131 s sweep came to 180 MB, more than a 1 GB
+# board can spare. MotionCal has its own clients keep each batch as an array
+# instead (28 MB, the same numbers). Packing one batch of 320 samples takes
+# under 0.1 ms on Klipper's main loop, some ten times a second.
+_started = weakref.WeakSet()    # MotionCal's own clients, until end_clients
+
+
+def _packed(msg):
+    """The batch message with its samples as an n x 4 array. The message
+    itself is not changed: other clients of the sensor (the live view) are
+    handed the same one. Anything that is not a batch of four numbers per
+    sample comes back as it is."""
+    try:
+        data = msg["data"]
+        if isinstance(data, (list, tuple)) and len(data):
+            a = np.array(data, dtype=float)
+            if a.ndim == 2 and a.shape[1] == 4:
+                return dict(msg, data=a)
+    except Exception:
+        pass
+    return msg
+
+
+class PackedBatches(list):
+    """The list a client collects its batches in; packs each as it comes."""
+
+    def append(self, msg):
+        list.append(self, _packed(msg))
+
+    def let_go(self):
+        """Drop the samples once they are read. The first and the last of
+        each batch stay, and the driver's counters: `counted` needs them."""
+        for i, m in enumerate(self):
+            d = m.get("data") if isinstance(m, dict) else None
+            if isinstance(d, np.ndarray) and len(d) > 2:
+                self[i] = dict(m, data=d[[0, -1]])
+
+
+def start_client(obj):
+    """Start a recording of accelerometer `obj` for a test. A client that
+    collects its batches some other way (another plugin's sensor, an older
+    Klipper) is left as it is."""
+    client = obj.start_internal_client()
+    try:
+        msgs = getattr(client, "msgs", None)
+        if type(msgs) is list:
+            packed = PackedBatches()
+            for m in msgs:
+                packed.append(m)
+            client.msgs = packed
+            _started.add(client)
+    except Exception:
+        pass                    # it records all the same
+    return client
+
+
+def end_clients():
+    """After a test, however it ended: no client of MotionCal goes on
+    recording. One left open by a Stop in the middle of a recording took
+    every batch for another 1000 s (Klipper's own limit)."""
+    for client in list(_started):
+        try:
+            client.is_finished = True
+            del client.msgs[:]
+        except Exception:
+            pass
+    _started.clear()
+
+
+def take_samples(client):
+    """`read_samples` for the one time a test reads its recording: what the
+    client held is dropped afterwards. In a worker thread (offload)."""
+    out = read_samples(client)
+    msgs = getattr(client, "msgs", None)
+    if isinstance(msgs, PackedBatches):
+        msgs.let_go()
+        if len(out) > 50000:        # 1.6 MB and more: worth handing back
+            memory.give_back()
+    return out
+
+
 def read_samples(client):
     """A finished recording as an n x 4 array (time, x, y, z).
 
@@ -58,11 +143,13 @@ def read_samples(client):
         for i, m in enumerate(list(msgs)):
             data = m["data"]
             if len(data):
-                a = np.array([x[:4] for x in data], dtype=float)
+                a = data if isinstance(data, np.ndarray) else \
+                    np.array([x[:4] for x in data], dtype=float)
                 late = np.flatnonzero(a[:, 0] > t1)
                 if len(late):
                     a = a[:late[0]]
-                parts.append(a[a[:, 0] >= t0])
+                keep = a[:, 0] >= t0
+                parts.append(a if keep.all() else a[keep])
             if i % 20 == 19:
                 time.sleep(0)       # let other threads have the interpreter
     except (KeyError, TypeError, ValueError, IndexError):
@@ -234,10 +321,11 @@ def counted(client, t0=None, t1=None):
             if not isinstance(v, (int, float)) or isinstance(v, bool):
                 continue
             data = m.get("data")
+            has = len(data) > 0 if isinstance(data, np.ndarray) else data
             try:
-                if t1 is not None and data and data[0][0] > t1:
+                if t1 is not None and has and data[0][0] > t1:
                     continue
-                if t0 is not None and data and data[-1][0] < t0:
+                if t0 is not None and has and data[-1][0] < t0:
                     before = v          # the count just before the recording
                     continue
             except (TypeError, IndexError):

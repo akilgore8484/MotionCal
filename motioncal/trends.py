@@ -9,7 +9,7 @@ This file may be distributed under the terms of the GNU GPLv3 license.
 import os
 import threading
 
-from . import runs
+from . import rundata
 
 
 def _f(x):
@@ -24,7 +24,7 @@ def points_for(run_dir):
     """Trend points of one run: a list of {series, value, unit, ...}."""
     out = []
     try:
-        meta = runs.read_json(os.path.join(run_dir, "meta.json"))
+        meta = rundata.read_json(os.path.join(run_dir, "meta.json"))
     except Exception:
         return None, out
     t = _f(meta.get("created"))
@@ -33,7 +33,7 @@ def points_for(run_dir):
     rp = os.path.join(run_dir, "results.json")
     if os.path.exists(rp):
         try:
-            res = runs.read_json(rp)
+            res = rundata.read_json(rp)
         except Exception:
             res = {}
         for e in ((res.get("shaper") or {}).get("tests") or []):
@@ -62,7 +62,7 @@ def points_for(run_dir):
     pp = os.path.join(run_dir, "phase.json")
     if os.path.exists(pp):
         try:
-            ph = runs.read_json(pp)
+            ph = rundata.read_json(pp)
         except Exception:
             ph = {}
         if ph.get("kind") == "verification":

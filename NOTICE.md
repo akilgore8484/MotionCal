@@ -54,13 +54,13 @@ the languages either uses, three ways: identical lines, lines identical after
 renaming every identifier, and shared literals (colour values and quoted
 text). The last pass is the one that works across languages.
 
-Result for MotionCal 0.42.1 against klipper-phase-correction cb6f06d
+Result for MotionCal 0.42.2 against klipper-phase-correction cb6f06d
 (2026-12-18), Wobblescope 1875ecc (2026-12-22) and Shake&Tune 354ee4b
 (2026-01-16):
 
 | | identical runs (3+ lines) | renamed runs (5+ lines, 120+ chars) | shared colours | shared quoted texts |
 |---|---|---|---|---|
-| klipper-phase-correction | 0 | 30 | 0 | 16 |
+| klipper-phase-correction | 0 | 33 | 0 | 16 |
 | Wobblescope | 0 | 3 | 0 | 5 |
 | Shake&Tune | 0 | 2 | 0 | 2 |
 
@@ -78,8 +78,8 @@ What the remaining matches are:
   lists of standard-library imports, at the top of `motioncal/tower_print.py`,
   `tests/test_cfgsave_includes.py` and `tests/test_extruder_tests.py`, and
   0.40.2 one at the top of `test/web/shaper_view.py`, and 0.40.3 one at
-  the top of `test/web/install_notice.py`, and 0.41.0 nine at the top of
-  new test files), a list of field assignments in `motioncal/analysis/shaper_fit.py`,
+  the top of `test/web/install_notice.py`, 0.41.0 nine at the top of
+  new test files, and 0.42.2 three, in `motioncal/rundata.py` and two tests), a list of field assignments in `motioncal/analysis/shaper_fit.py`,
   a six-line stand-in for Klipper's
   driver field helper in `tests/test_phase_coolstep.py` (0.40.3: two one-line
   methods, `lookup_register` and `get_field`, with the names and arguments

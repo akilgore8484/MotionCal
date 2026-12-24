@@ -34,9 +34,21 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-import numpy as np
+from . import __version__, memory, rundata, trends
 
-from . import __version__, rundata, runs, trends
+
+class _NumPy:
+    """NumPy, loaded the first time something uses it (0.42.2): the live
+    view, the drawing of a running test and the belt pluck. The service runs
+    all day and mostly hands out saved runs, which needs none of it. Python
+    itself makes a second thread wait while the first one loads it."""
+
+    def __getattr__(self, name):
+        import numpy
+        return getattr(numpy, name)
+
+
+np = _NumPy()
 
 DEFAULT_DATA = "~/printer_data/config/MotionCal"
 DEFAULT_PORT = 7150              # 7140 is Wobblescope's
@@ -146,6 +158,7 @@ class Stream:
         self.first_time = {}
 
     def start(self):
+        np.ndarray              # load NumPy before the first samples come
         self.conn.connect()
         self.conn.request("motioncal/stream", {
             "chips": ",".join(self.chips),
@@ -153,6 +166,12 @@ class Stream:
 
     def stop(self):
         self.conn.close()
+        # a sweep's drawing holds 14 MB per sensor, and its analysis starts
+        # as soon as it ends: give the memory back now (0.42.2)
+        with self.lock:
+            for q in self.buf.values():
+                q.clear()
+        memory.give_back()
 
     @property
     def alive(self):
@@ -520,7 +539,7 @@ class Service:
             return self.store.list()
         if path == "/api/run":
             rid = (query.get("run") or [""])[0]
-            if not runs.is_run_id(rid):
+            if not rundata.is_run_id(rid):
                 raise ValueError("bad run id")
             out = self.store.read(rid)
             if out is None:
@@ -528,7 +547,7 @@ class Service:
             return out
         if path == "/api/compare" and method == "POST":
             b, a = body.get("before", ""), body.get("after", "")
-            if not (runs.is_run_id(b) and runs.is_run_id(a)):
+            if not (rundata.is_run_id(b) and rundata.is_run_id(a)):
                 raise ValueError("bad run id")
             return self.store.compare(b, a)
         if path == "/api/trends":

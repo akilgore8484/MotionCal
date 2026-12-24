@@ -27,7 +27,7 @@ import unittest
 
 import numpy as np
 
-from motioncal import runs, webapi
+from motioncal import rundata, runs, webapi
 from test_autostart import CHECKOUTS, load_reactor
 
 EXT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -192,8 +192,8 @@ class LoopBase:
         n = heavy_runs(self.tmp, count=12, floats=2000)
         ml, web = host(self.reactor, self.tmp, batch=True)
         calls = []
-        real = runs.read_json
-        runs.read_json = lambda p: (calls.append(p), real(p))[1]
+        real = rundata.read_json        # 0.42.2: its own copy
+        rundata.read_json = lambda p: (calls.append(p), real(p))[1]
         try:
             first = web._list_runs()
             self.assertEqual(len(calls), 2 * n)
@@ -218,7 +218,7 @@ class LoopBase:
             self.assertEqual(len(web._list_runs()["runs"]), n - 1)
             self.assertNotIn(rid, web.store()._cache)
         finally:
-            runs.read_json = real
+            rundata.read_json = real
 
     def test_run_list_says_where_the_page_fetches_the_files(self):
         heavy_runs(self.tmp, count=2, floats=10)

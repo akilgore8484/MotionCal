@@ -460,7 +460,7 @@ def health(t, xyz, still=False):
     """Capture health of one recording. still: the toolhead did not move
     (gravity and stability are judged only then)."""
     t = np.asarray(t, float)
-    a = np.asarray(xyz, float)
+    a = np.asarray(xyz)
     out = {"notes": [], "degraded": False}
     if len(t) < 10:
         out.update(degraded=True, notes=["no samples"])
@@ -474,13 +474,15 @@ def health(t, xyz, still=False):
     if gaps:
         out["notes"].append("%d gap(s) in the data, longest %.1f ms"
                             % (gaps, out["max_gap_ms"]))
-    sat = int(np.sum(np.abs(a) > 0.98 * FULL_SCALE))
+    # one axis at a time (0.42.2, memory)
+    sat = sum(int(np.sum(np.abs(np.asarray(a[:, k], float)) > 0.98 * FULL_SCALE))
+              for k in range(a.shape[1]))
     out["saturated"] = sat
     if sat:
         out["notes"].append("%d sample(s) at the chip's full scale" % sat)
         out["degraded"] = True
     if still:
-        mag = np.linalg.norm(a, axis=1)
+        mag = np.linalg.norm(np.asarray(a, float), axis=1)
         g = float(mag.mean())
         out["gravity"] = g
         if abs(g / G - 1.) > .2:

@@ -185,7 +185,7 @@ def rising(f0=66., top=100., stuck=False):
     """A response at 75 mm/s² per Hz that follows the test below its
     resonance (power rising with frequency), or one that stops following
     above 24 Hz. top: the resonance, in 1000."""
-    y = tips.FOLLOWS * (75. * F) ** 2 + 1000. * top / (
+    y = tips.FOLLOWS * 75. ** 2 * F + 1000. * top / (
         1. + ((F - f0) / 4.) ** 2)
     return np.where(F > 24., y * 0.1, y) if stuck else y
 
@@ -237,7 +237,7 @@ class PulseCannotBeTrusted(unittest.TestCase):
             s["tests"] = s["tests"][1:]
             out = tips.mark_untrusted(s, corexy)
             self.assertEqual(list(out), ["y"], corexy)
-            self.assertIn("moved no more than this Pulse test asked for",
+            self.assertIn("moved hardly more than this Pulse test asked for",
                           out["y"])
 
     def test_nothing_but_the_20_hz_shoulder_is_left(self):
@@ -249,6 +249,19 @@ class PulseCannotBeTrusted(unittest.TestCase):
         t = self.shaper(rising(f0=22., top=30.))["tests"][1]
         t["main_peak"] = 22.
         self.assertFalse(tips.is_stuck(t))
+
+    def test_a_strongly_damped_resonance_high_up_is_not_stuck(self):
+        """0.42.2: the firmware's spectrum rises with the frequency, not with
+        its square; 0.42.1 called these stuck."""
+        for f0, dz in ((60., .3), (90., .25), (110., .3)):
+            u = F / f0
+            gain = (1. + (2 * dz * u) ** 2) / (
+                (1. - u * u) ** 2 + (2 * dz * u) ** 2)
+            t = self.shaper(tips.FOLLOWS * 75. ** 2 * F * gain)["tests"][1]
+            t["main_peak"] = f0
+            self.assertAlmostEqual(tips.moved(t), 1. + 1. / (2 * dz) ** 2,
+                                   delta=0.3)
+            self.assertFalse(tips.is_stuck(t), (f0, dz))
 
     def test_healthy_or_sweep_is_left_alone(self):
         self.assertEqual(tips.mark_untrusted(self.shaper(rising()), True), {})

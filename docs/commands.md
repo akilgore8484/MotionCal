@@ -60,7 +60,7 @@ A run's zip can also be analysed on another computer:
 | --- | --- |
 | `MOTIONCAL_SHAPER_APPLY` | Puts input shaper settings to use now. Per axis: `X_TYPE=`, `X_FREQ=`, `X_DAMPING=` (and the same with `Y_`). `QUEUE=1` or `SAVE=1`. |
 | `MOTIONCAL_TOWER_USE` | Uses the shapers of the tower bands that looked best: `X=` and `Y=`, each a band number 1 to 3. Goes onto the waiting list; `SAVE=1` saves now. |
-| `MOTIONCAL_TOWER_BEGIN`, `MOTIONCAL_TOWER_END` | Written into the shaper tower's print file by MotionCal. Not meant to be typed. BEGIN remembers the input shaper, pressure advance and limits and sets the test conditions; END puts them back (also when the print is cancelled or fails). |
+| `MOTIONCAL_TOWER_PREPARE`, `MOTIONCAL_TOWER_BEGIN`, `MOTIONCAL_TOWER_END`, `MOTIONCAL_TOWER_FINISH` | Written into the shaper tower's print file by MotionCal. Not meant to be typed. PREPARE holds moves to 200 mm/s and 3000 mm/s² while the start lines run (unless they set limits themselves); END does the same for the end lines and FINISH, the last line, ends it. BEGIN remembers the input shaper, pressure advance and limits and sets the test conditions; END puts them back (also when the print is cancelled or fails). |
 
 ## Drivers
 

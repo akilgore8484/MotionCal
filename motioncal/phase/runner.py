@@ -206,7 +206,7 @@ class PhaseRunner:
         self.ml._set_limits(vmax, min(accel, 5000.))
         self.ml._move(p0, self.ml.travel_speed)
         th.dwell(SETTLE)
-        client = chip[1].start_internal_client()
+        client = sensors.start_client(chip[1])
         th.dwell(.1)
         self.ml._set_limits(vmax, accel)
         self.ml._move(p1, v * un)
@@ -216,7 +216,7 @@ class PhaseRunner:
         client.finish_measurements()
         th.flush_step_generation()
 
-        s = self._off(sensors.read_samples, client)
+        s = self._off(sensors.take_samples, client)
         if len(s) < 100:
             raise RunError("no samples from [%s] at %g mm/s" % (chip[0], v))
         # The stepper's past positions come from Klipper itself, so they are
@@ -366,7 +366,7 @@ class PhaseRunner:
                         meas, _ = self._off(self._lockin, geo, s, mcu, v,
                                                   harmonics)
                         raw["offsets"].append(sum(len(a) for a in raw["t"]))
-                        raw["t"].append(s[:, 0])
+                        raw["t"].append(s[:, 0].copy())
                         raw["xyz"].append(s[:, 1:4].astype(np.float32))
                         raw["mcu"].append(mcu)
                         raw["passes"].append({"speed": v, "applied": {
@@ -570,7 +570,7 @@ class PhaseRunner:
                     engine.set_enabled([name], arm == "on")
                     s, mcu = self._pass(geo, center, v, accel, chip)
                     raw["offsets"].append(sum(len(a) for a in raw["t"]))
-                    raw["t"].append(s[:, 0])
+                    raw["t"].append(s[:, 0].copy())
                     raw["xyz"].append(s[:, 1:4].astype(np.float32))
                     raw["mcu"].append(mcu)
                     raw["passes"].append({"speed": v, "repeat": rep, "arm": arm})

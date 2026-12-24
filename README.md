@@ -94,9 +94,11 @@ in plain words.
 
 * **Firmware:** stock Klipper v0.14 or newer, and Kalico 2026.11 or newer.
   Phase correction needs the step generation those versions have.
-* **Host computer:** the computer Klipper runs on. A Raspberry Pi 3B or
-  newer is the intended minimum. The timings quoted in the release notes
-  were taken on a Raspberry Pi 4.
+* **Host computer:** the computer Klipper runs on. A Raspberry Pi 4 with
+  2 GB of memory or more is recommended. A Pi 3B or 3B+ (1 GB) may work, with
+  little to spare. The Pi Zero models, the Zero 2 W included, are not
+  supported. The timings quoted in the release notes were taken on a
+  Raspberry Pi 4.
 * **Web interface:** Moonraker, with Mainsail or Fluidd. The dashboard page
   is served from their folder. Without them the console commands still work.
 * **Accelerometer:** needed for every measurement. MotionCal uses any

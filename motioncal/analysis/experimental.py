@@ -83,11 +83,13 @@ def coupling(run_dir, band=(15.0, 135.0)):
     coherent peak standing above it where the driven axis has energy."""
     out = []
     for path in runs._files(run_dir, "shaper_"):
+        data = t = xyz = None       # let go of the last one first (0.42.2)
         data, info = runs.load_npz(path)
         ax = info.get("axis")
         if ax not in ("x", "y"):
             continue
         t, xyz = runs.sweep_window(data["t"], data["xyz"], info)
+        data = None
         xyz = np.asarray(xyz, float)
         fs = _rate(t)
         i = "xyz".index(ax)
@@ -169,8 +171,9 @@ def sources(run_dir, meta):
     rd = st.get("rotation_distance")
     kin = (meta.get("discovery") or {}).get("kinematics") or ""
     cands = candidates(period, rd)
-    groups = {}
+    found = {}
     for path in runs._files(run_dir, "vib_"):
+        data = t = None             # let go of the last one first (0.42.2)
         data, info = runs.load_npz(path)
         ang = float(info.get("angle", 0))
         c, s = math.cos(math.radians(ang)), math.sin(math.radians(ang))
@@ -190,50 +193,57 @@ def sources(run_dir, meta):
                 continue
             f, P = _seg_psd(t, data["xyz"], cr[0], cr[1], fs)
             if f is not None:
-                segs.append((float(sg["speed"]) * bf, f, P))
+                # every segment has the same frequencies: one copy (0.42.2)
+                segs.append((float(sg["speed"]) * bf, segs[0][1] if segs else f, P))
         if not segs:
             continue
+        # worked out per recording, so that the spectra of only one are held
+        # at a time
         key = (info.get("chip"), info.get("arm") or "", ang)
-        groups[key] = (segs, fs)
-    out = []
+        found[key] = _sources_of(key, segs, fs, cands)
+    return [r for _, r in sorted(found.items(), key=lambda kv: str(kv[0]))]
+
+
+def _sources_of(key, segs, fs, cands):
+    """The result of one recording, from its segments [(belt speed, freqs,
+    spectrum)]."""
+    chip, arm, ang = key
     q = np.linspace(0.02, 6.0, 3000)
-    for (chip, arm, ang), (segs, fs) in sorted(groups.items(), key=lambda kv: str(kv[0])):
-        fmax = min(fs / 2.3, 1200.0)
-        acc_q = np.zeros_like(q)
-        hits = np.zeros_like(q)
-        fgrid = np.linspace(5, fmax, 3000)
-        acc_f = np.zeros_like(fgrid)
-        for vb, f, P in segs:
-            band = (f > 20) & (f < fmax)
-            Pn = P / max(np.median(P[band]), 1e-12)
-            fq = q * vb
-            ok = fq < fmax
-            acc_q[ok] += np.interp(fq[ok], f, Pn)
-            hits[ok] += 1
-            acc_f += np.interp(fgrid, f, Pn)
-        oq = np.where(hits > 0, acc_q / np.maximum(hits, 1), 0)
-        of = acc_f / len(segs)
-        found = []
-        base = np.median(oq[oq > 0])
-        for k in _peaks(oq, rel=4 * base, n=12):
-            p = 1 / q[k]
-            best = min(cands.items(), key=lambda kv: abs(kv[1] - p) / kv[1])
-            err = abs(best[1] - p) / best[1]
-            found.append({"spacing_mm": round(float(p), 4), "strength": round(float(oq[k] / base), 1),
-                          "source": best[0] if err < 0.02 else None,
-                          "near": [n for n, v in cands.items()
-                                   if abs(v - p) / v < 0.04 and n != best[0]]})
-        fixed = [{"freq": round(float(fgrid[k]), 1),
-                  "strength": round(float(of[k] / np.median(of)), 1)}
-                 for k in _peaks(of, rel=3 * np.median(of), n=6, sep=20)]
-        qq, oo = _thin(q, oq, fmax=6.0, n=400)
-        out.append({"chip": chip, "phase": arm or None, "angle": ang,
-                    "found": sorted(found, key=lambda x: -x["strength"]),
-                    "fixed": sorted(fixed, key=lambda x: -x["strength"]),
-                    "spacing_axis": qq, "spacing_level": oo,
-                    "speeds": [round(v, 1) for v, _, _ in segs[::2]],
-                    "candidates": cands})
-    return out
+    fmax = min(fs / 2.3, 1200.0)
+    acc_q = np.zeros_like(q)
+    hits = np.zeros_like(q)
+    fgrid = np.linspace(5, fmax, 3000)
+    acc_f = np.zeros_like(fgrid)
+    for vb, f, P in segs:
+        band = (f > 20) & (f < fmax)
+        Pn = P / max(np.median(P[band]), 1e-12)
+        fq = q * vb
+        ok = fq < fmax
+        acc_q[ok] += np.interp(fq[ok], f, Pn)
+        hits[ok] += 1
+        acc_f += np.interp(fgrid, f, Pn)
+    oq = np.where(hits > 0, acc_q / np.maximum(hits, 1), 0)
+    of = acc_f / len(segs)
+    found = []
+    base = np.median(oq[oq > 0])
+    for k in _peaks(oq, rel=4 * base, n=12):
+        p = 1 / q[k]
+        best = min(cands.items(), key=lambda kv: abs(kv[1] - p) / kv[1])
+        err = abs(best[1] - p) / best[1]
+        found.append({"spacing_mm": round(float(p), 4), "strength": round(float(oq[k] / base), 1),
+                      "source": best[0] if err < 0.02 else None,
+                      "near": [n for n, v in cands.items()
+                               if abs(v - p) / v < 0.04 and n != best[0]]})
+    fixed = [{"freq": round(float(fgrid[k]), 1),
+              "strength": round(float(of[k] / np.median(of)), 1)}
+             for k in _peaks(of, rel=3 * np.median(of), n=6, sep=20)]
+    qq, oo = _thin(q, oq, fmax=6.0, n=400)
+    return {"chip": chip, "phase": arm or None, "angle": ang,
+            "found": sorted(found, key=lambda x: -x["strength"]),
+            "fixed": sorted(fixed, key=lambda x: -x["strength"]),
+            "spacing_axis": qq, "spacing_level": oo,
+            "speeds": [round(v, 1) for v, _, _ in segs[::2]],
+            "candidates": cands}
 
 
 def _peaks(y, rel, n=12, sep=5):
@@ -263,18 +273,20 @@ def ringing(run_dir, meta):
         return None
     rec = {}
     delay = {}
-    for path in files:
-        data, info = runs.load_npz(path)
+    for path in files:              # the samples come later, one file at a
+        info = runs.load_info(path)     # time (0.42.2)
         ax, cfg = info["axis"], info["config"]
         f = float(cfg.get("freq") or 0)
         delay[ax] = max(delay.get(ax, 0.0), 1.6 / f if f > 0 else 0.0)
-        rec.setdefault((ax, info["chip"]), []).append((data, info))
+        rec.setdefault((ax, info["chip"]), []).append((path, info))
     out = {}
     for (ax, chip), items in rec.items():
         D = delay.get(ax, 0.0) + 0.005
         per = {}
         main_f = []
-        for data, info in items:
+        for path, info in items:
+            data = t = xyz = sig = None
+            data, _ = runs.load_npz(path)
             t = np.asarray(data["t"], float)
             xyz = np.asarray(data["xyz"], float)
             i = "xyz".index(ax)
@@ -367,15 +379,20 @@ def bedmap(run_dir, meta, klipper_path):
     cds = {}
     out = {"points": pts, "axes": {}}
     for path in files:
+        data = t = xyz = table = None       # one recording at a time (0.42.2)
         data, info = runs.load_npz(path)
         name = os.path.basename(path)
         idx = int(name[len("bedmap"):].split("_", 1)[0])
         ax, chip = info["axis"], info["chip"]
         t, xyz = runs.sweep_window(data["t"], data["xyz"], info)
+        data = None
         # 0.41.0: lost samples must not move the frequency axis (as the
         # input shaper and belt analysis; a complete recording is untouched)
         t, xyz, _cap = runs.sweep_capture(t, xyz, info)
-        cd = kfit.psd(t, xyz)
+        table = shaper_fit.table(t, xyz)
+        t = xyz = None
+        cd = kfit.psd_of(table)
+        table = None
         if cd is None:
             continue
         freqs = np.asarray(cd.freq_bins, float)

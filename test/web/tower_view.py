@@ -79,7 +79,7 @@ async def main():
         check("Compare them on a print first" in box, "the box says what it is")
         check("real printer" not in box and await pg.locator("#twrBox .pill").count() == 0,
               "the box carries no label and no pill (0.40.2)")
-        check(await pg.locator("#twrSetup").is_disabled() and "Tick at least one row" in box,
+        check(await pg.locator("#twrSetup").is_disabled() and "tick a box in the Tower column" in box,
               "no tick: the button is greyed out with the reason")
         check(await pg.locator("#twrBox [data-fh]").count() == 1, "the box has an info icon")
         await pg.click("#twrBox [data-fh]")

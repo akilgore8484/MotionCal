@@ -46,7 +46,7 @@ def compute(t, xyz, fmax=None):
     """The map of one recording. t: sample times (s), xyz: N x 3.
     Returns None when the recording is too short to draw."""
     t = np.asarray(t, float)
-    a = np.asarray(xyz, float)
+    a = np.asarray(xyz)
     if len(t) < 512 or a.ndim != 2 or len(a) != len(t):
         return None
     dt = float(np.median(np.diff(t)))
@@ -77,7 +77,7 @@ def compute(t, xyz, fmax=None):
         if (seg_t[-1] - seg_t[0] > UNEVEN * (nfft - 1) * dt
                 or seg_t[0] > mid or seg_t[-1] < mid):
             continue
-        seg = a[i0:i0 + nfft]
+        seg = np.asarray(a[i0:i0 + nfft], float)    # a piece at a time (0.42.2)
         spec = np.fft.rfft((seg - seg.mean(axis=0)) * win[:, None], axis=0)
         p = (np.abs(spec) ** 2).sum(axis=1)
         if not np.isfinite(p).all():    # a sample that is not a number:

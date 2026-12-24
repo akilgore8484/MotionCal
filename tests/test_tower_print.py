@@ -481,11 +481,15 @@ class Options(unittest.TestCase):
         self.assertEqual((o["accel"], o["corner_speed"], o["z_max"]), (8000.0, 5.0, 250.0))
         self.assertTrue(o["start"][0].startswith("; MotionCal"))
         self.assertIn("PRINT_START BED_TEMP=70 EXTRUDER_TEMP=250", o["start"])
+        # 0.42.2: limits held down, then the object, then the start lines
+        i = o["start"].index("PRINT_START BED_TEMP=70 EXTRUDER_TEMP=250")
+        self.assertEqual(o["start"][i - 2:i], ["MOTIONCAL_TOWER_PREPARE", tp.MARK_DEFINE])
         i = o["start"].index("MOTIONCAL_TOWER_BEGIN ACCEL=8000")
         self.assertEqual(o["start"][i - 2:i], ["G90", "M83"])
         self.assertEqual(o["start"][-1], tp.MARK_OBJECT)
         self.assertEqual(o["end"], ["EXCLUDE_OBJECT_END NAME=" + tp.OBJECT_NAME,
-                                    "MOTIONCAL_TOWER_END", "PRINT_END"])
+                                    "MOTIONCAL_TOWER_END HOLD=1", "PRINT_END",
+                                    "MOTIONCAL_TOWER_FINISH"])
         self.assertEqual(o["fan"], 0.5)                 # the material's fan, always
         # the reference band's "shaper off" starts with layer 2
         self.assertFalse(any("SET_INPUT_SHAPER" in x for x in o["band_start"][0]))
@@ -495,7 +499,9 @@ class Options(unittest.TestCase):
         # without [exclude_object] and [display_status]
         o = tp.gen_opts(s, kinfo(exclude_object=False, display_status=False))
         self.assertNotIn(tp.MARK_OBJECT, o["start"])
-        self.assertEqual(o["end"], ["MOTIONCAL_TOWER_END", "PRINT_END"])
+        self.assertNotIn(tp.MARK_DEFINE, o["start"])
+        self.assertEqual(o["end"], ["MOTIONCAL_TOWER_END HOLD=1", "PRINT_END",
+                                    "MOTIONCAL_TOWER_FINISH"])
         self.assertEqual(len(o["band_start"][1]), 1)
 
     def test_purge_line_placement(self):
@@ -527,11 +533,17 @@ class Options(unittest.TestCase):
         self.assertIn("EXCLUDE_OBJECT_DEFINE NAME=MotionCal_shaper_tower CENTER=150,150 "
                       "POLYGON=[[85,85],[215,85],[215,215],[85,215]]", out)
         self.assertIn("EXCLUDE_OBJECT_START NAME=MotionCal_shaper_tower", out)
+        order = [out.index(x) for x in (
+            "MOTIONCAL_TOWER_PREPARE", "EXCLUDE_OBJECT_DEFINE", "G28",
+            "MOTIONCAL_TOWER_BEGIN", "EXCLUDE_OBJECT_START", "EXCLUDE_OBJECT_END")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(out.count("EXCLUDE_OBJECT_DEFINE"), 1)
         self.assertLess(out.index("G1 X10 Y4 F6000"), out.index("MOTIONCAL_TOWER_BEGIN"))
         self.assertIn("front edge", notes[0])
         # footprint unknown: no purge line, no object lines, the file still ends properly
         out, notes = tp.finish_gcode(g, {}, s, k)
         self.assertNotIn("EXCLUDE_OBJECT", out)
+        self.assertNotIn("MOTIONCAL_OBJECT", out)
         self.assertIn("MOTIONCAL_TOWER_END", out)
 
     def test_footprint_outside_the_bed_is_refused(self):
@@ -712,6 +724,8 @@ class FakePrinter:
             if "SMOOTH_TIME" in kv:
                 m.st = float(kv["SMOOTH_TIME"])
         elif w[0] == "SET_VELOCITY_LIMIT":
+            if "VELOCITY" in kv:
+                self.lim["max_velocity"] = float(kv["VELOCITY"])
             if "ACCEL" in kv:
                 self.lim["max_accel"] = float(kv["ACCEL"])
             if "MINIMUM_CRUISE_RATIO" in kv:
@@ -758,6 +772,171 @@ def guard(old_klipper=False, printer=None):
             return ({"zv", "mzv", "zvd", "ei", "2hump_ei", "3hump_ei"}, {"smooth_mzv"})
     g = tp.Guard(ML())
     return p, g, said
+
+
+class OldFile(unittest.TestCase):
+    """0.42.2: a file whose purge line could go to the corner is set aside."""
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="mctower-old-")
+        self.path = os.path.join(self.d, tp.FILE_NAME)
+
+    def put(self, *lines):
+        with open(self.path, "w") as f:
+            f.write("\n".join(lines) + "\n")
+
+    def test_renamed_and_said(self):
+        self.put("; MotionCal 0.42.1 shaper comparison tower, made 2026-12-24",
+                 "PRINT_START BED=60", "MOTIONCAL_TOWER_BEGIN ACCEL=5000")
+        with open(os.path.join(self.d, tp.PLAN_FILE), "w") as f:
+            json.dump({"file": self.path, "notes": ["one"]}, f)
+        text = tp.set_aside_old_file(self.d, self.d)
+        self.assertIn("renamed to MotionCal_shaper_tower.gcode.old", text)
+        self.assertFalse(os.path.exists(self.path))
+        self.assertTrue(os.path.exists(self.path + ".old"))
+        with open(os.path.join(self.d, tp.PLAN_FILE)) as f:
+            self.assertEqual(json.load(f)["notes"], [text, "one"])
+        self.assertIsNone(tp.set_aside_old_file(self.d, self.d))
+
+    def test_left_alone(self):
+        self.assertIsNone(tp.set_aside_old_file(None, self.d))
+        self.assertIsNone(tp.set_aside_old_file(self.d, self.d))        # no file
+        for lines in (
+                ("; MotionCal 0.42.2 shaper comparison tower, made today",
+                 "MOTIONCAL_TOWER_PREPARE", "PRINT_START", "MOTIONCAL_TOWER_BEGIN"),
+                ("; made by a slicer", "PRINT_START", "G1 X1")):
+            self.put(*lines)
+            self.assertIsNone(tp.set_aside_old_file(self.d, self.d))
+            self.assertTrue(os.path.exists(self.path))
+
+
+class HeldWhileStarting(unittest.TestCase):
+    """0.42.2: MOTIONCAL_TOWER_PREPARE, before the start lines."""
+    def begin(self, v=1000.0, a=20000.0):
+        p, g, said = guard()
+        p.lim.update(max_velocity=v, max_accel=a)
+        p.state = "printing"
+        c = Gcmd()
+        g.prepare(c)
+        return p, g, said, c
+
+    def limits(self, p):
+        return p.lim["max_velocity"], p.lim["max_accel"]
+
+    def test_held_down_then_the_test_then_back(self):
+        p, g, said, c = self.begin()
+        self.assertEqual(self.limits(p), (199.0, 2999.0))
+        self.assertIn("held to about 200 mm/s and 3000 mm/s2", c.said[0])
+        self.assertEqual(p.lim["minimum_cruise_ratio"], 0.5)    # left alone
+        c = Gcmd(ACCEL=5000.0)
+        g.begin(c)
+        self.assertEqual(self.limits(p), (1000.0, 5000.0))
+        self.assertIn("max_accel 20000", c.said[0])             # what is remembered
+        self.assertNotIn("already on", c.said[0])
+        g.end(Gcmd())
+        self.assertEqual(self.limits(p), (1000.0, 20000.0))
+        self.assertEqual(p.lim["minimum_cruise_ratio"], 0.5)
+        self.assertEqual(p.reactor.timers, [])
+
+    def test_a_slow_printer_is_not_made_faster(self):
+        p, g, said, c = self.begin(v=150.0, a=1500.0)
+        self.assertEqual(self.limits(p), (150.0, 1500.0))
+
+    def test_limits_the_start_lines_set_themselves_count(self):
+        p, g, said, c = self.begin()
+        p.run("SET_VELOCITY_LIMIT ACCEL=8000")
+        g.begin(Gcmd(ACCEL=5000.0))
+        g.end(Gcmd())
+        self.assertEqual(self.limits(p), (1000.0, 8000.0))
+
+    def test_cancelled_failed_or_reset_before_the_test(self):
+        for state in ("cancelled", "error", "standby"):
+            p, g, said, c = self.begin()
+            p.reactor.run()
+            p.state = state
+            p.reactor.run()
+            p.reactor.run()
+            self.assertEqual(self.limits(p), (1000.0, 20000.0), state)
+            self.assertIsNone(g.pre)
+            self.assertEqual(p.reactor.timers, [])
+            self.assertFalse([s for s in p.scripts if "SHAPER" in s])
+
+    def test_reset_event_puts_back(self):
+        p, g, said, c = self.begin()
+        p.send_event("virtual_sdcard:reset_file")
+        p.reactor.run(0.1)
+        self.assertEqual(self.limits(p), (1000.0, 20000.0))
+
+    def test_begin_refused_gives_the_limits_back(self):
+        p, g, said, c = self.begin()
+        p.shaper["x"]["type"] = "custom"
+        with self.assertRaises(RuntimeError):
+            g.begin(Gcmd(ACCEL=5000.0))
+        self.assertEqual(self.limits(p), (1000.0, 20000.0))
+        self.assertEqual(p.reactor.timers, [])
+        p, g, said, c = self.begin()
+        p.fail = "SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0"
+        with self.assertRaises(RuntimeError):
+            g.begin(Gcmd(ACCEL=5000.0))
+        self.assertEqual(self.limits(p), (1000.0, 20000.0))
+
+    def test_twice_and_shutdown(self):
+        p, g, said, c = self.begin()
+        g.prepare(Gcmd())                       # the file started again
+        g.begin(Gcmd(ACCEL=5000.0))
+        g.end(Gcmd())
+        self.assertEqual(self.limits(p), (1000.0, 20000.0))
+        p, g, said, c = self.begin()
+        p.send_event("klippy:shutdown")
+        self.assertIsNone(g.pre)
+        self.assertEqual(p.reactor.timers, [])
+
+    def test_the_end_lines_are_held_too(self):
+        p, g, said, c = self.begin()
+        g.begin(Gcmd(ACCEL=5000.0))
+        c = Gcmd(HOLD=1)
+        g.end(c)
+        self.assertEqual(self.limits(p), (199.0, 2999.0))
+        self.assertIn("max_accel 20000", c.said[0])
+        self.assertIn("while the end lines run", c.said[1])
+        # an end macro that puts back what the start macro had read
+        p.run("SET_VELOCITY_LIMIT VELOCITY=199 ACCEL=2999")
+        g.finish(Gcmd())
+        self.assertEqual(self.limits(p), (1000.0, 20000.0))
+        self.assertEqual(p.reactor.timers, [])
+        g.finish(Gcmd())                        # nothing held: nothing done
+        self.assertEqual(self.limits(p), (1000.0, 20000.0))
+
+    def test_the_print_ends_without_the_last_line(self):
+        p, g, said, c = self.begin()
+        g.begin(Gcmd(ACCEL=5000.0))
+        g.end(Gcmd(HOLD=1))
+        p.state = "complete"
+        p.reactor.run()
+        p.reactor.run()
+        self.assertEqual(self.limits(p), (1000.0, 20000.0))
+
+    def test_exactly_3000_asked_for_by_the_start_lines_is_theirs(self):
+        p, g, said, c = self.begin()
+        p.run("SET_VELOCITY_LIMIT ACCEL=3000")
+        g.begin(Gcmd(ACCEL=5000.0))
+        g.end(Gcmd())
+        self.assertEqual(self.limits(p), (1000.0, 3000.0))
+
+    def test_a_cancel_macros_passing_limit_is_not_kept(self):
+        p, g, said, c = self.begin()
+        p.reactor.run()
+        p.run("SET_VELOCITY_LIMIT ACCEL=700")
+        p.state = "cancelled"
+        p.reactor.run()
+        p.reactor.run()
+        self.assertEqual(self.limits(p), (1000.0, 20000.0))
+
+    def test_the_old_file_without_it_still_works(self):
+        p, g, said = guard()
+        p.lim.update(max_velocity=1000.0, max_accel=20000.0)
+        g.begin(Gcmd(ACCEL=5000.0))
+        g.end(Gcmd())
+        self.assertEqual(self.limits(p), (1000.0, 20000.0))
 
 
 def band(p):

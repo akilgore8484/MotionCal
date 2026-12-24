@@ -22,7 +22,7 @@ import time
 
 import numpy as np
 
-from . import kinematics, motion, runs
+from . import kinematics, motion, runs, sensors
 
 SETTLE = 0.25
 QUIET = 0.4                 # s still before the first stroke: the noise floor
@@ -42,7 +42,7 @@ def _dir(axis):
 
 
 def _record(ml, chips):
-    return [(n, o.start_internal_client()) for n, o in chips]
+    return [(n, sensors.start_client(o)) for n, o in chips]
 
 
 def _save_clients(ml, clients, run_dir, name_fmt, info):

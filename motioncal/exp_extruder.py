@@ -3002,11 +3002,12 @@ def _record(ml, c, run_dir, name_fmt, info, p=None, seconds=None, save=True):
     standstill. Returns {chip: arrays}."""
     import numpy as np
     from . import runs
+    from .sensors import start_client
     th = c.th
     clients = []
     try:
         for n, o in c.chips:
-            clients.append((n, o.start_internal_client()))
+            clients.append((n, start_client(o)))
         th.dwell(LEAD)
         if p is None:
             th.dwell(seconds)

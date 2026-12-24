@@ -63,6 +63,13 @@ MODEL_XY = 120.0            # mm
 DEFAULTS = {"speed": 100.0,          # Klipper's guide: 80-100 mm/s outer walls
             "layer_height": 0.2, "line_ratio": 1.125, "brim": 5.0,
             "first_speed": 30.0, "travel_speed": 150.0}
+# While the start lines run (0.42.2): a start macro's own moves can ask for
+# the printer's full speed (a purge macro that reads max_velocity did, over
+# most of the bed). Not more than this until the test begins, and again while
+# the end lines run. "About 200 and 3000" to the user; whole odd numbers here:
+# a start line that asks for exactly 200 or 3000 is told apart from this, and
+# a macro that stores the limits rounded puts back what was held.
+START_VELOCITY, START_ACCEL = 199.0, 2999.0
 MAX_BANDS = 3
 ROMAN = ("", "I", "II", "III")
 MAX_LINES = 30
@@ -72,6 +79,7 @@ DEFAULT_DAMPING = 0.1
 CHAMBER_CEILING = 100.0     # only when the config names no chamber limit
 
 MARK_PURGE = "; MOTIONCAL_PURGE_LINE_HERE"
+MARK_DEFINE = "; MOTIONCAL_OBJECT_DEFINE_HERE"
 MARK_OBJECT = "; MOTIONCAL_OBJECT_HERE"
 
 START_NAMES = ("PRINT_START", "START_PRINT")
@@ -777,15 +785,22 @@ def header_lines(s, when=None):
 
 def gen_opts(s, info):
     """The options for motioncal.tower.build (interface fixed for 0.40.1)."""
-    start = header_lines(s) + list(s["start_filled"])
+    start = header_lines(s) + ["MOTIONCAL_TOWER_PREPARE"]
+    # 0.42.2: the object is defined BEFORE the start lines, as slicers do.
+    # Adaptive mesh and purge macros in the user's start macro read it; with
+    # nothing defined yet, a purge macro went to X0 Y0 at full speed.
+    if info.get("exclude_object"):
+        start.append(MARK_DEFINE)
+    start += list(s["start_filled"])
     start += ["G90", "M83", "MOTIONCAL_TOWER_BEGIN ACCEL=%s" % _g(s["accel"])]
     if info.get("exclude_object"):
         start.append(MARK_OBJECT)
     end = []
     if info.get("exclude_object"):
         end.append("EXCLUDE_OBJECT_END NAME=%s" % OBJECT_NAME)
-    end.append("MOTIONCAL_TOWER_END")
+    end.append("MOTIONCAL_TOWER_END HOLD=1")
     end += list(s["end_filled"])
+    end.append("MOTIONCAL_TOWER_FINISH")
     msg = bool(info.get("display_status"))
     # The first layer and the brim keep the shaper the printer had; the
     # reference band's "shaper off" starts with layer 2.
@@ -866,14 +881,45 @@ def finish_gcode(gcode, summary, s, info):
             cx, cy = (pmin[0] + pmax[0]) / 2.0, (pmin[1] + pmax[1]) / 2.0
             poly = "[[%s,%s],[%s,%s],[%s,%s],[%s,%s]]" % tuple(_g(v) for v in (
                 pmin[0], pmin[1], pmax[0], pmin[1], pmax[0], pmax[1], pmin[0], pmax[1]))
-            gcode = gcode.replace(MARK_OBJECT, "\n".join([
-                "EXCLUDE_OBJECT_DEFINE NAME=%s CENTER=%s,%s POLYGON=%s" % (
-                    OBJECT_NAME, _g(cx), _g(cy), poly),
-                "EXCLUDE_OBJECT_START NAME=%s" % OBJECT_NAME]))
+            gcode = gcode.replace(
+                MARK_DEFINE, "EXCLUDE_OBJECT_DEFINE NAME=%s CENTER=%s,%s POLYGON=%s" % (
+                    OBJECT_NAME, _g(cx), _g(cy), poly))
+            gcode = gcode.replace(MARK_OBJECT,
+                                  "EXCLUDE_OBJECT_START NAME=%s" % OBJECT_NAME)
         else:
-            gcode = gcode.replace(MARK_OBJECT, "; no object definition")
+            gcode = gcode.replace(MARK_DEFINE, "; no object definition")
+            gcode = gcode.replace(MARK_OBJECT + "\n", "")
             gcode = gcode.replace("EXCLUDE_OBJECT_END NAME=%s\n" % OBJECT_NAME, "")
     return gcode, notes
+
+
+def set_aside_old_file(folder, data_dir):
+    """0.42.2: a tower file made by 0.40.1 to 0.42.1 can send the nozzle into
+    the corner at full speed (see gen_opts). It is MotionCal's own file, so it
+    is renamed: the web interfaces do not offer the new name for printing.
+    Returns the sentence for the user, or None when there is nothing to do."""
+    if not folder:
+        return None
+    path = os.path.join(folder, FILE_NAME)
+    try:
+        with open(path, errors="replace") as f:
+            head = f.read(20000)
+    except OSError:
+        return None
+    if "shaper comparison tower" not in head[:400] \
+            or "MOTIONCAL_TOWER_BEGIN" not in head \
+            or "MOTIONCAL_TOWER_PREPARE" in head:
+        return None
+    os.replace(path, path + ".old")
+    text = ("The shaper tower file on the printer was made by an earlier version, "
+            "whose purge line could go to the front left corner at full speed. It "
+            "was renamed to %s.old so that it is not printed again. Set the tower "
+            "print up once more to get a new one." % FILE_NAME)
+    plan = _read(os.path.join(data_dir, PLAN_FILE))
+    if isinstance(plan, dict) and isinstance(plan.get("notes", []), list):
+        plan["notes"] = [text] + list(plan.get("notes") or [])
+        _store(os.path.join(data_dir, PLAN_FILE), plan)
+    return text
 
 
 def check_footprint(summary, bed):
@@ -1615,7 +1661,10 @@ def restore_cmds(saved):
             p["name"], p["advance"], p["smooth_time"]))
     lim = saved.get("limits") or {}
     if lim.get("max_accel"):
-        cmd = "SET_VELOCITY_LIMIT ACCEL=%.3f" % lim["max_accel"]
+        cmd = "SET_VELOCITY_LIMIT"
+        if lim.get("max_velocity"):
+            cmd += " VELOCITY=%.3f" % lim["max_velocity"]
+        cmd += " ACCEL=%.3f" % lim["max_accel"]
         if lim.get("cruise_ratio") is not None:
             cmd += " MINIMUM_CRUISE_RATIO=%.6f" % lim["cruise_ratio"]
         elif lim.get("accel_to_decel") is not None:
@@ -1633,6 +1682,8 @@ def begin_cmds(saved, accel):
         cmds.append("SET_PRESSURE_ADVANCE EXTRUDER=%s ADVANCE=0" % p["name"])
     lim = saved.get("limits") or {}
     cmd = "SET_VELOCITY_LIMIT"
+    if lim.get("max_velocity"):         # held down while the start lines ran
+        cmd += " VELOCITY=%.3f" % lim["max_velocity"]
     if accel:
         cmd += " ACCEL=%.3f" % accel
     if lim.get("cruise_ratio") is not None:
@@ -1665,7 +1716,8 @@ def snapshot_differences(saved, now):
             bad.append("pressure advance of %s is %s, was %s" % (
                 p["name"], _g(q["advance"]) if q else "unknown", _g(p["advance"])))
     la, lb = saved.get("limits") or {}, now.get("limits") or {}
-    for key, name in (("max_accel", "max_accel"),
+    for key, name in (("max_velocity", "max_velocity"),
+                      ("max_accel", "max_accel"),
                       ("cruise_ratio", "minimum_cruise_ratio"),
                       ("accel_to_decel", "max_accel_to_decel")):
         if la.get(key) is not None and (lb.get(key) is None
@@ -1735,7 +1787,16 @@ class Guard:
     for the same settings. A shutdown or a Klipper restart needs nothing:
     the config's values load again. A second BEGIN while one is on keeps
     the FIRST remembered state, so running the file twice or losing END
-    cannot make the test's settings the ones that are "put back"."""
+    cannot make the test's settings the ones that are "put back".
+
+    MOTIONCAL_TOWER_PREPARE (0.42.2) stands before the start lines: it
+    remembers the speed and acceleration limits and holds them down until
+    BEGIN, which gives the speed limit back and takes the remembered values
+    as the ones to restore. Limits that the start lines set themselves are
+    kept: then those count. END HOLD=1 holds them down again for the end
+    lines and MOTIONCAL_TOWER_FINISH, the last line, gives them back. A print
+    that is cancelled or fails in between gets the limits from before the
+    print back in the same ways as above."""
     WATCH = 1.0
     EVENTS = (("virtual_sdcard:reset_file", "was reset"),
               ("print_stats:cancelled_printing", "was cancelled"),
@@ -1749,6 +1810,7 @@ class Guard:
         self.reactor = ml.reactor
         self.gcode = ml.gcode
         self.saved = None
+        self.pre = None                 # PREPARE's limits, until BEGIN
         self.timer = None
         self.seen_printing = False
         self.began = None
@@ -1775,6 +1837,8 @@ class Guard:
         if th is not None:
             st = th.get_status(now)
             lim = {"max_accel": float(st.get("max_accel") or 0.)}
+            if st.get("max_velocity"):
+                lim["max_velocity"] = float(st["max_velocity"])
             if st.get("minimum_cruise_ratio") is not None:
                 lim["cruise_ratio"] = float(st["minimum_cruise_ratio"])
             elif st.get("max_accel_to_decel") is not None:
@@ -1843,7 +1907,84 @@ class Guard:
         if t is not None:
             t.join(5.0)
 
-    # -- the two commands
+    # -- the commands
+    def _start_watch(self):
+        if self.timer is None:
+            self.timer = self.reactor.register_timer(
+                self._watch, self.reactor.monotonic() + self.WATCH)
+
+    def _hold(self):
+        held = self.pre["held"]
+        self.gcode.run_script_from_command(
+            "SET_VELOCITY_LIMIT VELOCITY=%.3f ACCEL=%.3f" % (
+                held["max_velocity"], held["max_accel"]))
+
+    def prepare(self, gcmd, what="start"):
+        """Before the start lines (and again before the end lines): no more
+        than START_VELOCITY and START_ACCEL."""
+        if self.pre is not None:
+            self._hold()        # the file was started again: remembered already
+            return
+        lim = self.snapshot()["limits"]
+        v, a = lim.get("max_velocity"), lim.get("max_accel")
+        if not v or not a:
+            return
+        held = {"max_velocity": min(v, START_VELOCITY),
+                "max_accel": min(a, START_ACCEL)}
+        if self.saved is not None:
+            # a test is still on: its own remembered limits are the ones
+            # that go back, so these are not remembered a second time
+            self.gcode.run_script_from_command(
+                "SET_VELOCITY_LIMIT VELOCITY=%.3f ACCEL=%.3f" % (
+                    held["max_velocity"], held["max_accel"]))
+            return
+        self.pre = {"limits": lim, "held": held}
+        self.seen_printing = self._print_state() in ("printing", "paused")
+        self._start_watch()
+        try:
+            self._hold()
+        except Exception:
+            self._end_prepare(self.gcode.run_script_from_command)
+            raise
+        gcmd.respond_info(
+            "MotionCal: while the %s lines run, moves are held to about %s mm/s "
+            "and %s mm/s2.%s" % (
+                what, _g(round(held["max_velocity"], -1)),
+                _g(round(held["max_accel"], -2)),
+                " The test's own settings follow after them."
+                if what == "start" else ""))
+
+    def finish(self, gcmd):
+        """The last line of the file: the end lines are through."""
+        self._end_prepare(self.gcode.run_script_from_command)
+
+    def _own_limits(self, now):
+        """The limits to put back later. `now`: those in force at BEGIN."""
+        pre, self.pre = self.pre, None
+        if pre is None:
+            return now
+        out = dict(now)
+        for k, v in pre["held"].items():
+            if abs((now.get(k) or 0.) - v) < 0.01:
+                out[k] = pre["limits"][k]       # as PREPARE left it
+            # else: the start lines set it themselves
+        return out
+
+    def _end_prepare(self, run, broken_off=False):
+        """Give back what is held down. broken_off: the print was cancelled
+        or failed, so the limits from before it count whatever its lines (or
+        a cancel macro that is still at work) have set."""
+        if self.pre is None:
+            return
+        if broken_off:
+            pre, self.pre = self.pre, None
+            lim = pre["limits"]
+        else:
+            lim = self._own_limits(self.snapshot()["limits"])
+        self._stop_timer()
+        for cmd in restore_cmds({"limits": lim}):
+            run(cmd)
+
     def begin(self, gcmd):
         accel = gcmd.get_float("ACCEL", None, above=0.)
         notes = []
@@ -1852,12 +1993,14 @@ class Guard:
             snap = self.snapshot()
             why = unrestorable(snap["shaper"], self._types())
             if why:
+                self._end_prepare(self.gcode.run_script_from_command)
                 # before anything is changed: the file may be older than the
                 # printer's shaper setting
                 raise gcmd.error(
                     "MotionCal: the tower print was NOT started and nothing was "
                     "changed: %s. Change the input shaper to one of the named "
                     "types, or do without the tower print." % why)
+            snap["limits"] = self._own_limits(snap["limits"])
             self.saved = snap
             self.began = time.time()
             # a cancel in the first second must count too
@@ -1875,9 +2018,7 @@ class Guard:
                 _g(accel), _g(cap), _g(cap)))
             accel = cap
         # the watcher first: whatever happens from here on, somebody looks
-        if self.timer is None:
-            self.timer = self.reactor.register_timer(
-                self._watch, self.reactor.monotonic() + self.WATCH)
+        self._start_watch()
         try:
             for cmd in begin_cmds(self.saved, accel):
                 self.gcode.run_script_from_command(cmd)
@@ -1917,16 +2058,19 @@ class Guard:
 
     def end(self, gcmd):
         if self.saved is None:
+            self._end_prepare(self.gcode.run_script_from_command)
             gcmd.respond_info("MotionCal: no tower print is on; nothing to put back.")
             return
         self._restore("ended", from_command=True, respond=gcmd.respond_info)
+        if gcmd.get_int("HOLD", 0):
+            self.prepare(gcmd, "end")
 
     # -- the way back
     def _drop(self, *args):
         """Shutdown: nothing can be sent; the config loads again at restart."""
         if self.saved is not None:
             self._state(ended=time.time(), how="Klipper shut down", restored=False)
-        self.saved = None
+        self.saved = self.pre = None
         self._stop_timer()
 
     def _stop_timer(self):
@@ -1947,7 +2091,7 @@ class Guard:
             return None
 
     def _later(self, how):
-        if self.saved is None:
+        if self.saved is None and self.pre is None:
             return
         if how == "went idle" and self._print_state() == "paused":
             # a long pause: the print may still be resumed; a cancel is seen
@@ -1956,7 +2100,7 @@ class Guard:
         self.reactor.register_callback(lambda e: self._restore(how))
 
     def _watch(self, eventtime):
-        if self.saved is None:
+        if self.saved is None and self.pre is None:
             return self.reactor.NEVER
         state = self._print_state(eventtime)
         if state in ("printing", "paused"):
@@ -1992,6 +2136,16 @@ class Guard:
     def _restore(self, how, from_command=False, respond=None):
         saved = self.saved
         if saved is None:
+            if self.pre is not None:    # over before the test began
+                try:
+                    self._end_prepare(self.gcode.run_script, broken_off=True)
+                except Exception:
+                    logging.exception("MotionCal tower: the limits could not be "
+                                      "put back")
+                    self.gcode.respond_info(
+                        "MotionCal: the tower print %s, but the speed and "
+                        "acceleration limits could not be put back. A Klipper "
+                        "restart loads the config's values again." % how)
             return False
         self.saved = None               # first, so nothing runs this twice
         self._stop_timer()

@@ -64,6 +64,14 @@ def load_npz(path):
     return data, info
 
 
+def load_info(path):
+    """Only what a recording says about itself, without its samples: the
+    analyses look through all files first and then load one recording at a
+    time (0.42.2, memory)."""
+    with np.load(path, allow_pickle=False) as z:
+        return json.loads(str(z["info_json"]))
+
+
 def _json_default(o):
     if isinstance(o, (np.floating,)):
         return float(o)
@@ -401,12 +409,16 @@ def _analyze_shapers(run_dir, meta, kfit, out):
     pacc = float(pacc) if pacc else None
     recs = {}
     fits = {}             # per axis: each sensor's spectrum and fit (0.41.0)
+    # 0.42.2: a recording is dropped as soon as its spectrum is made; the
+    # search for the shapers needs the memory more
     for path in _files(run_dir, "shaper_"):
+        data = t = xyz = table = None
         data, info = load_npz(path)
         axis = info["axis"]
         if axis not in ("x", "y"):
             continue                      # belt paths: analyze_belts
         t, xyz = sweep_window(data["t"], data["xyz"], info)
+        data = None
         entry = {"axis": axis, "chip": info["chip"],
                  "rate": checks.sample_rate_stats(t),
                  "health": axesmap.health(t, xyz),
@@ -418,7 +430,10 @@ def _analyze_shapers(run_dir, meta, kfit, out):
             out["tests"].append(entry)
             continue
         # Klipper's data from all three axes (psd_sum), as SHAPER_CALIBRATE
-        cd = kfit.psd(t, xyz)
+        table = shaper_fit.table(t, xyz)
+        t = xyz = None
+        cd = kfit.psd_of(table)
+        table = None
         if cd is None:
             entry["error"] = "recording too short"
             out["tests"].append(entry)
@@ -523,18 +538,18 @@ def _analyze_shapers(run_dir, meta, kfit, out):
 
 def analyze_belts(run_dir, meta, klipper_path=None):
     from .analysis import belts, spectrum
+    from .analysis import shaper_fit
     kfit = None
     try:
-        from .analysis import shaper_fit
         kfit = shaper_fit.KlipperFit(klipper_path or meta.get("klipper_path"))
     except Exception:
         kfit = None
     by = {}
     for path in _files(run_dir, "shaper_"):
-        data, info = load_npz(path)
+        info = load_info(path)          # one recording at a time (0.42.2)
         if info["axis"] in ("a", "b"):
             by.setdefault(info["chip"], {}).setdefault(info["axis"], []).append(
-                (int(info.get("repeat") or 1), data, info))
+                (int(info.get("repeat") or 1), path, info))
     out = {}
     for chip, d in by.items():
         if "a" not in d or "b" not in d:
@@ -546,29 +561,36 @@ def analyze_belts(run_dir, meta, klipper_path=None):
         method = "klipper"
         for k, recs in d.items():
             u = np.array((1., 1., 0.) if k == "a" else (1., -1., 0.)) / math.sqrt(2)
-            for _, data, info in sorted(recs, key=lambda x: x[0]):
+            for _, path, info in sorted(recs, key=lambda x: x[0]):
+                data = t = xyz = table = None
+                data, _ = load_npz(path)
                 t, xyz = sweep_window(data["t"], data["xyz"], info)
+                data = None
                 # 0.41.0: lost samples must not move the frequency axis (GAPS)
                 t, xyz, info["_capture"] = sweep_capture(t, xyz, info)
                 xyz = np.asarray(xyz, float)
                 rate = (len(t) - 1) / (t[-1] - t[0])
+                on_path = xyz @ u
+                table = shaper_fit.table(t, xyz)
+                t = xyz = None
                 cd = None
                 if kfit is not None:
                     try:    # Klipper's own spectrum, as TEST_RESONANCES tools use
-                        cd = kfit.psd(t, xyz)
+                        cd = kfit.psd_of(table)
                         nfft = 2 * (len(cd.freq_bins) - 1)
                         f = np.asarray(cd.freq_bins, float)
                         total = np.asarray(cd.psd_sum, float)
-                        along = np.asarray(kfit.cal._psd(xyz @ u, rate, nfft)[1],
+                        along = np.asarray(kfit.cal._psd(on_path, rate, nfft)[1],
                                            float)
                     except Exception:
                         cd = None
                 if cd is None:
                     method = "motioncal"
-                    f, along = spectrum.welch_psd(xyz @ u, rate, window_seconds=.6)
-                    total = sum(spectrum.welch_psd(xyz[:, i], rate,
+                    f, along = spectrum.welch_psd(on_path, rate, window_seconds=.6)
+                    total = sum(spectrum.welch_psd(table[:, 1 + i], rate,
                                                    window_seconds=.6)[1]
                                 for i in range(3))
+                table = on_path = None
                 spectra.setdefault(k, []).append((f, total, along, info))
         runs_a, runs_b = spectra["b"], spectra["a"]     # belt A, belt B
         ia = runs_a[0][3]
@@ -616,8 +638,10 @@ def analyze_sweep_maps(run_dir, meta):
     from .analysis import sweepmap
     out = {}
     for path in _files(run_dir, "shaper_"):
+        data = t = xyz = None       # let go of the last one first (0.42.2)
         data, info = load_npz(path)
         t, xyz = sweep_window(data["t"], data["xyz"], info)
+        data = None
         m = sweepmap.compute(t, xyz, info.get("fmax"))
         if m is None:
             continue
@@ -633,20 +657,27 @@ def analyze_vibrations(run_dir, meta):
     from .analysis import vibrations
     groups = {}
     for path in _files(run_dir, "vib_"):
-        data, info = load_npz(path)
-        t = np.asarray(data["t"], float)
-        xyz = np.asarray(data["xyz"], float)
+        info = load_info(path)
         key = (info["chip"], info.get("arm") or "")
-        g = groups.setdefault(key, {"kin": info.get("kinematics"), "passes": []})
-        for seg in info.get("segs", []):
-            c0, c1 = seg["cruise"]
-            tt, xx = vibrations.segment(t, xyz, c0, c1)
-            if len(tt) > 64:
-                g["passes"].append({"angle": info["angle"], "speed": seg["speed"],
-                                    "t": tt, "xyz": xx})
+        g = groups.setdefault(key, {"kin": info.get("kinematics"), "paths": []})
+        g["paths"].append(path)
     out = {}
+    # 0.42.2: one sensor at a time, the samples as they were stored (the
+    # analysis works in double precision either way)
     for (chip, arm), g in groups.items():
-        r = vibrations.analyze(g["kin"], g["passes"])
+        passes = []
+        for path in g["paths"]:
+            data, info = load_npz(path)
+            t = np.asarray(data["t"], float)
+            for seg in info.get("segs", []):
+                c0, c1 = seg["cruise"]
+                tt, xx = vibrations.segment(t, data["xyz"], c0, c1)
+                if len(tt) > 64:
+                    passes.append({"angle": info["angle"],
+                                   "speed": seg["speed"], "t": tt, "xyz": xx})
+            data = t = None
+        r = vibrations.analyze(g["kin"], passes)
+        passes = None
         out.setdefault(chip, {})[arm or "single"] = r
     return out
 
@@ -766,6 +797,7 @@ def previous_results(run_dir, results):
         path = os.path.join(root, n, "results.json")
         if not os.path.exists(path):
             continue
+        old = None                  # one earlier result at a time (0.42.2)
         try:
             old = read_json(path)
         except Exception:

@@ -4,14 +4,29 @@ the Klipper part (as a fallback) and the MotionCal service can use them.
 
 This file may be distributed under the terms of the GNU GPLv3 license.
 """
+import json
 import logging
 import os
+import re
+import sys
 import threading
 
-from . import runs
-
+# runs.py (and with it NumPy, 17 MB) is only loaded for a comparison: the
+# service lists and hands out runs all day without either (0.42.2). The two
+# small things needed here are the same as in runs.py; a test compares them.
 
 PORT_FILE = "service_port.json"   # where the MotionCal service notes its port
+RUN_ID = re.compile(r"^\d{8}-\d{6}(-\d{1,3})?$")
+
+
+def is_run_id(text):
+    return bool(text) and bool(RUN_ID.match(str(text)))
+
+
+def read_json(path):
+    with open(path) as f:
+        return json.load(f)
+
 
 def plain(o):
     """Plain JSON types only (numpy scalars and arrays converted)."""
@@ -25,14 +40,13 @@ def plain(o):
         return int(o)
     if isinstance(o, float):
         return float(o) if o == o and abs(o) != float("inf") else None
-    try:
-        import numpy as np
-        if isinstance(o, np.ndarray):
+    # where NumPy is not loaded, nothing can be one of its values
+    np = sys.modules.get("numpy")
+    if np is not None:
+        if isinstance(o, getattr(np, "ndarray", ())):
             return plain(o.tolist())
-        if isinstance(o, np.generic):
+        if isinstance(o, getattr(np, "generic", ())):
             return plain(o.item())
-    except ImportError:
-        pass
     return str(o)
 
 
@@ -62,7 +76,6 @@ def maps_bytes(results):
     if not maps:
         return 0
     try:
-        import json
         return len(json.dumps(maps, separators=(",", ":")))
     except (TypeError, ValueError):
         return 0
@@ -118,7 +131,7 @@ class RunStore:
         if sig[0] is None:
             return None
         try:
-            meta = runs.read_json(os.path.join(d, "meta.json"))
+            meta = read_json(os.path.join(d, "meta.json"))
         except Exception:
             return None
         kind = "measurement"
@@ -129,7 +142,7 @@ class RunStore:
                 else "phase"
         elif sig[2] is not None:
             try:
-                res = runs.read_json(os.path.join(d, "results.json"))
+                res = read_json(os.path.join(d, "results.json"))
                 self._maps[rid] = (sig[2], maps_bytes(res))
                 summary = fresh_results(meta, res).get("summary") or []
             except Exception:
@@ -213,7 +226,7 @@ class RunStore:
             p = os.path.join(d, name + ".json")
             if os.path.exists(p):
                 try:
-                    out[name] = runs.read_json(p)
+                    out[name] = read_json(p)
                 except Exception as e:
                     out[name + "_error"] = str(e)
         if "meta" not in out:
@@ -233,6 +246,7 @@ class RunStore:
             if not os.path.exists(os.path.join(self.root, r, "results.json")):
                 raise ValueError("run %s has no measurement results (phase runs "
                                  "are compared in their own reports)" % r)
+        from . import runs
         path = runs.compare_runs(os.path.join(self.root, before),
                                  os.path.join(self.root, after), self.reports)
         return {"url": self.url(path), "path": path}

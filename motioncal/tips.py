@@ -32,17 +32,15 @@ MOVED_SHARE = 0.04      # ... and by this share of its frequency
 # runs whose axis was sticking (up to 118 on a second sensor), 5.3 at most in
 # the six others.
 WEAK = 8.
-# What the sensor reads when the toolhead just follows the test: power per
-# (accel_per_hz x frequency)^2, for a test over 130 Hz. Between 12 and 20 Hz,
-# below every resonance, it was 3.3 to 5.9 in 1e-4 on all 27 recordings of
-# four printers, both sensors, Pulse and Sweep. At a resonance the axis moves
-# more than that: 1.6 times and up in power on every recording that was right
-# (most over 5), 0.05 to 0.24 times on the axis that stuck.
-FOLLOWS = 4e-4
-STUCK = 1.0             # less than the test asked for, even at the main peak
-# A "main peak" this low can be the point where a stuck axis stops following;
-# a real resonance there still stands out (a damping of 0.3 gives 2.8).
-LOW_PEAK, LOW_STUCK = 36., 1.7
+# What the sensor reads when the toolhead just follows the test: the stored
+# power per accel_per_hz squared and per Hz, for a test over 130 Hz. The
+# firmware's spectrum is divided by the frequency, so it rises with the
+# frequency and not with its square (0.42.2; 0.42.1 took the square, which was
+# too strict above about 70 Hz). At a resonance the axis moves more than that:
+# 11 times and up in power on every Pulse recording that was right, 0.3 to 1.5
+# times on the axis that stuck. A damping of 0.3 still gives about 3.8.
+FOLLOWS = 6.2e-3
+STUCK = 3.
 STRONGER = 8.           # Sweep against Pulse at the same peak: drag
 WIDER = 1.4             # its width has changed: by this factor or more
 LOOK_BACK = 40          # runs that are looked through for another test
@@ -209,15 +207,14 @@ def moved(t):
                if abs(f - f0) <= 0.05 * f0] or [0.])
     if top <= 0.:
         return None
-    return top * (sweep[1] - sweep[0]) / 130. / (aph * f0) ** 2 / FOLLOWS
+    return top * (sweep[1] - sweep[0]) / 130. / (aph ** 2 * f0) / FOLLOWS
 
 
 def is_stuck(t):
-    """True when even the main peak of this test is no more than the
+    """True when even the main peak of this test is hardly more than the
     toolhead following the test, or less."""
     m = moved(t)
-    return m is not None and m < (
-        LOW_STUCK if t["main_peak"] <= LOW_PEAK else STUCK)
+    return m is not None and m < STUCK
 
 
 STICKS = ("An axis that sticks can barely move in a Pulse test, and its real "
@@ -239,8 +236,8 @@ def untrusted_axes(shaper, corexy):
                 "power, allowing for the damping" % (
                     weak[1], "Y" if a == "x" else "X")
         elif all(is_stuck(t) for t in ts):
-            why = "even at its strongest peak it moved no more than this " \
-                "Pulse test asked for, so no resonance shows"
+            why = "even at its strongest peak it moved hardly more than " \
+                "this Pulse test asked for, so no resonance shows"
         else:
             continue
         out[a] = "No recommendation for %s: %s. %s. Run the test again with " \

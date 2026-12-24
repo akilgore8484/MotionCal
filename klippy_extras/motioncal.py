@@ -37,8 +37,8 @@ if _PKG not in sys.path:
 
 import numpy as np  # noqa: E402
 
-from motioncal import (__version__, cfgsave, discovery, kinematics, motion,  # noqa: E402
-                       runs, sensors, shaper_save)
+from motioncal import (__version__, cfgsave, discovery, kinematics, memory,  # noqa: E402
+                       motion, runs, sensors, shaper_save)
 from motioncal.phase import outcomes  # noqa: E402
 from motioncal.analysis import survey  # noqa: E402
 
@@ -254,7 +254,8 @@ class MotionCal:
         # shaper comparison tower: MOTIONCAL_TOWER_BEGIN/END and the way back
         from motioncal import tower_print
         self.tower = tower_print.Guard(self)
-        for cmd in ("TOWER_BEGIN", "TOWER_END", "TOWER_USE"):
+        for cmd in ("TOWER_PREPARE", "TOWER_BEGIN", "TOWER_END", "TOWER_FINISH",
+                    "TOWER_USE"):
             self.gcode.register_command(
                 "MOTIONCAL_" + cmd, getattr(self, "cmd_MOTIONCAL_" + cmd),
                 desc=getattr(self, "help_MOTIONCAL_" + cmd))
@@ -345,7 +346,7 @@ class MotionCal:
                 if obj is None or not hasattr(obj, "start_internal_client"):
                     raise MotionCalError("Klipper has no accelerometer [%s] loaded" % n)
                 th.wait_moves()
-                client = obj.start_internal_client()
+                client = sensors.start_client(obj)
                 th.dwell(self.SENSOR_SECONDS)
                 th.wait_moves()
                 client.finish_measurements()
@@ -358,6 +359,8 @@ class MotionCal:
             except Exception as e:
                 logging.exception("MotionCal: sensor check of %s failed", n)
                 r["error"] = str(e) or type(e).__name__
+            finally:
+                sensors.end_clients()
             out.append(r)
             self._msg(gcmd, sensors.sentence(r))
         periods = sorted({round(st["electrical_period_mm"], 4)
@@ -544,7 +547,23 @@ class MotionCal:
         if getattr(self, "migrated", None):
             self.web.note(self.migrated)
             self.migrated = None
+        self._old_tower_file()
         self._install_check()
+
+    def _old_tower_file(self):
+        """0.42.2: a shaper tower file of an earlier version is renamed
+        before anybody can print it again (tower_print.set_aside_old_file)."""
+        try:
+            from motioncal import tower_print
+            path = (self.settings.get("virtual_sdcard") or {}).get("path")
+            text = tower_print.set_aside_old_file(
+                os.path.expanduser(str(path)) if path else None, self.data_dir)
+            if text:
+                logging.info("motioncal: %s", text)
+                self.web.note(text)
+                self.gcode.respond_info("MotionCal: " + text)
+        except Exception:
+            logging.exception("MotionCal: old tower file not checked")
 
     def _install_check(self):
         """After an update through Moonraker install.sh has not run. When
@@ -1562,7 +1581,55 @@ class MotionCal:
         finally:
             self.travel_speed = configured
 
+    # -- free memory (0.42.2) ------------------------------------------------------
+    def _sweep_seconds(self, gcmd):
+        try:
+            return ((gcmd.get_float("FREQ_END", self.fmax)
+                     - gcmd.get_float("FREQ_START", self.fmin))
+                    / gcmd.get_float("HZ_PER_SEC", self.hz_per_sec))
+        except Exception:
+            return 130.         # a wrong value is refused by the test itself
+
+    def _check_memory(self, gcmd, tests):
+        """Refuse a test that this computer has not enough free memory for,
+        before anything moves: running out ends in the system killing
+        Klipper in the middle of the test. A little above that, a warning."""
+        short = None
+        try:
+            if self._inline_work():
+                return
+            sweep_s, need, count = self._sweep_seconds(gcmd), 0., 1
+            for t in tests:
+                try:
+                    n = 1 if t == "phase" else len(self._chips(
+                        gcmd, t[-1] if t.startswith("shaper_") else None))
+                except Exception:
+                    n = 1               # said by the test itself
+                mb = memory.need_mb(t, n, sweep_s)
+                if mb > need:
+                    need, count = mb, n
+            free = memory.available_mb() if need else None
+            if free is not None and free < need + memory.WARN_MB:
+                # what this process holds without using it comes first
+                self._memory_back()
+                free = memory.available_mb()
+            state, text = memory.verdict(free, need, count)
+            if state == "short":
+                short = text
+            elif text:
+                self._msg(gcmd, "warning: " + text)
+        except Exception:
+            logging.exception("MotionCal: free memory could not be checked")
+        if short:
+            raise gcmd.error("MotionCal: " + short)
+
+    def _memory_back(self):
+        """Freed memory back to the system, in the worker thread."""
+        if not self._inline_work():
+            self.offload(memory.give_back)
+
     def _execute_run(self, gcmd, tests, extra=None):
+        self._check_memory(gcmd, tests)
         run_dir, meta = self._new_run(tests, gcmd)
         if extra:
             meta["warnings"].extend(extra.get("warnings", []))
@@ -1582,6 +1649,7 @@ class MotionCal:
                 self._watch_stop(gcmd, meta)
             if stopped:
                 result = "stopped from the dashboard; analysing what was recorded"
+            self._memory_back()     # the analysis needs it now
             meta["finished"] = time.time()
             self._save_meta(run_dir, meta)
             self.web.set_span(.97, 1.)
@@ -1722,6 +1790,7 @@ class MotionCal:
                 raise gcmd.error("MotionCal: %s" % e)
             raise
         finally:
+            sensors.end_clients()
             self._restore_limits(saved)
             if shaping_off:
                 self._toolhead().wait_moves()
@@ -1841,7 +1910,7 @@ class MotionCal:
         self._msg(gcmd, "accelerometer check (hold still 1 s, then short X and Y "
                   "moves)")
         th.dwell(.3)
-        clients = [(n, o.start_internal_client()) for n, o in chips]
+        clients = [(n, sensors.start_client(o)) for n, o in chips]
         th.dwell(1.0)
         for _, c in clients:
             c.finish_measurements()
@@ -1850,7 +1919,7 @@ class MotionCal:
         self._set_limits(min(vmax, 150.), accel)
         th.dwell(.2)
         t0 = th.get_last_move_time()
-        clients = [(n, o.start_internal_client()) for n, o in chips]
+        clients = [(n, sensors.start_client(o)) for n, o in chips]
         th.dwell(.2)
         for axis in (0, 1):
             for _ in range(3):
@@ -1897,7 +1966,7 @@ class MotionCal:
         try:
             self._set_limits(min(vmax, max(100., xy_speed)), accel)
             th.wait_moves()
-            clients = [(n, o.start_internal_client()) for n, o in chips]
+            clients = [(n, sensors.start_client(o)) for n, o in chips]
             th.dwell(.6)
             plan = {}
             for ax, i, dist, speed in (("x", 0, 20., xy_speed),
@@ -1983,7 +2052,7 @@ class MotionCal:
                     self._set_limits(vmax, min(accel, 5000.))
                     self._move(center, self.travel_speed)
                     th.wait_moves()
-                    clients = [(n, o.start_internal_client()) for n, o in chips]
+                    clients = [(n, sensors.start_client(o)) for n, o in chips]
                     t_start = th.get_last_move_time()
                     th.dwell(.1)
                     segs = []
@@ -2037,7 +2106,7 @@ class MotionCal:
                         # held Klipper up for 0.3 to 2.1 s per direction)
                         s = self.offload(_samples, c)
                         recs.append({"chip": n, "angle": ang, "arm": arm,
-                                     "t": s[:, 0] if len(s) else np.zeros(0),
+                                     "t": s[:, 0].copy(),
                                      "xyz": (s[:, 1:4] if len(s) else
                                              np.zeros((0, 3))).astype(np.float32),
                                      "segs": [x for x in segs if "cruise" in x]})
@@ -2057,6 +2126,9 @@ class MotionCal:
                 {"t": r["t"], "xyz": r["xyz"]},
                 {"chip": r["chip"], "angle": r["angle"], "arm": r["arm"],
                  "segs": r["segs"], "kinematics": kin, "accel": accel})
+        # (0.42.2: kept until here on purpose. Written direction by direction
+        # the toolhead stood still for seconds each time; a recording is
+        # 3 MB by now.)
 
     # -- shaper / belt sweeps --------------------------------------------------------
     def sweep_defaults(self):
@@ -2340,6 +2412,12 @@ class MotionCal:
                              % (prefix, axis, _safe(n),
                                 "_r%d" % repeat if repeat > 1 else "")),
                 {"t": s[:, 0], "xyz": s[:, 1:4].astype(np.float32)}, info))
+            # stored: neither recording of this sensor is needed any more
+            del s
+            for k in (k1, again.get(n)):
+                if k is not None:
+                    k["s"] = None
+        self._memory_back()
 
     def _sweep_take(self, gcmd, run_dir, center, axis, repeat, sp, segs,
                     summary, chips, label, again=False):
@@ -2359,7 +2437,7 @@ class MotionCal:
         paused = eng.pause_fine() if eng is not None else []
         put_back = lambda: None
         try:
-            clients = [(n, o.start_internal_client()) for n, o in chips]
+            clients = [(n, sensors.start_client(o)) for n, o in chips]
             # for the service's live drawing of this sweep
             self.recording = {"id": "%s-%s-%d%s" % (os.path.basename(run_dir),
                                                     axis, repeat,
@@ -2568,7 +2646,7 @@ class MotionCal:
             self._set_limits(vmax, min(accel, 5000.))
             self._move(p0, self.travel_speed)
             th.dwell(SETTLE)
-            clients = [(n, o.start_internal_client()) for n, o in chips]
+            clients = [(n, sensors.start_client(o)) for n, o in chips]
             th.dwell(.1)
             self._set_limits(vmax, accel)
             self._move(p1, v * un)
@@ -2592,7 +2670,7 @@ class MotionCal:
                     for j in range(i0, min(i0 + 4000, len(s))):
                         mcu[j] = stepper.get_past_mcu_position(times[j])
                     self.settle(0.05)
-                recs[n]["t"].append(s[:, 0])
+                recs[n]["t"].append(s[:, 0].copy())
                 recs[n]["xyz"].append(s[:, 1:4].astype(np.float32))
                 recs[n]["mcu"].append(mcu)
             gcmd.respond_info("MotionCal: %s %g mm/s done (%d/%d)"
@@ -2626,6 +2704,7 @@ class MotionCal:
         if self.phase.engine is None:
             raise gcmd.error("MotionCal: phase correction unavailable: %s"
                              % (self.phase.error or "disabled in config"))
+        self._check_memory(gcmd, ["phase"])
         from motioncal.phase import report as phase_report
         from motioncal.phase import runner as phase_runner
         from motioncal import webapi
@@ -2665,6 +2744,7 @@ class MotionCal:
                 raise
             raise gcmd.error("MotionCal: %s" % e)
         finally:
+            sensors.end_clients()
             self.web.end(outcome, meta["run_id"])
             self._restore_limits(saved)
             meta["finished"] = time.time()
@@ -2685,6 +2765,7 @@ class MotionCal:
                     f.write(html)
                 return runs.bundle(run_dir, reports)
             z = self.offload(write_up)
+            self._memory_back()
             self._msg(gcmd, "Report: %s\nShare this file (all raw data): %s"
                       % (rep, z))
         return meta["run_id"], results
@@ -2955,6 +3036,9 @@ class MotionCal:
         return exp_extruder.info(self)
 
     # -- shaper comparison tower (0.40.1, motioncal/tower_print.py) -------------
+    help_MOTIONCAL_TOWER_PREPARE = (
+        "Written into MotionCal's shaper tower print: holds speed and "
+        "acceleration down while the start lines run")
     help_MOTIONCAL_TOWER_BEGIN = (
         "Written into MotionCal's shaper tower print: remembers the input "
         "shaper, pressure advance and limits, then sets pressure advance 0, "
@@ -2962,15 +3046,24 @@ class MotionCal:
     help_MOTIONCAL_TOWER_END = (
         "Puts back what MOTIONCAL_TOWER_BEGIN remembered (also done when the "
         "tower print is cancelled or fails)")
+    help_MOTIONCAL_TOWER_FINISH = (
+        "Written into MotionCal's shaper tower print as its last line: gives "
+        "back the limits held down while the end lines ran")
     help_MOTIONCAL_TOWER_USE = (
         "Use the shapers of the tower bands that looked best: X=<band 1-3> "
         "Y=<band 1-3>. Goes onto the waiting list; SAVE=1 saves now")
+
+    def cmd_MOTIONCAL_TOWER_PREPARE(self, gcmd):
+        self.tower.prepare(gcmd)
 
     def cmd_MOTIONCAL_TOWER_BEGIN(self, gcmd):
         self.tower.begin(gcmd)
 
     def cmd_MOTIONCAL_TOWER_END(self, gcmd):
         self.tower.end(gcmd)
+
+    def cmd_MOTIONCAL_TOWER_FINISH(self, gcmd):
+        self.tower.finish(gcmd)
 
     def cmd_MOTIONCAL_TOWER_USE(self, gcmd):
         from motioncal import tower_print
@@ -3100,6 +3193,7 @@ class MotionCal:
         if self.phase.engine is None:
             raise gcmd.error("MotionCal: phase correction unavailable: %s"
                              % (self.phase.error or "disabled in config"))
+        self._check_memory(gcmd, list(tests) + ["phase"])
         first = [t for t in ("drivers", "accel", "axes") if t in tests]
         rest = ["drivers"] + [t for t in tests if t not in first]
         parts = (["accelerometer and axes"] if first else []) + [
@@ -3240,7 +3334,7 @@ samples_array = sensors.samples_array
 
 
 def _samples(client):
-    return sensors.read_samples(client)
+    return sensors.take_samples(client)
 
 
 def _safe(name):

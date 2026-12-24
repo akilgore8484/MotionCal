@@ -67,6 +67,17 @@ PROBE_SAME = 0.03
 PROBE_OTHER = 0.10
 CACHE_CURVES = 400          # response curves kept on disk (about 3 MB)
 CACHE_SCALARS = 40000       # max_accel / smoothing values kept on disk
+# Response curves held in memory at once, the least recently used go first
+# (0.42.2; before, all of them: 36 000 curves, 41 MB, for one input shaper run
+# on stock Klipper). Measured on recorded runs: stock Klipper asks for a
+# curve again in 24 of 35 902 cases (15 of them one of the last 400), so there
+# is nothing to lose there. Kalico bleeding edge does in 540 of 954, and in a
+# bed map of 21 recordings in 15 147 of 15 246, always one of the last 400.
+# 1000 = the 400 from the file and all that a run of four recordings adds on
+# Kalico bleeding edge (414), so that neither pushes the other out. It must
+# not be under CACHE_CURVES: then the file gets the same curves as without a
+# limit.
+CURVES_HELD = 1000
 
 
 def _key(o):
@@ -95,13 +106,22 @@ class FitCache:
     code, kept between analyses: one file per version of that code (the
     file name carries a hash of shaper_calibrate.py and shaper_defs.py, so
     updating Klipper or Kalico starts a fresh one). Losing the file only
-    costs time."""
+    costs time. In memory: at most CURVES_HELD curves. The single numbers
+    are all kept: they are small, and an analysis asks for them again in
+    the order it made them, so a limit there would lose every one of them
+    just before its turn."""
 
     def __init__(self, cache_dir, code_id):
         self.path = (os.path.join(cache_dir, "fit_%s.npz" % code_id[:16])
                      if cache_dir else None)
         self.curves, self.scalars, self.dirty = {}, {}, False
-        if self.path and os.path.exists(self.path):
+        self.unread = bool(self.path)
+
+    def _read(self):
+        """The file, when the first value is asked for (0.42.2): a run
+        without an input shaper recording never needs its 12 MB."""
+        self.unread = False
+        if os.path.exists(self.path):
             try:
                 with np.load(self.path, allow_pickle=False) as z:
                     self.scalars = dict(zip(z["sk"].tolist(), z["sv"].tolist()))
@@ -111,6 +131,8 @@ class FitCache:
                 self.curves, self.scalars = {}, {}
 
     def get(self, d, is_curve):
+        if self.unread:
+            self._read()
         store = self.curves if is_curve else self.scalars
         if d not in store:
             return _MISSING
@@ -119,8 +141,12 @@ class FitCache:
         return np.array(v) if is_curve else v
 
     def put(self, d, v):
+        if self.unread:
+            self._read()
         if isinstance(v, np.ndarray) and v.ndim == 1 and v.dtype.kind == "f":
             self.curves[d] = np.array(v)
+            while len(self.curves) > CURVES_HELD:       # 0.42.2
+                del self.curves[next(iter(self.curves))]
         elif isinstance(v, (float, int, np.floating, np.integer)) \
                 and not isinstance(v, bool):
             self.scalars[d] = float(v)
@@ -163,6 +189,34 @@ def _max_accel_memo(cache):
             return v
         return g
     return make
+
+
+def table(t, xyz):
+    """A recording as the firmware's spectrum code takes it: one row per
+    sample, time and the three axes. A copy: the caller can let go of its own
+    arrays before the spectrum is made (0.42.2)."""
+    xyz = np.asarray(xyz)
+    data = np.empty((len(xyz), 1 + xyz.shape[1]))
+    data[:, 0] = t
+    data[:, 1:] = xyz
+    return data
+
+
+def _standing_in(real, f):
+    """f in place of the firmware's result type, for code that asks the type
+    what it holds."""
+    if hasattr(real, "_fields"):
+        f._fields = real._fields
+    return f
+
+
+def _without_curve(r):
+    """A firmware result without its response curve (0.42.2): the search
+    makes thousands of them, and only their figures are used."""
+    try:
+        return r._replace(vals=None)
+    except (AttributeError, TypeError, ValueError):
+        return r            # no named tuple, or one without curves
 
 
 class KlipperFit:
@@ -388,7 +442,10 @@ class KlipperFit:
 
     # -- calls -------------------------------------------------------------
     def psd(self, t, xyz, name="data"):
-        data = np.column_stack([np.asarray(t, float), np.asarray(xyz, float)])
+        return self.psd_of(table(t, xyz), name)
+
+    def psd_of(self, data, name="data"):
+        """The firmware's spectrum of a recording from `table`."""
         cd = (self.cal.calc_freq_response(name, data) if self._psd_named
               else self.cal.calc_freq_response(data))
         if cd is None:
@@ -433,23 +490,52 @@ class KlipperFit:
 
     def scan(self, cd, shapers, damping, scv, shaper_freqs, max_freq):
         """find_best_shaper, plus the result at every frequency it tried:
-        (pick, [each type's pick], {type: [results, highest frequency first]})."""
+        (pick, [each type's pick], {type: [results, highest frequency first]}).
+        The results come without their response curves (`vals` is None,
+        0.42.2): nothing here reads them, and over a whole search they were
+        a fifth of the memory the analysis needed at its peak."""
         curves = {}
+
+        def lean(best, picks):
+            """The firmware's picks as the same objects as in `curves`."""
+            def same(p):
+                for r in curves.get(getattr(p, "name", None)) or []:
+                    if r.freq == p.freq:
+                        return r
+                return p
+            return same(best), [same(p) for p in picks], curves
         kw = dict(shapers=shapers, damping_ratio=damping, scv=scv,
                   shaper_freqs=shaper_freqs, max_freq=max_freq)
         if not self.by_cfg:
             orig = self.cal.fit_shaper
+            real = self.cal_mod.CalibrationResult
+            last = [None, None]         # the frequency bins, as bytes and array
+
+            def one_copy(*args, **kwargs):
+                # every result of a search has the same frequency bins, each
+                # with a copy of its own: they get one between them, which
+                # cannot be written to (0.42.2)
+                fb = kwargs.get("freq_bins")
+                if isinstance(fb, np.ndarray):
+                    raw = (fb.dtype.str, fb.shape, fb.tobytes())
+                    if raw != last[0]:
+                        last[:] = raw, fb.copy()
+                        last[1].flags.writeable = False
+                    kwargs["freq_bins"] = last[1]
+                return real(*args, **kwargs)
 
             def keep(name, *args):
                 r = orig(name, *args)
-                curves[name] = r[1:]
+                curves[name] = [_without_curve(x) for x in r[1:]]
                 return r
             self.cal.fit_shaper = keep
+            self.cal_mod.CalibrationResult = _standing_in(real, one_copy)
             try:
                 best, picks = self.cal.find_best_shaper(cd, **kw)
             finally:
                 del self.cal.fit_shaper
-            return best, picks, curves
+                self.cal_mod.CalibrationResult = real
+            return lean(best, picks)
         # Kalico hands back only each type's pick. Every result it builds on
         # the way goes through its CalibrationResult: note them as they are made.
         made = []
@@ -457,16 +543,16 @@ class KlipperFit:
 
         def noting(*args, **kwargs):
             r = real(*args, **kwargs)
-            made.append(r)
+            made.append(_without_curve(r))
             return r
-        self.cal_mod.CalibrationResult = noting
+        self.cal_mod.CalibrationResult = _standing_in(real, noting)
         try:
             best, picks = self.cal.find_best_shaper(cd, **kw)
         finally:
             self.cal_mod.CalibrationResult = real
         for r in made:
             curves.setdefault(r.name, []).append(r)
-        return best, picks, curves
+        return lean(best, picks)
 
     def ratio(self, name, freq, dr, freqs):
         """Vibration left by a shaper at each frequency, for one damping."""
