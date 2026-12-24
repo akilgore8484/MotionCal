@@ -42,7 +42,7 @@
 </ul>
 
 <h2 id="first">A first calibration</h2>
-<p>Phase correction comes before input shaping, because it changes the vibration the shaper is fitted on. The order:</p>
+<p>Phase correction comes first: it smooths out the motors, so every test after it measures the printer the way it will print. The order:</p>
 <ol class="steplist">
   <li><b>Home and check the sensors</b><p>On the Overview, press <b>Home</b>, then <b>Sensor check</b>. Every accelerometer should answer.</p></li>
   <li><b>Axes map</b><p>If it says the sensor&rsquo;s <code>axes_map</code> is wrong, correct that line in <code>printer.cfg</code> first.</p></li>
