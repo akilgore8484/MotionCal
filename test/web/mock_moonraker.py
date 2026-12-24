@@ -5,6 +5,7 @@ import json, os, re, sys, threading, time, urllib.parse
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 from motioncal import webapi                      # noqa: E402
+from motioncal import __version__ as VERSION      # noqa: E402
 from motioncal.phase.tables import ProfileStore   # noqa: E402
 
 CONFIG = sys.argv[1]
@@ -355,7 +356,7 @@ class Gcode:
 
 
 class ML:
-    version = os.environ.get("MOCK_VERSION", "0.6.0-mock")
+    version = os.environ.get("MOCK_VERSION", VERSION)
     def __init__(self):
         self.printer = Printer(); self.reactor = Reactor(); self.data_dir = DATA
         self.phase = Phase(); self.gcode = Gcode(self)

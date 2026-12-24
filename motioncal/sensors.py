@@ -70,6 +70,19 @@ class PackedBatches(list):
     def append(self, msg):
         list.append(self, _packed(msg))
 
+    # Klipper's clients add one batch at a time. The Beacon's adds a list of
+    # them (0.42.3): until then its recordings stayed unpacked.
+    def extend(self, msgs):
+        for m in msgs:
+            self.append(m)
+
+    def __iadd__(self, msgs):
+        self.extend(msgs)
+        return self
+
+    def insert(self, i, msg):
+        list.insert(self, i, _packed(msg))
+
     def let_go(self):
         """Drop the samples once they are read. The first and the last of
         each batch stay, and the driver's counters: `counted` needs them."""

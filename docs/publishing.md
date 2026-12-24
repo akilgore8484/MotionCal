@@ -22,7 +22,7 @@ branch** as an update, the moment it is there. Three rules follow:
 
 The version number Moonraker shows comes from **git tags**. A tag is a name
 attached to one commit. Moonraker reads tags of the form `v` + the version:
-`v0.42.2`. Every release gets exactly one such tag. Without tags Moonraker
+`v0.42.3`. Every release gets exactly one such tag. Without tags Moonraker
 still updates but shows an invented version (`v0.0.0-...`), and Moonraker's
 documentation warns that a web interface may then switch its update button
 off.
@@ -109,14 +109,14 @@ The line must start with `100755`. If it starts with `100644`, users get
 as in `motioncal/__init__.py`:
 
 ```
-git commit -m "MotionCal 0.42.2"
-git tag v0.42.2
+git commit -m "MotionCal 0.42.3"
+git tag v0.42.3
 ```
 
 **4. Publish, in one go:**
 
 ```
-git push origin main v0.42.2
+git push origin main v0.42.3
 ```
 
 That sends the commit and its tag together.
@@ -124,7 +124,7 @@ That sends the commit and its tag together.
 **5. Check.**
 
 * On https://github.com/akilgore8484/MotionCal the files and the new README
-  are shown, and "Tags" lists `v0.42.2`.
+  are shown, and "Tags" lists `v0.42.3`.
 * On a printer with a git install: in Mainsail, Machine page, Update Manager,
   press the refresh button. **motioncal** shows the new version as
   available. Update it there and check that MotionCal starts
@@ -139,7 +139,7 @@ That sends the commit and its tag together.
   gets the next version number.
 * **Do not rename the repository, the branch `main`, or your GitHub user
   name.** The address is written into every user's `moonraker.conf`.
-* **Version numbers only go up**, in the form `v0.42.2`: `v`, then numbers
+* **Version numbers only go up**, in the form `v0.42.3`: `v`, then numbers
   separated by dots.
 * **Nothing the running program writes may land in the repository's
   folder.** MotionCal keeps its data in `~/printer_data/config/MotionCal`

@@ -120,6 +120,33 @@ class Packed(unittest.TestCase):
                 if hasattr(old, "has_valid_samples"):
                     self.assertTrue(new.has_valid_samples())
 
+    def test_a_list_of_batches_is_packed_too(self):
+        """The Beacon's client adds a list of batches (0.42.3)."""
+        def handle(self, msgs):         # as its _handle_data does
+            self.msgs.extend(msgs)
+
+        def batch(k):
+            return {"data": [(k + i / 320., 1., 2., 3. + i)
+                             for i in range(320)], "errors": k, "overflows": 0}
+        want = [batch(k) for k in range(40)]
+        for how in (handle, lambda s, m: s.msgs.__iadd__(m),
+                    lambda s, m: [s.msgs.insert(len(s.msgs), x) for x in m]):
+            chip = Chip(LikeKlipper)
+            c = sensors.start_client(chip)
+            c.request_start_time, c.request_end_time = 0., 1e9
+            shared = [batch(k) for k in range(40)]
+            for k in range(0, 40, 4):
+                how(c, shared[k:k + 4])
+            self.assertIsInstance(c.msgs, sensors.PackedBatches)
+            self.assertEqual(len(c.msgs), 40)
+            for m in c.msgs:
+                self.assertIsInstance(m["data"], np.ndarray)
+            self.assertEqual(shared, want)      # other clients' messages
+            self.assertEqual(sensors.read_samples(c).tolist(),
+                             [list(s) for m in want for s in m["data"]])
+            self.assertEqual([m["errors"] for m in c.msgs], list(range(40)))
+        sensors.end_clients()
+
     def test_writing_a_file_still_works(self):
         for root, helper in firmware_helpers():
             with self.subTest(root), tempfile.TemporaryDirectory() as d:

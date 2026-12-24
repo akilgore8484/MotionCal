@@ -381,6 +381,7 @@ iframe.rep{width:100%;height:75vh;border:1px solid var(--line);border-radius:8px
 <nav id="tabs"></nav>
 <main>
   <div id="banner" class="banner hidden"></div>
+  <div id="oldPage" class="banner hidden"><span id="oldPageMsg"></span> <button type="button" class="b" id="oldPageGo">Load the new page</button></div>
 <div id="pendBar" class="hidden"></div>
 <div id="shResult" class="hidden"></div>
 <div id="cfgResult" class="hidden"></div>
@@ -645,6 +646,7 @@ async function poll(){const my=++pollSeq;pollBusy=true;
     printer=r.status||{};S=printer.motioncal||null;
     $("conn").textContent=!S?"MotionCal not loaded":ready()?"Klipper ready":(printer.webhooks?printer.webhooks.state:"?");
     $("conn").className="pill "+(!S?"bad":ready()?"ok":"warn");
+    pageCheck();
     if(S){$("ver").textContent="version "+S.version;
       const f=(S.last&&S.last.finished)||0;if(lastFinished===null)lastFinished=f;else if(f!==lastFinished){lastFinished=f;cache={};showNewest();loadAll().then(()=>offerShaper(S.last&&S.last.run,true))}}
     banner();if(statTab())renderStatus();
@@ -658,6 +660,38 @@ async function poll(){const my=++pollSeq;pollBusy=true;
     wentOffline(why)}
 }
 let flashUntil=0;
+/* A browser can go on showing a page it kept from before an update: the web server says nothing about
+   how long a page is good for. The version at the top is the printer's, so nothing gives it away. The
+   page therefore knows its own version (the same as motioncal/__init__.py; a test compares them) and
+   asks the web server for its copy when the two differ (0.42.3). Only when that copy is the printer's
+   version is it loaded: by itself while nothing is open or typed in, otherwise with the button.
+   Klipper names its version while it still starts, and MotionCal copies the page only once Klipper is
+   ready: so nothing is asked before that, and one old answer is not reported yet. No answer says nothing. */
+const PAGE_VERSION="0.42.3";
+let pageTouched=false,pageAsked=0,pageAsking=false,pageServer="",pageMiss=0,pageFor="";
+["input","change"].forEach(n=>document.addEventListener(n,()=>{pageTouched=true},true));
+const pageUrl=()=>location.pathname+location.search;
+/* the version of a page's text; pages before 0.42.3 do not name theirs ("old") */
+const pageVer=t=>(t.match(/const PAGE_VERSION="([\w.]+)"/)||[])[1]||(t.slice(0,300).includes("MotionCal dashboard")?"old":"");
+const beforePageVer=v=>{const n=v.split(".").map(Number);return n[0]===0&&(n[1]<42||n[1]===42&&n[2]<3)};
+async function pageCheck(){const v=S&&S.version?String(S.version):"",box=$("oldPage");
+  if(!v)return;
+  if(v!==pageFor){pageFor=v;pageServer="";pageMiss=0;pageAsked=0}
+  if(v===PAGE_VERSION){box.classList.add("hidden");return}
+  if(!ready())return;
+  const is=()=>pageServer===v||(pageServer==="old"&&beforePageVer(v));
+  if(!is()&&!pageAsking&&Date.now()-pageAsked>(pageMiss<3?3000:60000)){pageAsking=true;let t=null;
+    try{const q=await fetch(pageUrl(),{cache:"reload"});if(q.ok)t=await q.text()}catch(e){}
+    pageAsking=false;if(v!==pageFor)return;
+    pageAsked=Date.now();if(t!==null){pageServer=pageVer(t);if(!is())pageMiss++}}
+  if(!S||String(S.version)!==v)return;
+  const there=is();if(!there&&pageMiss<2)return;
+  if(there&&!pageTouched&&!document.querySelector("dialog[open]")){let done="";try{done=sessionStorage.getItem("motioncal.newPage")||"";sessionStorage.setItem("motioncal.newPage",v)}catch(e){done=v}
+    if(done!==v){location.reload();return}}
+  $("oldPageMsg").textContent=there?`This page is from MotionCal ${PAGE_VERSION}; the printer runs ${v}.`:
+    `This page is from MotionCal ${PAGE_VERSION}; the printer runs ${v}, but its web server still has another page. MotionCal copies its page there when Klipper starts: restart Klipper. If this message stays, click the version at the top; the notes there say why.`;
+  $("oldPageGo").classList.toggle("hidden",!there);box.classList.remove("hidden")}
+$("oldPageGo").onclick=()=>location.reload();
 function banner(){const down=printer.webhooks&&["shutdown","error"].includes(printer.webhooks.state);
   $("recover").classList.toggle("hidden",!down);if(down)$("recoverMsg").textContent=printer.webhooks.state_message||"";
   if(Date.now()<flashUntil)return;const b=$("banner");let m="";
@@ -1769,7 +1803,7 @@ function openReport(url){pendingReport=url;showTab("history")}
 /* What the Settings tab used to show besides the phase options (those are now asked in the
    phase tests' own start dialogs): where this page is installed. */
 function showAbout(){const d=(S&&S.dashboard)||{};
-  $("aboutBody").innerHTML=kv([["Version",esc((S&&S.version)||"–")],["This page is installed at",esc((d.installed||[]).join(", ")||"–")],["Notes",esc((d.notes||[]).join("; ")||"none")],
+  $("aboutBody").innerHTML=kv([["Version",esc((S&&S.version)||"–")],["This page",esc(PAGE_VERSION)],["This page is installed at",esc((d.installed||[]).join(", ")||"–")],["Notes",esc((d.notes||[]).join("; ")||"none")],
     ["Results folder","MotionCal, in the printer's config folder"]])+
    `<p class="small muted">MotionCal copies this page into the web interface at every Klipper start, so it comes back by itself after a Mainsail or Fluidd update. Each test asks for its options when it starts and remembers them.</p>`;
   $("about").showModal()}

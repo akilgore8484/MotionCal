@@ -5,6 +5,24 @@ MotionCal's README up to 0.40.2. For what MotionCal is and how to install it
 see [README.md](../README.md), [install.md](install.md) and
 [commands.md](commands.md).
 
+# MotionCal 0.42.3
+
+**After updating:** reload the dashboard once with Ctrl+F5 (Cmd+Shift+R on a
+Mac), in every browser you use it with. From this version on the page looks
+after that by itself.
+
+## Changes in 0.42.3
+
+* **The dashboard notices when the browser shows an old page.** After an update
+  a browser could go on showing the page it had kept, with the new version
+  number at the top. The page now compares its own version with the printer's
+  and loads the new one by itself. With something typed in it shows a notice
+  with a button instead, so nothing is lost. The window behind the version
+  number names both versions.
+* **Corrected: recordings from a Beacon took as much memory as before 0.42.2.**
+  A sweep from a real Beacon now holds 13 MB instead of 86. The samples are
+  the same.
+
 # MotionCal 0.42.2
 
 **After updating:** set the shaper tower up once more before you print one. The

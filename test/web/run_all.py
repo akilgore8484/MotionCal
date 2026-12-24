@@ -87,6 +87,8 @@ UNITS = (
        U("mock", [T("tips_view", args=("{data}",))]),
        # 0.42.1: a Pulse run without a recommendation for Y; the words about Sweep and Pulse; writes its own run into the copy
        U("mock", [T("untrusted_view", args=("{data}",))]),
+       # 0.42.3: a page the browser kept from an earlier version notices it and loads the new one
+       U("mock", [T("old_page")]),
        U("mock2", [T("phase_view", args=("{data}",))]),
        # 0.41.0: the headline's range, a harmonic made worse, points measured twice; and results
        # without those fields; writes its own runs into the copy
