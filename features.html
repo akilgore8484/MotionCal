@@ -54,7 +54,7 @@
       <li><b>Calibrate</b> measures each harmonic at each speed and keeps a correction only where it is measurable, repeatable and helps.</li>
       <li><b>Verify</b> is the independent check: the correction off and on, interleaved in random order, three repeats.</li>
       <li>A table is tied to the driver setup it was measured with. If the chopper settings or CoolStep change, it switches itself off (&ldquo;held back&rdquo;) until you calibrate again.</li>
-      <li>Replaces klipper-phase-correction; the two cannot run together.</li>
+      <li>Replaces klipper-phase-correction, if you have it installed. The two cannot run together.</li>
     </ul>
     <p class="cmd"><code>MOTIONCAL_PHASE_CALIBRATE</code> <code>MOTIONCAL_PHASE_VERIFY</code> <code>MOTIONCAL_PHASE</code></p>
   </div>
@@ -72,6 +72,7 @@
     <p>The resonance test you know, with more to read. MotionCal records each axis, shows the spectrum with its peaks, and lists the shapers worth considering: Klipper&rsquo;s own choice, the best one at your acceleration, and the best fit of each shaper type, with vibration left, smoothing and the acceleration each allows.</p>
     <ul>
       <li>The fit itself is the installed Klipper&rsquo;s, so the numbers match what Klipper would choose.</li>
+      <li>Tests in Sweep by default, so an axis with some drag cannot hide its resonance. Pulse is there for troubleshooting: <a href="guide.html#modes">which one to use</a>.</li>
       <li>Click a row to see what that shaper leaves of the measured curve.</li>
       <li>Notes on the damping and the shape of the peaks point at loose parts or a rocking table.</li>
       <li>Compare any run with an earlier one on the same chart.</li>
@@ -94,16 +95,18 @@
     </ul>
     <p class="cmd"><code>MOTIONCAL_TOWER_USE X=2 Y=1</code></p>
   </div>
-  <div class="stack">
-    <figure class="shot"><div class="frame"><img src="assets/img/tower-photo.webp" width="1200" height="917" alt="A printed shaper tower." loading="lazy"></div>
-    <figcaption><span class="tag">Real print</span>A shaper tower printed from MotionCal&rsquo;s file.</figcaption></figure>
-    <figure class="shot"><div class="frame"><img src="assets/img/tower-setup.webp" width="900" height="920" alt="The tower setup dialog: material, nozzle and filament, wall speed, acceleration, bed area and start and end lines." loading="lazy"></div>
-    <figcaption><span class="tag ex">Example data</span>The setup dialog, filled in from the configuration.</figcaption></figure>
-  </div>
+  <figure class="shot"><div class="frame"><img src="assets/img/tower-setup.webp" width="900" height="920" alt="The tower setup dialog: material, nozzle and filament, wall speed, acceleration, bed area and start and end lines." loading="lazy"></div>
+  <figcaption><span class="tag ex">Example data</span>The setup dialog, filled in from the configuration.</figcaption></figure>
   <figure class="shot wide">
       <div class="frame"><img src="assets/img/tower-diagram.webp" width="2000" height="1147" alt="Drawing of the ringing tower from the front and back: a reference band from 0 to 6 mm with no shaper, then bands I (6 to 24 mm), II (24 to 42 mm) and III (42 to 60 mm), each printed with a different input shaper and marked with one, two or three ticks on the back faces." loading="lazy"></div>
       <figcaption>Drawn from Klipper&rsquo;s ringing tower model; band heights as MotionCal prints them.</figcaption>
     </figure>
+  <div class="duo">
+    <figure class="shot"><div class="frame"><img src="assets/img/tower-print.webp" width="1400" height="760" alt="A printed shaper tower in dark grey filament on a desk, lit from the left; faint ripples show on its wall below and above a smooth middle band." loading="lazy"></div>
+    <figcaption><span class="tag">Real print</span>A shaper tower printed from MotionCal&rsquo;s file on a CoreXY printer at 8000 mm/s&sup2;.</figcaption></figure>
+    <figure class="shot"><div class="frame"><img src="assets/img/tower-bands.webp" width="1600" height="900" alt="The same tower wall with the contrast raised and the bands labelled: ripples after each notch in the bottom 6 mm without a shaper and in bands I and III, and a smooth band II between 24 and 42 mm." loading="lazy"></div>
+    <figcaption><span class="tag">Real print</span>The same wall straightened, with the contrast raised. Band II (MZV) is smooth. ZV in band I and 3HUMP_EI in band III, at the frequencies used for this print, still ring almost like the band without a shaper.</figcaption></figure>
+  </div>
 </div>
 
 <div class="feat" id="belts">
@@ -114,7 +117,7 @@
       <li>A similarity score, the imbalance between the paths, and a health rating.</li>
       <li>The matching peaks of both belts in a table, with the difference in frequency and height.</li>
       <li>A cross-belt plot: belts that respond alike stay on the dashed line.</li>
-      <li>A belt tension calculator: pluck a span, read the note with a phone app, get the tension.</li>
+      <li>A belt tension calculator: pluck a span, read the note with a phone app, get the tension. Or let the accelerometer read the note: <b>Belt pluck</b> on the <a href="#live">Live view</a> tab listens for 8 seconds and works out the tension.</li>
     </ul>
     <p class="cmd"><code>MOTIONCAL_TEST_BELTS</code></p>
   </div>
@@ -143,12 +146,13 @@
     <p>For an axis that already homes without a switch. MotionCal moves the toolhead toward the end of travel again and again, stopping at most a few millimetres past it, with the stall sensitivity set to different values. It records where each move stopped: too early (a false trigger), at the end, late, or not at all.</p>
     <ul>
       <li>Searches for both edges of the working window, then repeats the edges and the recommended value to make sure they hold.</li>
+      <li>You choose where the other axis stands, so an axis is tuned the way your printer homes it.</li>
       <li>Recommends the value with the most room on both sides and grades the window narrow, moderate or comfortable.</li>
       <li>When only one value works, says so plainly, and compares it with the value you had.</li>
       <li>Reads TMC Autotune, a homing macro that changes the current, CoolStep and the homing speed, and warns when any of them affects the result.</li>
       <li><b>Use</b> writes the value where it will stick, including the <code>[autotune_tmc]</code> section when TMC Autotune sets it at every start.</li>
     </ul>
-    <p>Works with TMC2209 (SGTHRS) and TMC5160, TMC2130 and TMC2240 (SGT), on CoreXY and Cartesian printers. Run on real printers with TMC2209, TMC2240 and TMC5160; not yet on a TMC2130.</p>
+    <p>Works with TMC2209 (SGTHRS) and TMC5160, TMC2130 and TMC2240 (SGT), on CoreXY and Cartesian printers. Developed on printers with TMC2209, TMC2240 and TMC5160.</p>
     <p class="cmd"><code>MOTIONCAL_TUNE_HOMING AXIS=X CONFIRM=1</code></p>
   </div>
   <div class="stack">
@@ -164,7 +168,7 @@
     <h2>Drivers</h2>
     <p>For each motor with a TMC driver: what the chip can do, what it is set to now (read from the chip itself), where that goes against Trinamic&rsquo;s datasheets, and what MotionCal would set for the motor you name.</p>
     <ul>
-      <li>Knows the TMC2130, TMC2208/2224/2225, TMC2209/2226, TMC2240, TMC2660, TMC5160/2160 and TMC5262. Run on real printers with TMC2209, TMC2240 and TMC5160; the others from their datasheets.</li>
+      <li>Knows the TMC2130, TMC2208/2224/2225, TMC2209/2226, TMC2240, TMC2660, TMC5160/2160 and TMC5262. Developed on printers with TMC2209, TMC2240 and TMC5160; the others are supported from their datasheets.</li>
       <li>A list of 70 motors read from the makers&rsquo; datasheets, or enter your motor&rsquo;s own figures.</li>
       <li>Each check names where in the datasheet it comes from.</li>
       <li>Reads only. Allowed while printing.</li>

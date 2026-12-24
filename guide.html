@@ -28,7 +28,7 @@
 <article class="prose">
 
 <h2 id="open">Opening the dashboard</h2>
-<p>In Mainsail, click <b>MotionCal</b> in the side menu. In Fluidd, or directly, open <code>http://&lt;printer address&gt;/motioncal/</code>. If Moonraker asks for an API key, the page asks for it once and keeps it in that browser. <b>Theme</b> at the top switches between the three looks; Bench Instrument is the default.</p>
+<p>In Mainsail, click <b>MotionCal</b> in the side menu. In Fluidd, or directly, open <code>http://&lt;printer address&gt;/motioncal/</code>. If Moonraker asks for an API key, the page asks for it once and keeps it in that browser. <b>Theme</b> at the top changes the look of the dashboard; Bench Instrument is the default.</p>
 
 <h2 id="info">The &#9432; buttons</h2>
 <p>You do not need this page to use MotionCal. Every tab has <b>About this tab</b> at the top, every card and section heading has an <b class="ib">&#9432;</b>, and so do the options in a test&rsquo;s setup dialog. Press one and the explanation opens in place: what the test does, how it measures, how to read the result and what to do next. Press it again, or the &times;, to close it. Open panels stay open while the page updates.</p>
@@ -48,11 +48,19 @@
   <li><b>Axes map</b><p>If it says the sensor&rsquo;s <code>axes_map</code> is wrong, correct that line in <code>printer.cfg</code> first.</p></li>
   <li><b>Set the drivers the way you print</b><p>The Drivers tab shows how they are set. A phase correction is tied to the driver setup it was calibrated with and is held back when that setup changes.</p></li>
   <li><b>Phase: calibrate, then Phase: verify</b><p>Calibration takes about 8 to 10 minutes per motor. The verification runs the correction off and on in random order and reports what it removed.</p></li>
-  <li><b>Input shaper</b><p>Choose from the recommended rows and save. If two candidates are close, print the shaper tower and let the print decide.</p></li>
+  <li><b>Input shaper</b><p>Leave the mode on <a href="#modes">Sweep</a>. Choose from the recommended rows and save. If two candidates are close, print the shaper tower and let the print decide.</p></li>
   <li><b>Belts</b><p>CoreXY only. Look at the similarity and the peak table; a clear difference between the two can point at unequal belt tension.</p></li>
   <li><b>Vibrations</b><p>For the speeds to avoid and the quiet ranges, worth knowing when you set print speeds in the slicer.</p></li>
 </ol>
 <p><b>Everything</b> on the Overview runs steps 2 and 4 to 7 in one go (70 to 85 minutes). Choosing and saving a shaper is still yours to do.</p>
+
+<h2 id="modes">Sweep or Pulse?</h2>
+<p>The input shaper test can shake the toolhead in two ways. The <b>Mode</b> field in the test&rsquo;s setup dialog picks one.</p>
+<ul>
+  <li><b>Sweep</b> is the default, and the one to use for regular calibration and for choosing a shaper. The toolhead glides slowly back and forth, about 20 mm each way, while it shakes. An axis that sticks a little is kept moving, so its resonance shows.</li>
+  <li><b>Pulse</b> shakes the toolhead on the spot. It is good for troubleshooting: finding loose screws and parts, and drag in the rails or the belt path.</li>
+</ul>
+<p>Pulse is often recommended as the only way to test. The catch is that an axis with some drag can barely move in it, and then its main resonance is missing from the graph. When that happens, MotionCal says so, recommends no shaper for that axis and asks for a Sweep run. If Sweep comes out much stronger than Pulse on the same axis, look for drag in the rails, the bearings or the belt path.</p>
 
 <h2 id="use">Use, the waiting list and Save</h2>
 <p>A test only measures. When a result offers a change, its <b>Use&hellip;</b> button shows exactly what will be set and asks first.</p>
@@ -75,6 +83,7 @@
 <ol>
   <li>The axis must already home sensorlessly. Open the <b>Sensorless homing</b> tab; <b>Your axes</b> shows what MotionCal read for each one.</li>
   <li>Start the test at your normal homing speed and current. A result measured at another speed or current is shown but not offered for saving, because the working value changes with both.</li>
+  <li>Choose where the other axis stands. If your homing parks X near one end and then homes Y, tune Y with X in that same place: enter it under <b>X position while Y is tuned</b>. Left empty, it is the middle.</li>
   <li>Read the grade. A comfortable window is fine as it is; a narrow or moderate one is worth testing again with the printer hot.</li>
   <li><b>Use</b> writes the value, including into <code>[autotune_tmc]</code> when TMC Autotune sets it at every start.</li>
 </ol>
@@ -89,10 +98,10 @@
   <tr><td><code>MOTIONCAL_PHASE_CALIBRATE</code></td><td>Calibrates phase correction.</td></tr>
   <tr><td><code>MOTIONCAL_PHASE_VERIFY</code></td><td>Verifies it, off and on interleaved.</td></tr>
   <tr><td><code>MOTIONCAL_PHASE</code></td><td>The correction&rsquo;s state; <code>ACTION=ON</code> or <code>OFF</code>.</td></tr>
-  <tr><td><code>MOTIONCAL_TEST_SHAPER</code></td><td>Input shaper test, <code>AXIS=X</code>, <code>Y</code> or <code>XY</code>.</td></tr>
+  <tr><td><code>MOTIONCAL_TEST_SHAPER</code></td><td>Input shaper test, <code>AXIS=X</code>, <code>Y</code> or <code>XY</code>; <code>MODE=SWEEP</code> (the default) or <code>PULSE</code>.</td></tr>
   <tr><td><code>MOTIONCAL_TEST_BELTS</code></td><td>CoreXY belt comparison.</td></tr>
   <tr><td><code>MOTIONCAL_TEST_VIBRATIONS</code></td><td>Vibration across speeds and directions.</td></tr>
-  <tr><td><code>MOTIONCAL_TUNE_HOMING</code></td><td>Sensorless homing sensitivity, <code>AXIS=X</code> or <code>Y</code>.</td></tr>
+  <tr><td><code>MOTIONCAL_TUNE_HOMING</code></td><td>Sensorless homing sensitivity, <code>AXIS=X</code> or <code>Y</code>; <code>PARK=</code> is where the other axis stands.</td></tr>
   <tr><td><code>MOTIONCAL_DRIVER_REPORT</code></td><td>The TMC driver report. Reads only.</td></tr>
   <tr><td><code>MOTIONCAL_SAVE_PENDING</code></td><td>Saves the waiting list with one <code>SAVE_CONFIG</code>.</td></tr>
   <tr><td><code>MOTIONCAL_DISCARD_PENDING</code></td><td>Puts the waiting list back.</td></tr>
@@ -101,7 +110,7 @@
 
 </article>
 <nav class="local" aria-label="On this page"><b>On this page</b>
-  <a href="#open">Opening the dashboard</a><a href="#info">The &#9432; buttons</a><a href="#safety">Safety first</a><a href="#first">A first calibration</a><a href="#use">Use, the waiting list and Save</a><a href="#results">Reading results</a><a href="#homing">Tuning sensorless homing</a><a href="#console">From the console</a>
+  <a href="#open">Opening the dashboard</a><a href="#info">The &#9432; buttons</a><a href="#safety">Safety first</a><a href="#first">A first calibration</a><a href="#modes">Sweep or Pulse?</a><a href="#use">Use, the waiting list and Save</a><a href="#results">Reading results</a><a href="#homing">Tuning sensorless homing</a><a href="#console">From the console</a>
 </nav>
 </div>
 

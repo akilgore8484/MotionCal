@@ -211,4 +211,9 @@ p code,li code,td code{overflow-wrap:anywhere}
 .give .btn{justify-content:center;padding:15px 22px;font-size:1.05rem}
 .pagehead .lede.strong{font-size:clamp(1.3rem,2.2vw,1.65rem);font-weight:650;color:var(--ink);line-height:1.4;letter-spacing:-.01em}
 .hl .wide,.feat .wide{grid-column:1/-1;order:3}
+/* the shaper tower: words, drawing, then the real print */
+.duo{grid-column:1/-1;order:4;display:grid;grid-template-columns:1fr 1fr;gap:28px;align-items:start}
+.hl.tower{align-items:start;gap:40px 56px}.hl.tower .facts{margin-top:4px}
+.duo .frame img{aspect-ratio:16/9;object-fit:cover}
+@media (max-width:760px){.duo{grid-template-columns:1fr}}
 .ib{display:inline-grid;place-items:center;width:1.35em;height:1.35em;border-radius:50%;background:#1E3550;color:#9CCBF5;border:1px solid #2B4D73;font-weight:600;font-size:.85em;line-height:1;vertical-align:.08em}
