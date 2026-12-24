@@ -198,8 +198,8 @@ the page asks for it once and keeps it in that browser.
 
 ### A first calibration
 
-Phase correction comes before input shaping, because it changes the
-vibration the shaper is fitted on.
+Phase correction comes first: it smooths out the motors, so every test after
+it measures the printer the way it will print.
 
 1. On the **Overview**, press **Home**, then **Sensor check**. Every
    accelerometer should answer.
