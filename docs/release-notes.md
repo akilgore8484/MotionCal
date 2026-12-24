@@ -5,6 +5,24 @@ MotionCal's README up to 0.40.2. For what MotionCal is and how to install it
 see [README.md](../README.md), [install.md](install.md) and
 [commands.md](commands.md).
 
+# MotionCal 0.42.5
+
+## Changes in 0.42.5
+
+All three are in the **Trends over time** card (Experimental tab). Nothing
+changes in a test or in its result, and saved runs need nothing done to them:
+the card works its numbers out from them anew.
+
+* **Corrected: "Main resonance" followed the lowest peak, not the strongest.**
+  Where a small peak lay below the main one, the card showed the small one,
+  for example 25.6 Hz in place of 44.7 Hz, and could call a trend moving that
+  was not.
+* **Sweep and pulse tests are followed separately.** The two modes give
+  different numbers on the same printer, and in one line they looked like a
+  change. Each chart's heading names its mode.
+* **Corrected: a chart could cut off its highest or lowest point.** The scale
+  now covers every point.
+
 # MotionCal 0.42.4
 
 ## Changes in 0.42.4

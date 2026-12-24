@@ -20,6 +20,36 @@ def _f(x):
         return None
 
 
+def main_freq(test):
+    """The main resonance of one input shaper test in Hz: the peak the
+    analysis named as the main one, else the strongest peak. (Up to 0.42.4
+    the first peak in the list was taken, which is the lowest in frequency:
+    a small peak below the main one was followed in its place.)"""
+    mp = test.get("main_peak")
+    f0 = _f(mp.get("freq")) if isinstance(mp, dict) else _f(mp)
+    if f0:
+        return f0
+    best, size = None, None
+    for p in (test.get("peaks") or []):
+        if not isinstance(p, dict) or not _f(p.get("freq")):
+            continue
+        s = _f(p.get("psd"))
+        if s is None:
+            s = _f(p.get("rel"))
+        if best is None or (s is not None and (size is None or s > size)):
+            best, size = _f(p["freq"]), s if s is not None else size
+    return best
+
+
+def test_mode(test):
+    """How the test shook the printer ("sweep", "pulse"), or None when the
+    run does not say. A sweep and a pulse test of the same printer give
+    different numbers, so each mode is followed as a series of its own."""
+    ex = test.get("excitation")
+    m = ex.get("mode") if isinstance(ex, dict) else None
+    return str(m).lower() if m else None
+
+
 def points_for(run_dir):
     """Trend points of one run: a list of {series, value, unit, ...}."""
     out = []
@@ -37,14 +67,16 @@ def points_for(run_dir):
         except Exception:
             res = {}
         for e in ((res.get("shaper") or {}).get("tests") or []):
-            pk = (e.get("peaks") or [{}])[0]
             ax, chip = e.get("axis"), e.get("chip")
-            if _f(pk.get("freq")):
+            mode = test_mode(e)
+            f0 = main_freq(e)
+            if f0:
                 out.append({"series": "shaper_%s_freq" % ax, "chip": chip,
-                            "value": _f(pk["freq"]), "unit": "Hz",
+                            "mode": mode, "value": f0, "unit": "Hz",
                             "label": "Main resonance %s" % str(ax).upper()})
             if _f(e.get("damping")):
                 out.append({"series": "shaper_%s_damping" % ax, "chip": chip,
+                            "mode": mode,
                             "value": _f(e["damping"]), "unit": "",
                             "label": "Damping ratio %s" % str(ax).upper()})
         for chip, b in (res.get("belts") or {}).items():
@@ -106,15 +138,17 @@ class TrendCache:
                     hit = (sig, points_for(d)[1])
                     self.cache[rid] = hit
                 for p in hit[1]:
-                    key = "%s|%s" % (p["series"], p.get("chip"))
+                    key = "%s|%s|%s" % (p["series"], p.get("chip"), p.get("mode"))
                     s = series.setdefault(key, {"series": p["series"], "chip": p.get("chip"),
+                                                "mode": p.get("mode"),
                                                 "label": p["label"], "unit": p["unit"],
                                                 "points": []})
                     s["points"].append(dict(p, run=rid))
             for s in series.values():
                 s["points"].sort(key=lambda p: p.get("t") or 0)
                 s["change"] = change(s["points"])
-            return {"series": sorted(series.values(), key=lambda s: (s["series"], s["chip"] or ""))}
+            return {"series": sorted(series.values(), key=lambda s: (
+                s["series"], s["chip"] or "", s.get("mode") or ""))}
 
 
 def change(points, min_runs=4):

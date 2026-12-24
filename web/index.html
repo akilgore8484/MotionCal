@@ -495,7 +495,7 @@ function lineChart(series,o){
   if(o.logy){y0=Math.pow(10,Math.floor(Math.log10(Math.min(...ys))));y1=Math.pow(10,Math.ceil(Math.log10(Math.max(...ys))));
     if(y1/y0<10)y1=y0*10;yt=[];for(let e=Math.log10(y0);e<=Math.log10(y1)+1e-9;e++)yt.push(Math.pow(10,e))}
   else if(o.fit){const lo=Math.min(...ys),hi=Math.max(...ys),pad=Math.max((hi-lo)*0.15,Math.abs(hi)*0.02,1e-6);
-    yt=ticks(lo-pad,hi+pad,4);y0=yt[0];y1=yt[yt.length-1]}
+    yt=ticks(lo-pad,hi+pad,4);if(!yt.length)yt=[lo,hi];/* the scale covers every point, not only the round ticks (0.42.5) */y0=Math.min(yt[0],lo-pad);y1=Math.max(yt[yt.length-1],hi+pad)}
   else{y0=0;y1=Math.max(...ys)*1.08||1;yt=ticks(y0,y1,5);y1=Math.max(y1,yt[yt.length-1])}
   const sx=v=>L+(fx(v)-fx(x0))/((fx(x1)-fx(x0))||1)*w;
   const sy=v=>o.logy?T+h-(Math.log10(Math.max(v,y0))-Math.log10(y0))/(Math.log10(y1)-Math.log10(y0))*h:T+h-(v-y0)/(y1-y0)*h;
@@ -667,7 +667,7 @@ let flashUntil=0;
    version is it loaded: by itself while nothing is open or typed in, otherwise with the button.
    Klipper names its version while it still starts, and MotionCal copies the page only once Klipper is
    ready: so nothing is asked before that, and one old answer is not reported yet. No answer says nothing. */
-const PAGE_VERSION="0.42.4";
+const PAGE_VERSION="0.42.5";
 let pageTouched=false,pageAsked=0,pageAsking=false,pageServer="",pageMiss=0,pageFor="";
 ["input","change"].forEach(n=>document.addEventListener(n,()=>{pageTouched=true},true));
 const pageUrl=()=>location.pathname+location.search;
@@ -2349,7 +2349,7 @@ ex_sources:{t:"Reading where the vibration comes from",h:`<p>Anything that turns
 <li><b>unknown</b>: something else that turns with the belt, such as an idler (MotionCal does not know your idlers' size: divide the spacing into the idler's circumference to check).</li></ul>
 <p>Fixed frequencies, listed separately, do not move with speed: frame resonances and fans.</p>`},
 ex_trends:{t:"Reading trends",h:`<p>Each run's main numbers in order. A steady drift means something is slowly changing: a ringing frequency falling run after run usually means a belt losing tension (1 Hz at 72 Hz is roughly 3 % of tension). A widening peak (rising damping) can mean something working loose.</p>
-<p>A trend is marked as moving only when it stands out from the normal run-to-run scatter, and only from four runs on. Runs made differently (another sensor, another mode, another point) are not comparable, so keep the test the same if you want to follow a trend.</p>
+<p>A trend is marked as moving only when it stands out from the normal run-to-run scatter, and only from four runs on. Each sensor and each test mode (sweep, pulse) is followed on its own, because their numbers are not comparable. A test at another place on the bed is not comparable either, so keep the place the same if you want to follow a trend.</p>
 <p><b>Hot vs cold</b> compares the newest run tagged <i>hot</i> with the newest tagged <i>cold</i>.</p>`},
 };
 /* dialog options */
@@ -2779,7 +2779,7 @@ async function renderExp(){const t=$("t-exp");xsActs.length=0;const reports=[];
         const c=add("ex_trends","Trends over time",`<div class="small muted">Each run's main numbers, oldest on the left. The scale fits the values, so small changes show.</div>`,`${ser.length} numbers followed over the runs`+(mv?`, ${mv} moving`:""));
         const g=el("div","two");c.appendChild(g);
         ser.forEach(s=>{const pts=s.points,ch=s.change||{},cell=el("div","");g.appendChild(cell);
-          cell.insertAdjacentHTML("beforeend",`<h3>${esc(s.label)}${s.chip?" · "+esc(s.chip):""}</h3><div class="small muted">${pts.length} runs${ch.enough?(ch.significant?` · <span class="warn">moving: ${fmt(ch.total,2)} ${esc(s.unit)} over these runs</span>`:" · no steady change"):" · 4 runs needed for a trend"}</div>`);
+          cell.insertAdjacentHTML("beforeend",`<h3>${esc(s.label)}${s.chip?" · "+esc(s.chip):""}${s.mode?" · "+esc(s.mode)+" test":""}</h3><div class="small muted">${pts.length} runs${ch.enough?(ch.significant?` · <span class="warn">moving: ${fmt(ch.total,2)} ${esc(s.unit)} over these runs</span>`:" · no steady change"):" · 4 runs needed for a trend"}</div>`);
           cell.appendChild(lineChart([{name:s.label,x:pts.map((p,i)=>i+1),y:pts.map(p=>p.value),color:"--s1"}],{xlabel:"Run",ylabel:s.unit||"",height:150,yunit:s.unit,fit:true,intx:true}));
           const hot=pts.filter(p=>p.tag==="hot").pop(),cold=pts.filter(p=>p.tag==="cold").pop();
           if(hot&&cold)cell.insertAdjacentHTML("beforeend",`<div class="small">Hot vs cold (tagged runs): <b>${fmt(hot.value,2)}</b> vs <b>${fmt(cold.value,2)}</b> ${esc(s.unit)} (${fmt(hot.value-cold.value,2)}).</div>`)})}}
