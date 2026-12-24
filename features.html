@@ -186,11 +186,13 @@
     <ul>
       <li>A live spectrum with peak hold, and a one-minute spectrogram.</li>
       <li>Shake the toolhead at one frequency, with input shaping on or off, and listen for what buzzes.</li>
-      <li>Belt pluck: the note of a plucked belt, read from the sensor, with the tension worked out.</li>
+      <li><b>Belt pluck</b>: pluck a belt span and the sensor on the toolhead reads its note. With the length of the span and the belt width, MotionCal works out the tension in newtons and pounds. On a test printer it read the same as the Gates Belt Drive phone app.</li>
     </ul>
     <p class="cmd"><code>MOTIONCAL_EXCITE AXIS=X FREQ=60</code></p>
   </div>
   <div class="stack">
+    <figure class="shot"><div class="frame"><img src="assets/img/belt-pluck.webp" width="980" height="530" alt="The Belt pluck card: sensor, free span of 150 mm and a 6 mm GT2 belt, with the reading: note 110 Hz, about 9.1 N or 2.04 lbf." loading="lazy"></div>
+    <figcaption><span class="tag ex">Example data</span>One pluck, read by the sensor on the toolhead: the note, and the tension worked out from it.</figcaption></figure>
     <p class="note">The live view needs the MotionCal service, which the installer sets up. It reads the sensor stream and cannot move the printer.</p>
   </div>
 </div>

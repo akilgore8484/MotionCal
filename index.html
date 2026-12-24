@@ -80,7 +80,24 @@
 
 <section id="highlights"><div class="wrap">
   <h2>What sets it apart</h2>
-  <p class="intro">Four more things worth a closer look. Every chart below comes from a real test run unless it says otherwise.</p>
+  <p class="intro">Five more things worth a closer look. Every chart below comes from a real test run unless it says otherwise.</p>
+
+  <div class="hl flip">
+    <div>
+      <h3>It starts with phase correction</h3>
+      <p>This is the first step in tuning a printer with MotionCal, because it changes the vibration that the input shaper is then fitted to. Stepper motors do not place every microstep exactly where it should be, and the error repeats with every turn. MotionCal measures that error per motor, stores a correction, and then runs a separate check with the correction off and on, so you see what it removed.</p>
+      <ul class="facts">
+        <li>Changes when steps happen, never how many.</li>
+        <li>Switches itself off when the driver setup no longer matches the calibration.</li>
+        <li>Replaces klipper-phase-correction, if you have it installed. The two cannot run together.</li>
+      </ul>
+      <a class="more" href="features.html#phase">More about phase correction</a>
+    </div>
+    <figure class="shot">
+      <div class="frame"><img src="assets/img/phase-shake.webp" width="1060" height="640" alt="Bar chart of how much the X motor shakes the toolhead, without and with correction, from 5 to 140 mm/s; the corrected bars are far shorter." loading="lazy"></div>
+      <figcaption><span class="tag">Real run</span>Verification on a CoreXY X motor: motor vibration cut by 86 % across the tested speeds, 93 % at its best.</figcaption>
+    </figure>
+  </div>
 
   <div class="hl">
     <div>
@@ -96,6 +113,23 @@
     <figure class="shot">
       <div class="frame"><img src="assets/img/homing-result.webp" width="1400" height="450" alt="Sensorless homing result: SGTHRS 127 recommended, values 124 to 134 work, graded moderate, with a bar showing false triggers, the working window and late stops." loading="lazy"></div>
       <figcaption><span class="tag">Real run</span>TMC2209 X axis of a CoreXY printer, 84 trial moves in under 8 minutes: values 124 to 134 home cleanly, 127 recommended.</figcaption>
+    </figure>
+  </div>
+
+  <div class="hl flip">
+    <div>
+      <h3>Belt tension, heard by the accelerometer</h3>
+      <p>Pluck a belt like a guitar string. The accelerometer on the toolhead picks up its note, and MotionCal turns it into tension. There is no phone to hold against the belt, and noise in the room does not matter. On a test printer it read the same as the Gates Belt Drive phone app.</p>
+      <ul class="facts">
+        <li>Listens for 8 seconds, then gives the note in Hz and the tension in newtons and pounds.</li>
+        <li>You enter the free span and pick a 6 or 9 mm GT2 belt.</li>
+        <li>Knows that the sensor can feel a belt at twice its note, and reports the right one.</li>
+      </ul>
+      <a class="more" href="features.html#live">More about the live view</a>
+    </div>
+    <figure class="shot">
+      <div class="frame"><img src="assets/img/belt-pluck.webp" width="980" height="530" alt="The Belt pluck card: sensor, free span of 150 mm and a 6 mm GT2 belt, with the reading: note 110 Hz, about 9.1 N or 2.04 lbf." loading="lazy"></div>
+      <figcaption><span class="tag ex">Example data</span>One pluck, read by the sensor on the toolhead: the note, and the tension worked out from it.</figcaption>
     </figure>
   </div>
 
@@ -144,23 +178,6 @@
       <figcaption><span class="tag">Real run</span><span class="tag ex">Experimental</span>Worst at about 12 mm&sup3;/s (a 152 mm/s wall with a 0.45 &times; 0.2 mm line), predicting a pattern every 0.68 mm. The pattern on that printer&rsquo;s walls measured about 0.7 mm.</figcaption>
     </figure>
   </div>
-
-  <div class="hl flip">
-    <div>
-      <h3>Phase correction that proves itself</h3>
-      <p>Stepper motors do not place every microstep exactly where it should be, and the error repeats with every turn. MotionCal measures that error per motor, stores a correction, and then runs a separate check with the correction off and on, so you see what it removed.</p>
-      <ul class="facts">
-        <li>Changes when steps happen, never how many.</li>
-        <li>Switches itself off when the driver setup no longer matches the calibration.</li>
-        <li>Replaces klipper-phase-correction, if you have it installed. The two cannot run together.</li>
-      </ul>
-      <a class="more" href="features.html#phase">More about phase correction</a>
-    </div>
-    <figure class="shot">
-      <div class="frame"><img src="assets/img/phase-shake.webp" width="1060" height="640" alt="Bar chart of how much the X motor shakes the toolhead, without and with correction, from 5 to 140 mm/s; the corrected bars are far shorter." loading="lazy"></div>
-      <figcaption><span class="tag">Real run</span>Verification on a CoreXY X motor: motor vibration cut by 86 % across the tested speeds, 93 % at its best.</figcaption>
-    </figure>
-  </div>
 </div></section>
 
 <section id="compat"><div class="wrap">
@@ -169,7 +186,7 @@
   <dl class="compat">
     <dt>Firmware</dt><dd>Stock Klipper v0.14 or newer, Kalico 2026.11 or newer.</dd>
     <dt>Web interface</dt><dd>Moonraker with Mainsail or Fluidd. Without them the console commands still work.</dd>
-    <dt>Host computer</dt><dd>The computer Klipper runs on. Recommended: a Raspberry Pi 4 with 2 GB of memory or more. A Pi 3B or 3B+ (1 GB) could run it, but that is untested. The Pi Zero models, the Zero 2 W included, are not supported.</dd>
+    <dt>Host computer</dt><dd>The computer Klipper runs on. Recommended: a Raspberry Pi 4 with 2 GB of memory or more. Memory use has been optimized so that a Pi 3B or 3B+ (1 GB) should be able to run it too, but that is untested. The Pi Zero models, the Zero 2 W included, are not supported.</dd>
     <dt>Accelerometer</dt><dd>Any that Klipper has loaded: ADXL345, LIS2DW, LIS3DH, MPU-9250, MPU-6050, ICM-20948, BMI160, and the accelerometers of Beacon and Cartographer probes.</dd>
     <dt>Kinematics</dt><dd>CoreXY, Cartesian printers and bed-slingers. The belt test is for CoreXY. Delta printers are not supported.</dd>
     <dt>Drivers</dt><dd>The input shaper, belt and vibration tests need no particular driver. Phase correction, the Drivers tab and sensorless homing tuning need Trinamic TMC drivers. Developed on printers with TMC2209, TMC2240 and TMC5160; TMC2130, TMC2208/2224/2225, TMC2226, TMC2160, TMC2660 and TMC5262 are supported from their datasheets.</dd>
