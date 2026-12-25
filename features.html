@@ -42,7 +42,7 @@
       <li>Settings you chose wait on one list at the top. One <b>Save</b> writes them all with Klipper&rsquo;s own <code>SAVE_CONFIG</code>.</li>
     </ul>
   </div>
-  <figure class="shot"><div class="frame"><img src="assets/img/dashboard-overview.webp" width="1800" height="1173" alt="The Overview tab with status, camera and phase correction table." loading="lazy"></div>
+  <figure class="shot"><div class="frame"><img src="assets/img/dashboard-overview.webp" width="1800" height="1173" alt="The Overview tab with status, the space MotionCal&rsquo;s data takes, camera and phase correction table." loading="lazy"></div>
   <figcaption>The camera picture is a real frame from a printer camera.</figcaption></figure>
 </div>
 
@@ -69,7 +69,7 @@
 <div class="feat" id="shaper">
   <div>
     <h2>Input shaper</h2>
-    <p>The resonance test you know, with more to read. MotionCal records each axis, shows the spectrum with its peaks, and lists the shapers worth considering: Klipper&rsquo;s own choice, the best one at your acceleration, and the best fit of each shaper type, with vibration left, smoothing and the acceleration each allows.</p>
+    <p>The resonance test you know, with more to read. MotionCal records each axis, shows the spectrum with its peaks, and lists the shapers worth considering: a recommended one and a more robust one first, and in the full list what Klipper&rsquo;s <code>SHAPER_CALIBRATE</code> would pick from the same recording, the best one at your acceleration, and the best fit of each shaper type, with vibration left, smoothing and the acceleration each allows.</p>
     <ul>
       <li>The fit itself is the installed Klipper&rsquo;s, so the numbers match what Klipper would choose.</li>
       <li>Tests in Sweep by default, so an axis with some drag cannot hide its resonance. Pulse is there for troubleshooting: <a href="guide.html#modes">which one to use</a>.</li>
@@ -79,8 +79,8 @@
     </ul>
     <p class="cmd"><code>MOTIONCAL_TEST_SHAPER AXIS=XY</code> <code>MOTIONCAL_SHAPER_APPLY</code></p>
   </div>
-  <figure class="shot"><div class="frame"><img src="assets/img/dashboard-shaper.webp" width="1800" height="1173" alt="The Input shaper tab: X axis spectrum with a peak at 83.7 Hz and the table of shaper choices." loading="lazy"></div>
-  <figcaption><span class="tag">Real run</span>X axis with an ADXL345: one main peak at 83.7 Hz; Klipper&rsquo;s choice MZV 81.8 Hz leaves 0.0 % vibration.</figcaption></figure>
+  <figure class="shot"><div class="frame"><img src="assets/img/dashboard-shaper.webp" width="1800" height="1173" alt="The Input shaper tab: X axis spectrum with a peak at 83.7 Hz and the table of shaper choices, with the recommended row first." loading="lazy"></div>
+  <figcaption><span class="tag">Real run</span>X axis with an ADXL345: one main peak at 83.7 Hz; the recommended MZV 81.8 Hz leaves 0.0 % vibration.</figcaption></figure>
 </div>
 
 <div class="feat" id="tower">
@@ -112,18 +112,19 @@
 <div class="feat" id="belts">
   <div>
     <h2>Belts</h2>
-    <p>On a CoreXY printer each motor drives its own belt path. MotionCal shakes the toolhead along each path in turn (twice each by default) and compares the two responses.</p>
+    <p>On a CoreXY printer each motor drives its own belt path. MotionCal shakes the toolhead along each path in turn (twice each by default) and compares the two responses. The result is a rating from 0 to 100 and one sentence that says what was found.</p>
+    <p>The rating starts at 100 and loses points for four things: how far the two curves differ in shape, the frequency gap between matching peaks, a lasting difference in level at each belt&rsquo;s own peaks, and peaks that only one belt shows. 85 and up is Excellent, 70 Good, 55 Acceptable; below that the card says to check the tension or the belts. A gap is judged against the frequency it sits at, because tension goes with the square of the frequency: 3 Hz at 30 Hz counts for more than 3 Hz at 150 Hz. How many resonances the belts show is listed but not scored.</p>
     <ul>
-      <li>A similarity score, the imbalance between the paths, and a health rating.</li>
-      <li>The matching peaks of both belts in a table, with the difference in frequency and height.</li>
+      <li>The rating and its sentence at the top of the card. <b>How this rating is worked out</b> below it opens the working.</li>
+      <li>The matching peaks of both belts in a table, with the difference in frequency and height. A peak that only one belt shows gets a row of its own.</li>
       <li>A cross-belt plot: belts that respond alike stay on the dashed line.</li>
       <li>When the test is over, its report opens by itself. Close it when you have read it.</li>
       <li>A belt tension calculator: pluck a span, read the note with a phone app, get the tension. Or let the accelerometer read the note: <b>Belt pluck</b> on the <a href="#live">Live view</a> tab listens for 8 seconds and works out the tension.</li>
     </ul>
     <p class="cmd"><code>MOTIONCAL_TEST_BELTS</code></p>
   </div>
-  <figure class="shot"><div class="frame"><img src="assets/img/belts-chart.webp" width="1400" height="768" alt="Belt comparison: two nearly identical response curves, similarity 98.1 percent, rated good." loading="lazy"></div>
-  <figcaption><span class="tag">Real run</span>Similarity 98.1 %, rated good: the three pairs of peaks sit at the same frequencies on both belts.</figcaption></figure>
+  <figure class="shot"><div class="frame"><img src="assets/img/belts-chart.webp" width="1400" height="768" alt="The belts card: Excellent, rating 100, with one sentence saying that belt B responds 1.28 times as strongly at the first pair of peaks and that this is small. Below it the closed line How this rating is worked out, the two nearly identical response curves with three marked peak pairs, and the peak table." loading="lazy"></div>
+  <figcaption><span class="tag">Real run</span>Rated Excellent, 100: the three pairs of peaks sit within half a hertz of each other on both belts. The sentence names the one thing found, a small difference in level at the first pair.</figcaption></figure>
 </div>
 
 <div class="feat" id="vib">
@@ -182,18 +183,34 @@
 
 <div class="feat" id="mechanics">
   <div>
-    <h2>Mechanics: the rail drag map</h2>
-    <p>The <b>Mechanics</b> tab checks the mechanics themselves, with four cards. The first shows how hard the motors work along the travel of X and of Y. A tight spot, a rail that binds toward one end, or something that pushes one way (a cable chain, a rubbing belt) shows as a rise in the line.</p>
+    <h2>Mechanics: four checks of the machine itself</h2>
+    <p>The <b>Mechanics</b> tab checks the mechanics themselves: the rails, the belts and motors, the squareness of the frame, and Z. It is laid out like the Overview: the Status card and the camera at the top, the checks to start below them, and their reports below that.</p>
     <ul>
-      <li>The toolhead crosses each axis at one steady speed, there and back, while MotionCal reads each motor&rsquo;s load from its Trinamic driver. About a minute per axis, and no accelerometer needed.</li>
+      <li><b>Run a mechanics check</b> holds one button per check. Each opens a start dialog that says what the check does, what to do first, and what it changes for its own run.</li>
+      <li><b>Reports</b> holds one tile per check with its latest result in a line. Click a tile to open that report.</li>
+      <li>A check that cannot run on your printer keeps its button, greyed out, with the reason under its name.</li>
+      <li>None of the four needs an accelerometer.</li>
+    </ul>
+  </div>
+  <figure class="shot"><div class="frame"><img src="assets/img/mech-tab.webp" width="1800" height="1113" alt="The Mechanics tab: the Status card and the camera at the top, a card with a button for each of the four checks, and a card of four report tiles, each with its latest result in a line." loading="lazy"></div>
+  <figcaption><span class="tag ex">Example data</span>The four checks and, below them, the latest result of each.</figcaption></figure>
+</div>
+
+<div class="feat" id="mech-drag">
+  <div>
+    <h2>Mechanics: the rail drag map</h2>
+    <p>The drag map shows how hard the motors work along the travel of X and of Y. A tight spot, a rail that binds toward one end, or something that pushes one way (a cable chain, a rubbing belt) shows as a rise in the line.</p>
+    <ul>
+      <li>The toolhead crosses each axis at one steady speed, there and back, while MotionCal reads each motor&rsquo;s load from its Trinamic driver. 100 mm/s unless you choose another speed. About a minute per axis.</li>
       <li>One line per direction, a tight spot marked with its position, a verdict in words and a list of what to check.</li>
+      <li>The motor current can be lowered for the measurement, so that rail friction is a larger share of what the motor can do. It is put back when the test ends, fails or is stopped. Unless you choose otherwise it is lowered by 25 %, except on a TMC2209/2226 and on a TMC2240 in StealthChop, where it is left as it is: Trinamic says the load reading there gets steadier with more current. The start dialog says which applies and why.</li>
       <li>Works with TMC2209/2226, TMC2130, TMC5160/2160 and TMC2240. A driver that reports load in only one mode is switched to it for the measurement and switched back, also when the test is stopped.</li>
-      <li>The driver&rsquo;s load reading was made to notice a stalled motor. A clearly tight spot shows; a slightly dry rail may not. Compare only runs made the same way.</li>
+      <li>The driver&rsquo;s load reading was made to notice a stalled motor. A clearly tight spot shows; a slightly dry rail may not. Compare only runs made at the same speed and current.</li>
     </ul>
     <p class="cmd"><code>MOTIONCAL_TEST_DRAG AXIS=XY CONFIRM=1</code></p>
   </div>
-  <figure class="shot"><div class="frame"><img src="assets/img/mech-drag.webp" width="1800" height="630" alt="The rail drag map of an X axis: load against position, one line per direction, level except for a rise of about 29 percent around 178 mm, marked as a tight spot." loading="lazy"></div>
-  <figcaption><span class="tag ex">Example data</span>An X axis with a tight spot at about 178 mm, seen in both directions. Up means the motors work harder.</figcaption></figure>
+  <figure class="shot"><div class="frame"><img src="assets/img/mech-drag.webp" width="1800" height="667" alt="The rail drag map of an X axis: load against position, one line per direction, level except for a rise of about 27 percent around 180 mm, marked as a tight spot. The line under the chart gives the speed, the passes and the motor current used." loading="lazy"></div>
+  <figcaption><span class="tag ex">Example data</span>An X axis with a tight spot at about 180 mm, seen in both directions. Up means the motors work harder.</figcaption></figure>
 </div>
 
 <div class="feat" id="mech-steps">
@@ -203,12 +220,12 @@
     <ul>
       <li>It homes once more to see how well homing itself repeats on your printer. A shift counts only when it is clearly larger than that.</li>
       <li>The size of a shift is read as a rule of thumb: whole belt teeth point at a belt that jumped on a pulley, a multiple of four full motor steps at a motor that lost steps.</li>
-      <li>Run it from the card after a print, before anything homes the printer or switches the motors off.</li>
+      <li>Start it from the Mechanics tab after a print, before anything homes the printer or switches the motors off.</li>
       <li>Or after every print: one line in your end G-code. In the middle of a print that line does nothing, and it never stops a print with an error.</li>
     </ul>
     <p class="cmd"><code>MOTIONCAL_STEP_CHECK CONFIRM=1</code> <code>MOTIONCAL_STEP_CHECK IN_PRINT=1</code></p>
   </div>
-  <figure class="shot"><div class="frame"><img src="assets/img/mech-steps.webp" width="1800" height="478" alt="The lost-steps check card with a result: position lost, X +0.40 mm and Y +0.40 mm, one motor off by four full steps." loading="lazy"></div>
+  <figure class="shot"><div class="frame"><img src="assets/img/mech-steps.webp" width="1800" height="314" alt="The lost-steps report with a result: position lost, X +0.40 mm and Y +0.40 mm, one motor off by four full steps." loading="lazy"></div>
   <figcaption><span class="tag ex">Example data</span>One motor lost four full steps: 0.40 mm in X and in Y on a CoreXY.</figcaption></figure>
 </div>
 
@@ -218,7 +235,7 @@
     <p>MotionCal writes the print file for a flat square frame, 100 mm unless the bed is smaller. You print it, let it cool on the bed, measure two diagonals and one side with calipers and type the numbers in.</p>
     <ul>
       <li>The result says how far X and Y are out of square, in mm over 100 mm and in degrees, which way, and how sure that is with calipers.</li>
-      <li><b>Use this skew</b> sets Klipper&rsquo;s own skew correction and puts it on the waiting list. The card shows the one line your start G-code needs, because Klipper does not load a stored skew by itself.</li>
+      <li><b>Use this skew</b> sets Klipper&rsquo;s own skew correction and puts it on the waiting list. The report shows the one line your start G-code needs, because Klipper does not load a stored skew by itself.</li>
       <li>The piece prints with skew correction off, and your own setting is put back when the print ends or is cancelled. A check print with the correction left on shows what is left.</li>
       <li>Size is reported, never changed. The outer and inner width of the frame give the error along X and Y. Equal on both usually means filament shrinkage, which belongs in the slicer. Klipper&rsquo;s documentation advises against trimming <code>rotation_distance</code> from a measured print.</li>
       <li>With skew correction on, keep parts away from the edges of the bed. That is Klipper&rsquo;s own caveat.</li>
@@ -226,9 +243,9 @@
     <p class="cmd"><code>MOTIONCAL_SQUARE_FILE</code> <code>MOTIONCAL_SQUARE_MEASURE</code> <code>MOTIONCAL_SQUARE_APPLY</code></p>
   </div>
   <div class="stack">
-    <figure class="shot"><div class="frame"><img src="assets/img/mech-square-piece.webp" width="1650" height="620" alt="Drawing of the square test piece from above: corners A, B, C and D, the diagonals AC and BD, side AD, and the outer and inner widths along X and Y." loading="lazy"></div>
-    <figcaption>The card&rsquo;s drawing of the piece and what to measure.</figcaption></figure>
-    <figure class="shot"><div class="frame"><img src="assets/img/mech-square-result.webp" width="1800" height="729" alt="Skew result: out of square by 0.34 mm over 100 mm, 0.19 degrees toward plus X, with the Use this skew button and the line to add to the start G-code." loading="lazy"></div>
+    <figure class="shot"><div class="frame"><img src="assets/img/mech-square-piece.webp" width="1650" height="525" alt="Drawing of the square test piece from above: corners A, B, C and D, the diagonals AC and BD, side AD, and the outer and inner widths along X and Y." loading="lazy"></div>
+    <figcaption>The report&rsquo;s drawing of the piece and what to measure.</figcaption></figure>
+    <figure class="shot"><div class="frame"><img src="assets/img/mech-square-result.webp" width="1800" height="700" alt="Skew result: out of square by 0.34 mm over 100 mm, 0.19 degrees toward plus X, with the Use this skew button and the line to add to the start G-code." loading="lazy"></div>
     <figcaption><span class="tag ex">Example data</span>AC 130.32, BD 129.88, AD 99.85 mm typed in: 0.34 mm out of square over 100 mm.</figcaption></figure>
   </div>
 </div>
@@ -239,13 +256,13 @@
     <p>How much Z movement is lost when Z changes direction: play in a coupler, a lead-screw nut, a Z belt or a gearbox. Z goes to one height by turns from above and from below, and the probe reads its distance to the bed each time.</p>
     <ul>
       <li>Needs a probe that reads a distance while Z stands still: a Beacon, a Cartographer or another eddy current probe.</li>
-      <li>A probe that only switches (microswitch, inductive, BLTouch, Klicky, Tap) cannot show it, because the play is taken up before the probe switches. On such a printer the card says so and offers no test.</li>
+      <li>A probe that only switches (microswitch, inductive, BLTouch, Klicky, Tap) cannot show it, because the play is taken up before the probe switches. On such a printer the button is greyed out and says why.</li>
       <li>Every single reading is shown, a steady drift is taken out, and the result says the smallest difference that run could have shown.</li>
       <li>Nothing is changed or saved: Klipper has no setting for Z backlash. About half a minute.</li>
     </ul>
     <p class="cmd"><code>MOTIONCAL_TEST_Z_BACKLASH CONFIRM=1</code></p>
   </div>
-  <figure class="shot"><div class="frame"><img src="assets/img/mech-zlash.webp" width="1800" height="482" alt="Z backlash result: about 30 micrometres lost on reversal, with the six readings after Z moved down and the six after it moved up drawn as two groups of dots." loading="lazy"></div>
+  <figure class="shot"><div class="frame"><img src="assets/img/mech-zlash.webp" width="1800" height="489" alt="Z backlash result: about 30 micrometres lost on reversal, with the six readings after Z moved down and the six after it moved up drawn as two groups of dots." loading="lazy"></div>
   <figcaption><span class="tag ex">Example data</span>A Z axis with 30 &micro;m of play: the two groups of readings sit 30 &micro;m apart.</figcaption></figure>
 </div>
 
@@ -271,10 +288,11 @@
   <div>
     <h2>History</h2>
     <p>Every run is kept with its raw data, a one-line result, an HTML report and a zip you can share. Compare any two runs of the same test, or tag runs (<code>TAG=hot</code>, <code>TAG=cold</code>) to see what a warm printer changes.</p>
+    <p>Each run has a <b>Delete</b> button, which removes its folder, its report and its zip. The Status card on the Overview shows how much space MotionCal&rsquo;s data takes and how much is free; a test is refused when less than 300 MB are free.</p>
     <p>Results live in <code>~/printer_data/config/MotionCal</code>, outside MotionCal&rsquo;s own folder, so an update or a reinstall does not touch them.</p>
-    <p class="cmd"><code>MOTIONCAL_COMPARE</code> <code>MOTIONCAL_ANALYZE</code></p>
+    <p class="cmd"><code>MOTIONCAL_COMPARE</code> <code>MOTIONCAL_ANALYZE</code> <code>MOTIONCAL_DELETE_RUN</code></p>
   </div>
-  <figure class="shot"><div class="frame"><img src="assets/img/dashboard-history.webp" width="1800" height="1173" alt="The History tab listing runs with their one-line results." loading="lazy"></div>
+  <figure class="shot"><div class="frame"><img src="assets/img/dashboard-history.webp" width="1800" height="1173" alt="The History tab listing runs with their one-line results and a Delete button beside each." loading="lazy"></div>
   <figcaption><span class="tag">Real run</span>Thirteen real runs from several printers, newest first.</figcaption></figure>
 </div>
 

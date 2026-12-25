@@ -49,7 +49,7 @@
   <li><b>Set the drivers the way you print</b><p>The Drivers tab shows how they are set. A phase correction is tied to the driver setup it was calibrated with and is held back when that setup changes.</p></li>
   <li><b>Phase: calibrate, then Phase: verify</b><p>Calibration takes about 8 to 10 minutes per motor. The verification runs the correction off and on in random order and reports what it removed.</p></li>
   <li><b>Input shaper</b><p>Leave the mode on <a href="#modes">Sweep</a>. Choose from the recommended rows and save. If two candidates are close, print the shaper tower and let the print decide.</p></li>
-  <li><b>Belts</b><p>CoreXY only. Look at the similarity and the peak table; a clear difference between the two can point at unequal belt tension.</p></li>
+  <li><b>Belts</b><p>CoreXY only. Read the rating and the sentence under it, then the peak table. A frequency gap between matching peaks points at unequal belt tension; a difference in height alone does not.</p></li>
   <li><b>Vibrations</b><p>For the speeds to avoid and the quiet ranges, worth knowing when you set print speeds in the slicer.</p></li>
 </ol>
 <p><b>Everything</b> on the Overview runs the whole set in one go: the sensor check and the axes map, phase calibration and verification, input shaper, belts, vibrations and the motor survey (70 to 85 minutes). Homing first, and choosing and saving a shaper afterwards, are still yours to do.</p>
@@ -75,7 +75,7 @@
 <ul>
   <li>Each result says what was measured, with what, and how sure it is. Amber text is something to check before you rely on the result; green is a check that passed.</li>
   <li><b>Compare with (before)</b> above a chart puts an earlier run of the same test on the same axes. Compare only runs made the same way.</li>
-  <li>The <b>History</b> tab lists every run with its one-line result. Each has an HTML report and a zip with the raw data, also stored in <code>~/printer_data/config/MotionCal/reports</code>.</li>
+  <li>The <b>History</b> tab lists every run with its one-line result. Each has an HTML report and a zip with the raw data, also stored in <code>~/printer_data/config/MotionCal/reports</code>. <b>Delete</b> beside a run removes its folder, report and zip.</li>
   <li>A zip is the best thing to attach when you ask for help or report a problem.</li>
 </ul>
 
@@ -89,12 +89,12 @@
 </ol>
 
 <h2 id="mechanics">Checking the mechanics</h2>
-<p>The <b>Mechanics</b> tab has four checks. None of them is part of a first calibration: use them when something looks or sounds wrong, or once in a while.</p>
+<p>The <b>Mechanics</b> tab has four checks. None of them is part of a first calibration: use them when something looks or sounds wrong, or once in a while. Start a check from <b>Run a mechanics check</b>; its result appears as a tile under <b>Reports</b>, and a click on the tile opens the report.</p>
 <ul>
-  <li><b>Rail drag map</b>: when an axis feels stiff by hand, or the input shaper test says an axis has drag. Home, clear the bed, press <b>Start</b>. A rise in the line is a place where the motors work harder.</li>
-  <li><b>Lost-steps check</b>: after a print with a layer shift, <i>before</i> anything homes the printer or switches the motors off. To have it after every print, copy its line from the card into your end G-code, with <code>TURN_OFF_HEATERS</code> before it.</li>
-  <li><b>Skew and size</b>: when parts that should be square are not. Follow the six steps on the card. Even out the belts first on a CoreXY: unequal belt tension is the usual cause of skew there.</li>
-  <li><b>Z backlash</b>: with a Beacon, Cartographer or another eddy current probe. Home, clear the bed under the probe, press <b>Start</b>.</li>
+  <li><b>Rail drag map</b>: when an axis feels stiff by hand, or the input shaper test says an axis has drag. Home, clear the bed, press <b>Rail drag map</b>, then <b>Start</b>. A rise in the line is a place where the motors work harder. The start dialog sets the speed (100 mm/s unless you change it) and how far the motor current is lowered for the measurement: by 25 % unless you change it, and not at all on a TMC2209/2226 or a TMC2240 in StealthChop. The dialog says which applies. Compare only runs made at the same speed and current.</li>
+  <li><b>Lost-steps check</b>: after a print with a layer shift, <i>before</i> anything homes the printer or switches the motors off. To have it after every print, copy its line from the report into your end G-code, with <code>TURN_OFF_HEATERS</code> before it.</li>
+  <li><b>Skew and size</b>: when parts that should be square are not. Follow the six steps in its report. Even out the belts first on a CoreXY: unequal belt tension is the usual cause of skew there.</li>
+  <li><b>Z backlash</b>: with a Beacon, Cartographer or another eddy current probe. Home, clear the bed under the probe, press <b>Z backlash</b>, then <b>Start</b>.</li>
 </ul>
 
 <h2 id="console">From the console</h2>
@@ -111,7 +111,7 @@
   <tr><td><code>MOTIONCAL_TEST_BELTS</code></td><td>CoreXY belt comparison.</td></tr>
   <tr><td><code>MOTIONCAL_TEST_VIBRATIONS</code></td><td>Vibration across speeds and directions.</td></tr>
   <tr><td><code>MOTIONCAL_TUNE_HOMING</code></td><td>Sensorless homing sensitivity, <code>AXIS=X</code> or <code>Y</code>; <code>PARK=</code> is where the other axis stands.</td></tr>
-  <tr><td><code>MOTIONCAL_TEST_DRAG</code></td><td>Rail drag map, <code>AXIS=X</code>, <code>Y</code> or <code>XY</code>.</td></tr>
+  <tr><td><code>MOTIONCAL_TEST_DRAG</code></td><td>Rail drag map, <code>AXIS=X</code>, <code>Y</code> or <code>XY</code>. <code>SPEED=</code> in mm/s; <code>CURRENT_CUT=</code> is how many percent the motor current is lowered for the measurement (0 leaves it alone).</td></tr>
   <tr><td><code>MOTIONCAL_STEP_CHECK</code></td><td>Lost-steps check. <code>IN_PRINT=1</code> for the line in the end G-code.</td></tr>
   <tr><td><code>MOTIONCAL_SQUARE_FILE</code></td><td>Writes the print file for the skew and size square.</td></tr>
   <tr><td><code>MOTIONCAL_TEST_Z_BACKLASH</code></td><td>Z backlash, with a probe that reads a distance.</td></tr>
