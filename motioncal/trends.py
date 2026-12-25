@@ -58,28 +58,68 @@ def belt_mode(b):
 
 
 def belt_main_pair(b):
-    """The main peak pair of a belt result: the one with the largest a_psd
-    (as tips.belt_changes takes it), or None. (Up to 0.43.1 the first pair
-    was taken, which is the lowest in frequency.)"""
-    best = None
-    pairs = [p for p in b.get("pairs") or [] if isinstance(p, dict)]
-    for p in pairs:
-        if _f(p.get("a_psd")) is None:
-            continue
-        if best is None or _f(p["a_psd"]) > _f(best["a_psd"]):
-            best = p
-    # a result that stored no heights: its first pair, as before
-    return best if best is not None else (pairs[0] if pairs else None)
+    """The main peak pair of a belt result (0.44.1: the one rule shared with
+    the tips, analysis/belts.main_pair: from the rating's own pairs where the
+    result has them, else from the stored pairs across both belts), or
+    None. (Up to 0.43.1 the first pair was taken, which is the lowest in
+    frequency; 0.44.0 took belt A's tallest.)"""
+    from .analysis import belts as _belts
+    return _belts.main_pair(b)
 
 
 def belt_gap(p):
-    """The frequency gap of a pair in Hz: the finer reading between the
-    spectrum's points where stored (0.41.0), else the plain one."""
+    """The frequency gap of a pair in Hz: from main_pair() its gap_hz (the
+    finer reading where stored); for a stored pair row the finer reading
+    between the spectrum's points where stored (0.41.0), else the plain
+    one."""
+    if not isinstance(p, dict):
+        return None
+    if "gap_hz" in p:
+        g = _f(p.get("gap_hz"))
+        return None if g is None else abs(g)
     a, b = _f(p.get("a_fine_hz")), _f(p.get("b_fine_hz"))
     if a is not None and b is not None:
         return abs(b - a)
     d = _f(p.get("diff_hz"))
     return None if d is None else abs(d)
+
+
+PAIR_MOVED = 0.25       # one pair only: moved this share: another resonance
+TOGETHER = 0.03         # pairs moving by ratios this close move together
+
+
+def pair_changed(prev, cur):
+    """0.44.1: is this run's main pair another resonance than the previous
+    run's (then the trend line is not drawn from one to the other)?
+    A retension moves every peak by about the same ratio and keeps their
+    order, so it is never a change (R3-8). With the same number of pairs in
+    both runs: the main pair's place in the order by frequency changed
+    (two peaks swapped rank). With different numbers: the other pairs do
+    not move by the main pair's ratio and the previous run's pair nearest
+    this main pair is not its main pair. With one pair on either side: it
+    moved by more than PAIR_MOVED of its frequency."""
+    try:
+        ph, ch = float(prev["pair_hz"]), float(cur["pair_hz"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if ph <= 0. or ch <= 0.:
+        return False
+    nums = lambda d, own: sorted(set(
+        [float(x) for x in d.get("pair_others") or []
+         if isinstance(x, (int, float)) and x > 0] + [own]))
+    po, co = nums(prev, ph), nums(cur, ch)
+    if len(po) == 1 or len(co) == 1:
+        return abs(ch - ph) > PAIR_MOVED * ph
+    rank = lambda xs, v: min(range(len(xs)), key=lambda i: abs(xs[i] - v))
+    if len(po) == len(co):
+        return rank(po, ph) != rank(co, ch)
+    k = ch / ph
+    together = sum(1 for x in co if x != ch and any(
+        abs(x / (y * k) - 1.) <= TOGETHER for y in po if y != ph))
+    if together >= 1:
+        return False
+    near = min(po, key=lambda x: (abs(x - ch), x))
+    return abs(near - ph) > 0.05
 
 
 def _points(res, out):
@@ -121,15 +161,23 @@ def _points(res, out):
             except Exception:
                 rt = None
         if isinstance(rt, dict) and _f(rt.get("score")) is not None:
-            out.append({"series": "belt_rating", "chip": chip, "mode": mode,
-                        "value": _f(rt["score"]), "unit": "",
-                        "label": "Belt rating"})
-        p = belt_main_pair(b)
+            pt = {"series": "belt_rating", "chip": chip, "mode": mode,
+                  "value": _f(rt["score"]), "unit": "",
+                  "label": "Belt rating"}
+            if rt.get("from_stored"):
+                # 0.44.1: worked out now from the run's stored curves
+                pt["from_stored"] = True
+            out.append(pt)
+        p = belt_main_pair(dict(b, rating=rt) if isinstance(rt, dict) else b)
         g = belt_gap(p) if p else None
         if g is not None:
-            out.append({"series": "belt_pair_diff", "chip": chip,
-                        "mode": mode, "value": g, "unit": "Hz",
-                        "label": "Belt main peak difference"})
+            pt = {"series": "belt_pair_diff", "chip": chip,
+                  "mode": mode, "value": g, "unit": "Hz",
+                  "label": "Belt main peak difference"}
+            if p.get("hz") is not None:     # (where the pair's place is known)
+                pt["pair_hz"] = round(p["hz"], 1)
+                pt["pair_others"] = [round(x, 1) for x in p["others"]]
+            out.append(pt)
 
 
 def points_for(run_dir):
@@ -215,9 +263,29 @@ class TrendCache:
                 del self.cache[rid]          # a run deleted since (0.44.0)
             for s in series.values():
                 s["points"].sort(key=lambda p: p.get("t") or 0)
-                s["change"] = change(s["points"])
+                if s["series"] == "belt_pair_diff":
+                    mark_pair_changes(s)
+                s["change"] = change(s["points"][s.get("segment_from", 0):])
             return {"series": sorted(series.values(), key=lambda s: (
                 s["series"], s["chip"] or "", s.get("mode") or ""))}
+
+
+def mark_pair_changes(s):
+    """0.44.1: in the belt main peak difference series, a point whose main
+    pair is another resonance than the previous point's gets
+    "pair_changed": True (the page does not draw the line into it), and
+    the trend is worked out from the last such point on ("segment_from",
+    an index into the sorted points)."""
+    s["segment_from"] = 0
+    pts = s["points"]
+    for k in range(1, len(pts)):
+        # (points are copies made for this answer: the cached ones stay as
+        # they are)
+        if pair_changed(pts[k - 1], pts[k]):
+            pts[k]["pair_changed"] = True
+            s["segment_from"] = k
+        else:
+            pts[k].pop("pair_changed", None)
 
 
 # Two-sided 5 % limits of Student's t for n - 2 degrees of freedom (n runs);

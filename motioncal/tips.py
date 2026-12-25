@@ -150,21 +150,65 @@ def newest(run_dir, test):
 
 
 # -- the belts in one word ------------------------------------------------------------
+def _rated_state(r):
+    """0.44.1: the belts in one word by a result's rating, so that a tip
+    never says the opposite of the rating beside it: "match" for a rating
+    of Excellent or Good; "differ" where the rating itself names a tension
+    gap (its cause is the frequency gap, in the tallest pair, and it reads
+    under Good); "unclear" otherwise. (state, Hz apart, lower belt), or
+    None for a result without a score (no signal, no complete pair)."""
+    rt = r["rating"]
+    if rt.get("score") is None:
+        return None
+    gap = next((p for p in rt.get("pairs") or []
+                if isinstance(p, dict) and p.get("costs")), None)
+    apart, lower = 0., None
+    if gap is not None and isinstance(gap.get("gap_hz"), (int, float)):
+        apart = abs(float(gap["gap_hz"]))
+        lower = "A" if gap["gap_hz"] > 0 else "B" if gap["gap_hz"] < 0 \
+            else None
+    else:
+        t = next((t for t in rt.get("terms") or []
+                  if isinstance(t, dict) and t.get("name") == "frequency_gap"),
+                 None)
+        if t and isinstance(t.get("value"), (int, float)):
+            apart = float(t["value"])
+    if rt.get("verdict") in ("Excellent", "Good"):
+        return "match", apart, lower
+    if rt.get("main") == "frequency_gap" and rt.get("gap_on_main_pair"):
+        return "differ", apart, lower
+    return "unclear", apart, lower
+
+
 def belt_state(belts):
     """{"state": "match" | "differ" | "unclear", "apart": Hz, "lower": "A" /
-    "B" / None, "verdict"} over every sensor of a belt result, or None."""
-    rs = [r for r in (belts or {}).values() if r and r.get("pairs")]
+    "B" / None, "verdict"} over every sensor of a belt result, or None.
+    0.44.1: a result with a rating goes by the rating (_rated_state), every
+    sensor alike; where the sensors do not agree, "unclear"."""
+    rs = [r for r in (belts or {}).values()
+          if isinstance(r, dict) and (r.get("pairs")
+                                      or isinstance(r.get("rating"), dict))]
     if not rs:
         return None
-    if any(r.get("verdict") == "Runs disagree" for r in rs):
+    if any(r.get("verdict") == "Runs disagree"
+           or (r.get("rating") or {}).get("verdict") == "Runs disagree"
+           for r in rs):
         return {"state": "unclear", "apart": 0., "lower": None,
                 "verdict": "Runs disagree"}
+    rated = [r for r in rs if isinstance(r.get("rating"), dict)]
+    if rated:
+        got = [x for x in (_rated_state(r) for r in rated) if x is not None]
+        names = set(x[0] for x in got)
+        state = names.pop() if len(names) == 1 else "unclear"
+        same = [x for x in got if x[0] == state]
+        top = max(same, key=lambda x: x[1]) if same else ("unclear", 0., None)
+        return {"state": state, "apart": top[1], "lower": top[2],
+                "verdict": rated[0]["rating"].get("verdict")}
     worst, lower, fine = 0., None, True
     for r in rs:
-        # 0.44.0: by the new rating where the result has one
-        v = (r.get("rating") or {}).get("verdict") or r.get("verdict")
+        v = r.get("verdict")
         fine = fine and v in ("Excellent", "Good")
-        for p in r["pairs"]:
+        for p in r.get("pairs") or []:
             a, b = p.get("a_fine_hz"), p.get("b_fine_hz")
             if a is None or b is None:
                 a, b = p.get("a_hz"), p.get("b_hz")
@@ -176,8 +220,7 @@ def belt_state(belts):
     state = "match" if fine and worst <= MATCH_HZ else \
         "differ" if worst > DIFFER_HZ else "unclear"
     return {"state": state, "apart": worst, "lower": lower,
-            "verdict": (rs[0].get("rating") or {}).get("verdict")
-            or rs[0].get("verdict")}
+            "verdict": rs[0].get("verdict")}
 
 
 def _belt_words(b, when, later=False):
@@ -191,9 +234,10 @@ def _belt_words(b, when, later=False):
         return (" The belts match (%s), so uneven belt tension is not the "
                 "likely cause." % when)
     if b["state"] == "differ":
-        return (" The belts are up to %.1f Hz apart (%s; belt %s is the lower "
-                "one): even them out first, then run this test again."
-                % (b["apart"], when, b["lower"]))
+        return (" The belts are up to %.1f Hz apart (%s%s): even them out "
+                "first, then run this test again."
+                % (b["apart"], when, "; belt %s is the lower one" % b["lower"]
+                   if b.get("lower") else ""))
     return ""
 
 
@@ -462,32 +506,49 @@ def shaper_changes(shaper, before, run_id, corexy=True):
             for a in sorted(best)]
 
 
+def _with_rating(r):
+    """A belt result with its rating: a result stored before 0.44.0 gets
+    one from its stored curves (in memory), as everywhere else."""
+    if isinstance(r.get("rating"), dict):
+        return r
+    try:
+        from .analysis import belts as _belts
+        rt = _belts.stored_rating(r)
+    except Exception:
+        rt = None
+    return dict(r, rating=rt) if isinstance(rt, dict) else r
+
+
+NOT_RATED = ("Runs disagree", "No usable signal", "No complete pair")
+
+
 def belt_changes(belts, before, run_id):
-    """Both belts' main peak against the last belt run."""
+    """Both belts' main peak against the last belt run. 0.44.1: the main
+    pair by the same rule as the trend chart (analysis/belts.main_pair)."""
+    from .analysis import belts as _belts
     for chip, r in sorted((belts or {}).items()):
         o = (before or {}).get(chip)
-        if not r or not o or not r.get("pairs") or not o.get("pairs"):
+        if not isinstance(r, dict) or not isinstance(o, dict):
             continue
         if mode_of({"excitation": r.get("sweep")}) != mode_of(
                 {"excitation": o.get("sweep")}):
             continue            # Pulse against Sweep: not like for like
-        if r.get("verdict") == "Runs disagree" \
-                or o.get("verdict") == "Runs disagree":
+        if any(x.get("verdict") in NOT_RATED or x.get("rated") is False
+               or (x.get("rating") or {}).get("verdict") in NOT_RATED
+               for x in (r, o)):
             continue
-        pr = [p for p in r["pairs"] if isinstance(p, dict) and p.get("a_hz")]
-        po = [p for p in o["pairs"] if isinstance(p, dict) and p.get("a_hz")]
-        if not pr or not po:
+        a = _belts.main_pair(_with_rating(r))
+        b = _belts.main_pair(_with_rating(o))
+        if not a or not b or a["source"] != b["source"] \
+                or a["hz"] is None or b["hz"] is None or not b["others"]:
             continue
-        top = lambda ps: max(ps, key=lambda p: p.get("a_psd") or 0.)
-        a = top(pr)
         # 0.44.0 (I.md 3): compare like with like. The earlier run's pair
         # nearest this run's main pair in frequency; when the earlier run's
-        # strongest pair is another one (two peaks of similar height swapped
+        # main pair is another one (two peaks of similar height swapped
         # rank), there is no tip.
-        near = min(po, key=lambda p: abs(float(p["a_hz"]) - float(a["a_hz"])))
-        if near is not top(po):
+        near = min(b["others"], key=lambda x: (abs(x - a["hz"]), x))
+        if abs(near - b["hz"]) > 0.05:
             continue
-        b = near
         d = [(a[k] - b[k]) / b[k] for k in ("a_hz", "b_hz")
              if a.get(k) and b.get(k)]
         if len(d) < 2 or min(abs(x) for x in d) < MOVED_SHARE \

@@ -65,6 +65,8 @@ CHOPPER = {
                 "src": "ds2240", "where": "SpreadCycle chapter, tables 13 and 14"},
     "tmc2660": {"off_base": 12, "tbl": (16, 24, 36, 54), "toff1_tbl": 1,
                 "band": None, "tbl_rec": None, "max_sum": 15,
+                # Klipper's own start-up check (tmc2660.py, chm 0)
+                "max_raw_sum": 15,
                 "src": "ds2660", "where": "sections 6.6 and 9"},
 }
 # Share of a chopper cycle the two slow decay phases take, by the datasheets'
@@ -378,9 +380,55 @@ def current_setting(fl):
 
 def hysteresis_limit(dtype):
     """Largest start hysteresis (hstrt part plus hend part) MotionCal will
-    ask for: 16, the datasheets' limit at the largest current setting; 15
-    on the TMC2660 (its register table, section 6.6)."""
-    return (CHOPPER.get(dtype) or {}).get("max_sum", 16)
+    ask for: 16, the datasheets' limit at the largest current setting. On
+    the TMC2660 Klipper refuses to start when the raw driver_HSTRT +
+    driver_HEND is above 15 (klippy/extras/tmc2660.py, SpreadCycle), and
+    the start hysteresis is that raw sum less 2, so 13 there (0.44.1)."""
+    ch = CHOPPER.get(dtype) or {}
+    lim = ch.get("max_sum", 16)
+    raw = ch.get("max_raw_sum")
+    if raw is not None:
+        lim = min(lim, raw - 2)
+    return lim
+
+
+def chopper_problem(dtype, toff, hstrt, hend, tbl=None, chm=None):
+    """Why a SpreadCycle chopper setting may not be used on this driver,
+    or None (0.44.1). Every rule that would make Klipper refuse to start
+    after a save, or that the datasheet forbids:
+      toff 1-15 (0 switches the driver off), hstrt 0-7, hend 0-15 (the
+      field widths Klipper's tmc*.py hold driver_TOFF/HSTRT/HEND to);
+      start hysteresis (hstrt+1)+(hend-3) at most 16 (datasheets);
+      TMC2660 in SpreadCycle (chm 0): raw hstrt + hend at most 15
+      (Klipper's start-up check in tmc2660.py);
+      toff 1 only with the blank time the datasheet asks for (tbl known)."""
+    try:
+        toff, hstrt, hend = int(toff), int(hstrt), int(hend)
+    except (TypeError, ValueError):
+        return "toff, hstrt and hend must be whole numbers"
+    if not 1 <= toff <= 15:
+        return "toff must be 1 to 15 (0 would switch the driver off)"
+    if not 0 <= hstrt <= 7 or not 0 <= hend <= 15:
+        return "hstrt must be 0-7 and hend 0-15"
+    if effective_hysteresis(hstrt, hend) > 16:
+        return "hstrt + hend too large (TMC limit)"
+    ch = CHOPPER.get(str(dtype or "").lower()) or {}
+    raw = ch.get("max_raw_sum")
+    if raw is not None and not chm and hstrt + hend > raw:
+        return ("hstrt %d + hend %d is %d; on the %s Klipper refuses to start "
+                "when driver_HSTRT + driver_HEND is above %d"
+                % (hstrt, hend, hstrt + hend, CHIPS.get(dtype, dtype), raw))
+    if tbl is not None and toff == 1:
+        try:
+            tbl = int(tbl)
+        except (TypeError, ValueError):
+            tbl = None
+        need = ch.get("toff1_tbl")
+        if tbl is not None and need is not None and tbl < need:
+            return ("toff 1 needs tbl %d or more on the %s (the driver has "
+                    "tbl %d); its datasheet does not allow toff 1 with a "
+                    "shorter blank time" % (need, CHIPS.get(dtype, dtype), tbl))
+    return None
 
 
 # -- CoolStep: configured is not the same as acting
@@ -637,7 +685,8 @@ def findings(d):
     # -- hysteresis
     if hstrt is not None and hend is not None and toff:
         eff = effective_hysteresis(hstrt, hend)
-        lim = hysteresis_limit(dtype)
+        # the datasheet's limit (not Klipper's raw TMC2660 rule, below)
+        lim = (CHOPPER.get(dtype) or {}).get("max_sum", 16)
         cs = current_setting(fl)
         if int(fl.get("chm") or 0) == 1:
             skipped.append({"what": "Hysteresis",
@@ -655,6 +704,17 @@ def findings(d):
                               "At the largest current setting (irun 31), which this "
                               "driver is at, the limit is %d."
                               % (hstrt, hend, eff, lim), cite()))
+            raw = (CHOPPER.get(dtype) or {}).get("max_raw_sum")
+            if raw is not None and int(hstrt) + int(hend) > raw:
+                # 0.44.1 (audit S2 S1): Klipper's own start-up check
+                out.append(_f(WARN, "hstrt and hend are above what Klipper "
+                              "accepts at start-up",
+                              "hstrt %d + hend %d is %d. Klipper refuses to "
+                              "start when driver_HSTRT + driver_HEND is above "
+                              "%d on this driver (klippy/extras/tmc2660.py), "
+                              "so these values must not go into printer.cfg."
+                              % (hstrt, hend, int(hstrt) + int(hend), raw),
+                              cite()))
             formula = hysteresis_formula(dtype)
             info, why = hysteresis_info(d) if formula else (None, None)
             if not formula:

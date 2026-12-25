@@ -153,6 +153,8 @@ async def main():
                 "&&!document.querySelector('#twrWrite').disabled)", timeout=150000)
         if VARIANT == "nonozzle":
             check(await val("nozzle") == "", "no nozzle size in the config: the field is empty")
+            check(not await pg.evaluate("document.querySelector('#twrDlg [data-twr-f=\"nozzle\"]').readOnly"),
+                  "no nozzle size in the config: the field can be typed in (0.44.1)")
             check("not found in your config: type it" in await pg.locator("#twrDlg").inner_text(),
                   "and says so")
             await pg.click("#twrOk")
@@ -185,6 +187,11 @@ async def main():
               "the description says pressure advance is off (the mock's can be switched off)")
         check([await val(k) for k in ("nozzle", "filament", "bx0", "bx1", "by0", "by1")]
               == ["0.4", "1.75", "0", "350", "0", "350"], "nozzle, filament and bed come from the config")
+        # 0.44.1 (interfaces-E 3): the service refuses a nozzle or filament diameter other than the config's, so the two
+        # fields are shown as read from the config and cannot be typed over; the line under each says where to change it
+        ro = await pg.evaluate("""()=>['nozzle','filament'].map(k=>{const i=document.querySelector('#twrDlg [data-twr-f="'+k+'"]');
+            return [i.readOnly,i.closest('label').textContent.includes('to change it, change printer.cfg')]})""")
+        check(ro == [[True, True], [True, True]], "nozzle and filament diameter from the config are read-only, with where to change them %s" % ro)
         check([await val(k) for k in ("nozzle_temp", "bed_temp", "fan", "speed", "layer_height")]
               == ["220", "60", "100", "100", "0.2"], "PLA 220 / 60, fan 100 %, walls 100 mm/s to start with")
         acc = await val("accel")
@@ -306,7 +313,7 @@ async def main():
         await pg.click("#twrWrite")
         await answered()
         err = await pg.locator("#twrErr").inner_text()
-        check("above the extruder's max_temp of 260" in err, "275 °C is refused: " + err[:90])
+        check("above the extruder's max_temp of 260" in err or "too close to the extruder's max_temp of 260" in err, "275 °C is refused: " + err[:90])
         await pg.fill('#twrDlg [data-twr-f="nozzle_temp"]', "245")
         # without the tick
         await pg.click("#twrOk")

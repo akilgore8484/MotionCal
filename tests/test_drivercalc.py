@@ -324,7 +324,9 @@ class Findings(unittest.TestCase):
         # TMC2660: 15, and its current setting is called cs
         self.assertTrue(warn("tmc2660", hstrt=7, hend=11, cs=31))
         self.assertFalse(warn("tmc2660", hstrt=7, hend=10, cs=31))
-        self.assertEqual(dc.hysteresis_limit("tmc2660"), 15)
+        # 0.44.1 (audit S2 S1): what MotionCal asks for on a TMC2660 is held
+        # to Klipper's raw driver_HSTRT + driver_HEND <= 15, start hysteresis 13
+        self.assertEqual(dc.hysteresis_limit("tmc2660"), 13)
         self.assertEqual(dc.hysteresis_limit("tmc5160"), 16)
         for total in range(-2, 16):
             hs, he = dc.split_hysteresis(total, 15)

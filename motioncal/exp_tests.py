@@ -440,7 +440,12 @@ def bedmap(ml, gcmd, run_dir, center, meta):
 FIELDS = ("toff", "hstrt", "hend")
 
 
-def tune_candidates(gcmd, cur):
+def tune_candidates(gcmd, cur, dtype=None, tbl=None, chm=None):
+    """The settings to try: CANDIDATES= or the default grid, each checked
+    with drivercalc.chopper_problem (0.44.1: also the TMC2660's raw
+    hstrt + hend limit and toff 1 with a short blank time, `tbl` being the
+    driver's own)."""
+    from . import drivercalc
     req = gcmd.get("CANDIDATES", None)
     out = []
     if req is not None and str(req).strip():
@@ -453,18 +458,71 @@ def tune_candidates(gcmd, cur):
                 for hend in (1, 3, 5) if not quick else (2,):
                     out.append({"toff": toff, "hstrt": hstrt, "hend": hend})
     for c in out:
-        # toff 0 switches the driver off; hstrt 0-7, hend 0-15 (encoded);
-        # the hysteresis (hstrt+1 + hend-3) must stay within 16
-        if not 1 <= c["toff"] <= 15:
-            raise ExpError("toff must be 1 to 15 (0 would switch the driver off)")
-        if not 0 <= c["hstrt"] <= 7 or not 0 <= c["hend"] <= 15:
-            raise ExpError("hstrt must be 0-7 and hend 0-15")
-        if (c["hstrt"] + 1) + (c["hend"] - 3) > 16:
-            raise ExpError("hstrt + hend too large (TMC limit)")
+        why = drivercalc.chopper_problem(dtype, c["toff"], c["hstrt"],
+                                         c["hend"], tbl, chm)
+        if why:
+            raise ExpError("%d:%d:%d: %s" % (c["toff"], c["hstrt"], c["hend"],
+                                             why))
     cur_t = {k: cur[k] for k in FIELDS}
     if cur_t not in out:
         out.insert(0, cur_t)
     return out, cur_t
+
+
+def write_order(now, want):
+    """The order to write toff, hstrt and hend in (0.44.1, audit S1 #4):
+    each SET_TMC_FIELD sends the whole CHOPCONF register, so in between the
+    driver holds a mix. toff first (it does not take part in the sum), then
+    the one of hstrt/hend that goes down, then the one that goes up: the
+    sum never goes above both the one before and the one asked for, so a
+    limit both keep (HSTRT+HEND, the TMC2660's raw sum) holds in between."""
+    now = now or {}
+    down, up = [], []
+    for f in ("hstrt", "hend"):
+        if f in now and int(want[f]) > int(now[f]):
+            up.append(f)
+        else:
+            down.append(f)
+    return ["toff"] + down + up
+
+
+def _tune_put_back(ml, th, name, fields, cur, now_set, meta):
+    """TUNE_DRIVER's put-back of toff/hstrt/hend (0.44.1, review R2-4).
+    Through MotionCal's own driver put-back where the Klipper object has it
+    (it tries every field, keeps what could not go back in the recovery
+    list, and returns the sentence for the user); else field by field in
+    write_order. Returns "" when everything is back, else what is not."""
+    try:
+        th.wait_moves()
+    except Exception:
+        logging.exception("MotionCal: waiting for the moves before the put-back")
+    put_back = getattr(ml, "_driver_put_back", None)
+    if callable(put_back):
+        try:
+            why = put_back(name, dict(cur), list(FIELDS))
+        except Exception as e:
+            logging.exception("MotionCal: putting back %s failed", name)
+            why = " %s: could not put back the driver settings (%s)" % (name, e)
+        if why:
+            meta.setdefault("errors", []).append(
+                "%s: driver settings not restored; restart Klipper" % name)
+        return why or ""
+    try:
+        held = {f: int(fields.get_field(f)) for f in FIELDS}
+    except Exception:
+        held = now_set
+    failed = []
+    for f in write_order(held, cur):
+        try:
+            ml.gcode.run_script_from_command(
+                "SET_TMC_FIELD STEPPER=%s FIELD=%s VALUE=%d" % (name, f, cur[f]))
+        except Exception:
+            logging.exception("MotionCal: restoring %s %s failed", name, f)
+            meta.setdefault("errors", []).append(
+                "%s: %s not restored; restart Klipper" % (name, f))
+            failed.append(f)
+    return (" %s could not be put back; restart Klipper" % ", ".join(failed)
+            if failed else "")
 
 
 CANDIDATES_HELP = ("CANDIDATES takes toff:hstrt:hend settings separated by /, "
@@ -522,7 +580,16 @@ def tune(ml, gcmd, run_dir, center, meta):
             ml._msg(gcmd, "%s: no TMC driver with chopper settings, skipped" % name)
             continue
         cur = {f: int(fields.get_field(f)) for f in FIELDS}
-        cands, cur_t = tune_candidates(gcmd, cur)
+        extra = {}
+        for f in ("tbl", "chm"):
+            try:
+                if fields.lookup_register(f, None) is not None:
+                    extra[f] = int(fields.get_field(f))
+            except Exception:
+                pass
+        cands, cur_t = tune_candidates(gcmd, cur, drv.get("type"),
+                                       extra.get("tbl"), extra.get("chm"))
+        now_set = dict(cur)
         if not ml.has_enable_pin(name):
             # Klipper switches such a driver on and off through toff and puts
             # back the toff it saw at start-up: another toff cannot be tried
@@ -553,28 +620,29 @@ def tune(ml, gcmd, run_dir, center, meta):
                                         name, c["toff"], c["hstrt"], c["hend"]))
                     k += 1
                     th.wait_moves()
-                    for f in FIELDS:
+                    for f in write_order(now_set, c):
                         ml.gcode.run_script_from_command(
                             "SET_TMC_FIELD STEPPER=%s FIELD=%s VALUE=%d"
                             % (name, f, c[f]))
+                    now_set = dict(c)
                     ml._survey_motor(gcmd, run_dir, center, name, steppers[name],
                                      u, accel, vmax, speeds, None, chips,
                                      prefix="tune%02d_r%d" % (ci, r + 1),
                                      extra={"candidate": c, "index": ci,
                                             "round": r + 1})
         finally:
-            th.wait_moves()
-            for f in FIELDS:
-                try:
-                    ml.gcode.run_script_from_command(
-                        "SET_TMC_FIELD STEPPER=%s FIELD=%s VALUE=%d"
-                        % (name, f, cur[f]))
-                except Exception:
-                    logging.exception("MotionCal: restoring %s %s failed", name, f)
-                    meta["errors"].append("%s: %s not restored; restart Klipper"
-                                          % (name, f))
+            not_back = _tune_put_back(ml, th, name, fields, cur, now_set, meta)
             if on:
                 eng.set_enabled(on, True)
+        if not_back:
+            # 0.44.1 (review R2-4): a driver setting that could not be put
+            # back is a failed put-back of a setting that affects motion:
+            # said, kept in the recovery list (Save refused), and no further
+            # motor is tested (no further motion)
+            ml._msg(gcmd, "%s: driver settings NOT restored:%s" % (name, not_back))
+            raise ExpError("%s: driver settings NOT restored to toff %d hstrt %d "
+                           "hend %d:%s No further motor was tested"
+                           % (name, cur["toff"], cur["hstrt"], cur["hend"], not_back))
         ml._msg(gcmd, "%s: driver settings restored to toff %d hstrt %d hend %d"
                 % (name, cur["toff"], cur["hstrt"], cur["hend"]))
 
@@ -605,6 +673,107 @@ def _rehome_check(ml, ref):
     after = _mcu_positions(ml)
     sd = _step_dists(ml)
     return {n: (after[n] - before[n]) * sd[n] for n in before}
+
+
+# 0.44.1 (audit S1 #3): how much room is kept beyond the worst case drift of
+# a block of strokes, to every axis end (mm)
+DRIFT_MARGIN = 5.0
+
+
+def stroke_reach(grads, d, length):
+    """How far one stroke of `length` toward the unit direction d (x, y, 0)
+    can carry the toolhead along x, y and z when any motor falls short of
+    its share, wholly or in part (a motor only ever turns the way it is
+    commanded, by at most its share). From the kinematics' own gradients
+    ({stepper: (dx, dy, dz)}): motors with the same gradient share a belt
+    or a screw and count as one. Returns (lo, hi): per axis the least and
+    the most the toolhead can move in that stroke (lo <= 0 <= hi).
+
+    drag.stall_reach answers a narrower question (one motor standing still,
+    a stroke along X or Y alone), so it is not used here: the limits test
+    has diagonal strokes, and on CoreXY one motor short on the way out and
+    the other on the way back add up sideways (audit R1-3)."""
+    import itertools
+    rows = []
+    for n in sorted(grads):
+        key = tuple(round(float(g), 9) for g in grads[n])
+        if key not in rows and any(abs(g) > 1e-12 for g in key):
+            rows.append(key)
+    want = np.array([d[0], d[1], 0.]) * float(length)
+    lo, hi = np.zeros(3), np.zeros(3)
+    if not rows:
+        return lo, hi
+    G = np.array(rows, dtype=float)
+    cmd = G.dot(want)
+    for f in itertools.product((0., 1.), repeat=len(rows)):
+        # the real motion is linear in each motor's share, so the extremes
+        # are where every motor turns fully or not at all
+        got = np.linalg.lstsq(G, cmd * np.array(f), rcond=None)[0]
+        lo, hi = np.minimum(lo, got), np.maximum(hi, got)
+    return lo, hi
+
+
+def drift_box(axes, margin=None):
+    """[(lo, hi)] for x, y, z: where the toolhead may be while nothing is
+    checked, DRIFT_MARGIN inside the travel; Z no lower than the bed (Z 0)
+    whatever position_min allows. None where the travel is not known."""
+    margin = DRIFT_MARGIN if margin is None else margin
+    out = []
+    for name in "xyz":
+        a = (axes or {}).get(name) or {}
+        if a.get("min") is None or a.get("max") is None:
+            out.append(None)
+            continue
+        lo = float(a["min"])
+        if name == "z":
+            lo = max(lo, 0.)
+        out.append((lo + margin, float(a["max"]) - margin))
+    return out
+
+
+def block_fits(start, k, to_p1_first, reach, box):
+    """Whether k strokes from the checked position `start` (x, y, z), the
+    first toward p1 when to_p1_first, keep the toolhead inside `box` in the
+    worst case. reach = stroke_reach for a stroke toward p1; one toward p0
+    is its mirror. Every stroke can add its own worst on each axis, and a
+    stroke that falls short adds nothing, so the sums bound every point on
+    the way too."""
+    lo, hi = np.array(reach[0]), np.array(reach[1])
+    up, down = np.array(start, dtype=float), np.array(start, dtype=float)
+    for i in range(k):
+        if (i % 2 == 0) == bool(to_p1_first):
+            up, down = up + hi, down + lo
+        else:
+            up, down = up - lo, down - hi
+    for j, b in enumerate(box):
+        if b is not None and (up[j] > b[1] + 1e-9 or down[j] < b[0] - 1e-9):
+            return False
+    return True
+
+
+def stroke_blocks(strokes, p0, p1, reach, box):
+    """Split `strokes` (from p0, first toward p1) into blocks, each followed
+    by a position check (re-home), so that the worst case drift of a block
+    stays inside `box` on every axis. A block holds an odd number of
+    strokes where it can, so that it ends on the other end (a shortfall the
+    same way out and back shows there). Returns the block sizes, or None
+    when not even one stroke fits."""
+    out, done, at_p1 = [], 0, False
+    while done < strokes:
+        start = p1 if at_p1 else p0
+        if not block_fits(start, 1, not at_p1, reach, box):
+            return None
+        left = strokes - done
+        k = 1
+        while k < left and block_fits(start, k + 1, not at_p1, reach, box):
+            k += 1
+        if k < left and k > 1 and k % 2 == 0:
+            k -= 1
+        out.append(k)
+        done += k
+        if k % 2:
+            at_p1 = not at_p1
+    return out
 
 
 def limits(ml, gcmd, run_dir, center, meta):
@@ -638,9 +807,44 @@ def limits(ml, gcmd, run_dir, center, meta):
         accels.append(round(a))
         a *= 1 + step
     ref = [center[0], center[1], center[2]]
+    dirs = [("X", (1., 0.)), ("Y", (0., 1.)),
+            ("X+Y", (math.sqrt(.5), math.sqrt(.5))),
+            ("X-Y", (math.sqrt(.5), -math.sqrt(.5)))]
+    # 0.44.1 (audit S1 #3, R1-3): nothing is known about the position
+    # between checks, and a motor that falls short lets the toolhead drift,
+    # on CoreXY also sideways. Each direction's strokes are cut into blocks
+    # whose worst case drift (from the kinematics, every motor short in the
+    # worst way on every stroke) stays DRIFT_MARGIN inside the travel on
+    # every axis, Z no lower than the bed; the position is checked
+    # (re-homed) after each block. Worked out before anything moves.
+    try:
+        grads = kinematics.gradients_from(
+            list(th.get_kinematics().get_steppers()), ref)
+    except Exception as e:
+        raise ExpError("cannot work out from the kinematics how far a motor "
+                       "that loses steps could take the toolhead (%s), so the "
+                       "test is not run" % e)
+    box = drift_box(ax)
+    plans = {}
+    for label, d in dirs:
+        p0 = [center[0] - d[0] * length / 2, center[1] - d[1] * length / 2,
+              center[2]]
+        p1 = [center[0] + d[0] * length / 2, center[1] + d[1] * length / 2,
+              center[2]]
+        blocks = stroke_blocks(strokes, p0, p1, stroke_reach(grads, d, length),
+                               box)
+        if blocks is None:
+            raise ExpError(
+                "a motor that loses steps during one %g mm stroke along %s "
+                "could take the toolhead closer than %g mm to the end of an "
+                "axis (or below Z 0); use shorter strokes (LENGTH) or a test "
+                "point further from the ends (or higher)"
+                % (length, label, DRIFT_MARGIN))
+        plans[label] = (p0, p1, blocks)
     res = {"speeds": speeds, "accels": accels, "tolerance_mm": tol,
            "strokes": strokes, "length": length, "baseline": [], "stages": [],
-           "checked": "each direction"}
+           "checked": "each direction",
+           "blocks": dict((k, v[2]) for k, v in plans.items())}
     meta["limits"] = res
     # baseline: how well homing repeats with nothing done in between
     for _ in range(2):
@@ -650,9 +854,6 @@ def limits(ml, gcmd, run_dir, center, meta):
         raise ExpError("homing alone repeats only to %.3f mm (tolerance %.3f); "
                        "raise TOLERANCE or check the endstops" % (base, tol))
     lifted, put_back = kinematics.lift_axis_limits(th.get_kinematics(), top)
-    dirs = [("X", (1., 0.)), ("Y", (0., 1.)),
-            ("X+Y", (math.sqrt(.5), math.sqrt(.5))),
-            ("X-Y", (math.sqrt(.5), -math.sqrt(.5)))]
     try:
         for v in speeds:
             for a in accels:
@@ -664,24 +865,36 @@ def limits(ml, gcmd, run_dir, center, meta):
                 err = {}
                 for label, d in dirs:
                     ml._stop_point()        # R1: a Stop waits one direction at most
-                    p0 = [center[0] - d[0] * length / 2, center[1] - d[1] * length / 2,
-                          center[2]]
-                    p1 = [center[0] + d[0] * length / 2, center[1] + d[1] * length / 2,
-                          center[2]]
+                    p0, p1, blocks = plans[label]
                     ml._set_limits(vmax, min(a, amax))
                     ml._move(p0, ml.travel_speed)
                     th.wait_moves()
-                    ml._set_limits(max(v, vmax), a)
-                    e = th.get_position()[3]
-                    for i in range(strokes):
-                        th.move([_num(c) for c in (p1 if i % 2 == 0 else p0)] + [e],
-                                _num(v))
-                    # the strokes end on p1, the far point: checked there,
-                    # before the next direction (G-code's own position is
-                    # put right by the manual move inside the check)
-                    ml._set_limits(vmax, min(a, amax))
-                    de = _rehome_check(ml, p1)
-                    checks.append({"dir": label, "error_mm": de})
+                    at, far, de_dir, n_checks = p0, False, {}, 0
+                    for bi, k in enumerate(blocks):
+                        if bi:
+                            ml._stop_point()    # the position was just checked
+                        ml._set_limits(max(v, vmax), a)
+                        e = th.get_position()[3]
+                        for i in range(k):
+                            to_far = (i % 2 == 0) != far
+                            at = p1 if to_far else p0
+                            th.move([_num(c) for c in at] + [e], _num(v))
+                        if k % 2:
+                            far = not far
+                        # checked where the block ended (G-code's own
+                        # position is put right by the manual move inside
+                        # the check)
+                        ml._set_limits(vmax, min(a, amax))
+                        de = _rehome_check(ml, at)
+                        n_checks += 1
+                        for n, x in de.items():
+                            if abs(x) > abs(de_dir.get(n, 0.)):
+                                de_dir[n] = x
+                        if max([0.] + [abs(x) for x in de.values()]) > tol:
+                            break       # no more strokes after a loss
+                    de = de_dir
+                    checks.append({"dir": label, "error_mm": de,
+                                   "checks": n_checks})
                     for n, x in de.items():
                         if abs(x) > abs(err.get(n, 0.)):
                             err[n] = x
@@ -745,4 +958,13 @@ def excite(ml, gcmd):
         ml._restore_limits(saved)
         if off:
             shaper.enable_shaping()
+        # 0.44.1 (audit S1 #2): the shaking moves are toolhead moves, which
+        # G-code's own position does not follow; without this the next
+        # relative move would start from the point instead of from here
+        try:
+            gm = ml.printer.lookup_object("gcode_move", None)
+            if gm is not None:
+                gm.reset_last_position()
+        except Exception:
+            logging.exception("MotionCal: resetting the G-code position failed")
     return {"axis": axis, "freq": freq, "seconds": secs, "shaping": bool(shaping)}

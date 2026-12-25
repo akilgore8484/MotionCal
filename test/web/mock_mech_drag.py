@@ -21,6 +21,14 @@ noise, a lower number for a higher load) go through drag.py's own analysis.
   belt     X: a tight spot that only stepper_x shows
   stall    X: a spot so tight that the reading falls to zero there at a
            current cut by 50 %
+  asym     X: a spot +30 % toward +X, +7 % toward -X (two-way, the weaker side named)
+  motoronly X: a spot of 14 % on stepper_x alone (7 % on the average of the two)
+  narrow   X: a dip 4 mm wide at 200 mm (one or two readings per stroke)
+  lowsens  X: passes that wobble against each other: nothing found, the limit above 8 %
+`fault` (0.44.1): a dict stored as what stopped the test on the first axis; such a run has no
+results.json (as the plugin leaves it) unless `analysed=True`
+(kind stall / unchecked / restore / shutdown), with "X and Y are no longer
+marked as homed" except for restore.
 
 `cut` is the current reduction in percent (0.43.1; 25 unless given): the
 motors run at 0.80 A and are measured at (100 - cut) % of it.
@@ -31,6 +39,7 @@ import json
 import math
 import os
 import random
+import zlib
 import time
 
 from motioncal.mech import drag
@@ -148,6 +157,13 @@ KINDS = {
     "nomap": {"x": lambda pos, d, p, m: 0.745},
     "belt": {"x": lambda pos, d, p, m: _spot(180., 0.5)(pos) if m == "stepper_x" else 0.},
     "stall": {"x": lambda pos, d, p, m: _spot(180., 0.6)(pos)},
+    # 0.44.1 (interfaces-B): a spot much stronger one way (RDM-03), a spot on one motor's line alone, too small to pass
+    # on the average of the two (RDM-02), a dip about one reading wide (RDM-01), passes that wobble against each other
+    # so that the limit for a finding rises above 8 % (RDM-06)
+    "asym": {"x": lambda pos, d, p, m: _spot(150., 0.30 if d > 0 else 0.05)(pos)},
+    "motoronly": {"x": lambda pos, d, p, m: _spot(150., 0.10)(pos) if m == "stepper_x" else 0.},
+    "narrow": {"x": lambda pos, d, p, m: 0.375 if abs(pos - 200.) < 2. else 0.},
+    "lowsens": {"x": lambda pos, d, p, m: 0.08 * math.sin(pos / 9. + 2.3 * p + (0.7 if m == "stepper_y" else 0.))},
 }
 
 
@@ -182,10 +198,12 @@ def _readings(plan, load, passes, rng, base=200., noise=3., gain=1.):
 
 
 def make_run(data, run_id, kind="even", axes="xy", speed=None, passes=3, tag=None,
-             mode=None, restored=True, sgt=None, cut=25.):
+             mode=None, restored=True, sgt=None, cut=25., fault=None, analysed=None):
     """Write a drag map run (meta.json, raw/drag.json, results.json)."""
     pr = _Printer(mode_of(data) if mode is None else mode)
-    rng = random.Random(hash((run_id, kind)) & 0xffff)
+    # 0.44.1: a seed that is the same in every process (hash() of a string changes from run to run), so that a
+    # made-up run reads the same each time the test runs
+    rng = random.Random(zlib.crc32(("%s|%s" % (run_id, kind)).encode()) & 0xffff)
     meta = {"run_id": run_id, "version": "0.43.0", "created": time.time(),
             "tests": ["drivers", "drag"], "done": ["drivers", "drag"],
             "command": "MOTIONCAL_TEST_DRAG AXIS=%s CURRENT_CUT=%g CONFIRM=1" % (axes.upper(), cut),
@@ -212,6 +230,11 @@ def make_run(data, run_id, kind="even", axes="xy", speed=None, passes=3, tag=Non
                 if m["ok"] and m["reg"] == "DRV_STATUS":
                     m.update(sgt_was=sgt[0], sgt_used=sgt[1])
                     p["notes"].append(drag.sgt_note(m["stepper"], sgt[0], sgt[1]))
+        if fault and a == axes[0]:      # 0.44.1 (RDM-07): what stopped the test, as the run stores it for X
+            p["fault"] = dict(fault)
+            p["unhomed"] = "X and Y are no longer marked as homed" if fault.get("kind") != "restore" else None
+            meta["drag"]["fault"] = dict(fault, axis=a)
+            meta["drag"]["unhomed"] = p["unhomed"]
         meta["drag"]["axes"][a] = p
         raw[a] = {"motors": _readings(p, KINDS[kind].get(a), passes, rng,
                                       gain=100. / (100. - cut))}
@@ -222,7 +245,17 @@ def make_run(data, run_id, kind="even", axes="xy", speed=None, passes=3, tag=Non
     exp = {"drag": drag.analyze(d, meta)}
     res = {"run_id": run_id, "analysis_version": "0.43.0", "experimental": exp,
            "errors": [], "summary": drag.summary_lines(exp["drag"])}
+    # 0.44.1 (R4-1): a run stopped on a fault is left by the plugin with meta.json (meta.drag.fault) and its raw readings
+    # but, unless the plugin analysed it before raising, no results.json; analysed=True writes one anyway
+    if analysed is None:
+        analysed = not fault
     for name, obj in (("meta.json", meta), ("results.json", res)):
+        if name == "results.json" and not analysed:
+            try:
+                os.remove(os.path.join(d, name))
+            except OSError:
+                pass
+            continue
         with open(os.path.join(d, name), "w") as f:
             json.dump(obj, f)
     return res

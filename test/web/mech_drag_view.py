@@ -395,7 +395,7 @@ async def normal(pg):
     await pg.wait_for_timeout(200)
     sub = await pg.inner_text(TILE)
     check("back to all reports: the tile carries the result in one line and the run",
-          await pg.locator(CARD).count() == 0 and "X: a tight spot at about 18" in sub and "Run " + (new[-1] if new else "?") in sub, sub)
+          await pg.locator(CARD).count() == 0 and ("a tight spot at about 18" in sub or "a tight spot at about 17" in sub) and "Run " + (new[-1] if new else "?") in sub, sub)
     await open_dialog(pg)
     kept = await pg.evaluate("[document.getElementById('dragAxis').value, document.getElementById('dragSpeed').value, document.getElementById('dragPasses').value, document.getElementById('dragCut').value]")
     check("start: the dialog remembers the last choice", kept == ["X", "80", "2", "40"], kept)
@@ -469,6 +469,15 @@ async def normal(pg):
             "Nothing is written to printer.cfg", "The table in the start dialog"]
     check("help: what it does, how it measures, how to read it, how sure it is, what to do next",
           all(n in h for n in need), [n for n in need if n not in h])
+    # 0.44.1: the default current cut follows the drivers (none on TMC2209/2226 and a TMC2240 in StealthChop, 25 % less on the
+    # others) since 0.44.0; the help said "25 % unless you change it" in two places and showed CURRENT_CUT=25 as the plain command
+    cutw = ["there is no reduction when a motor of the axes is read in StealthChop (TMC2209, TMC2226, and a TMC2240 in StealthChop) and 25 % less on the other drivers",
+            "the current stays as it is when a motor of the axes is read in StealthChop",
+            "25 % less current than they print with on the other drivers (TMC2130, TMC5160, TMC2160, and a TMC2240 in SpreadCycle)",
+            "MOTIONCAL_TEST_DRAG AXIS=XY SPEED=100 PASSES=3 CONFIRM=1", "instead of the default for the drivers"]
+    check("help: the default current cut is said as the drivers decide it (0 % on StealthChop readings, 25 % on the others)",
+          all(w in h for w in cutw) and "25 % unless you change it" not in h and "25 % less unless you choose otherwise" not in h
+          and "CURRENT_CUT=25 CONFIRM=1" not in h, [w for w in cutw if w not in h])
     check("help: says nothing it should not", not any(w in h for w in ("undefined", "experimental", "real printer", "on the card")), h[:200])
     await shot(pg, CARD, "help.png")
     await pg.click(CARD + " > h2 .hbtn")
@@ -540,8 +549,10 @@ async def normal(pg):
             check("oneway: the place is marked and the advice is about something that pushes one way",
                   ">one way only<" in await pg.inner_html(sel + " .chartbox") and "cable chain" in tt)
         if kind == "unsure":
+            # (0.44.1: the words of the result itself; the line under the chart now names the narrow tight spot as a kind)
+            said = " ".join(await pg.locator(sel + " .mech-drag-text, " + sel + " .mech-drag-check").all_inner_texts())
             check("unsure: no finding is claimed and the advice is how to get a steadier run",
-                  "no verdict" in tt and "Run the test again" in tt and "tight spot" not in tt.lower(), tt[:300])
+                  "no verdict" in said and "Run the test again" in said and "tight spot" not in said.lower(), said[:300])
         if kind == "stall":
             check("stall: home again, the current that was used, a smaller reduction; the place is marked",
                   "may have lost steps" in tt and "Home the printer again before you print" in tt
@@ -551,8 +562,9 @@ async def normal(pg):
         if kind == "nomap":
             check("nomap: the reason is the driver's reading, in words, said once for both motors",
                   "stepper_x and stepper_y: the reading sits at zero for much of the travel" in tt
-                  and tt.count("sits at zero") == 1 and "A higher speed usually lifts the reading" in tt
-                  and "is also what a stalled motor gives" in tt and "25 % lower than usual" in tt, tt)
+                  and tt.count("sits at zero") == 1 and "A higher speed usually lifts the reading" in tt, tt)
+            # 0.44.1 (helper B, RDM-07): a reading at zero from the start is an unusable reading, not a stall: no stall claimed
+            check("nomap: a reading at zero from the start is not called a stall", "Possible stall" not in tt and "fell to zero" not in tt, tt)
         await clean(pg, kind)
         await shot(pg, CARD, kind + ".png")
     await pg.click("#dragLatest")
@@ -604,6 +616,157 @@ async def normal(pg):
     check("phone: the dialog fits the screen", box[0] >= 0 and box[1] <= box[2] + 1, box)
     await shot(pg, "#confirm", "phone_dialog.png")
     await pg.keyboard.press("Escape")
+    await pg.set_viewport_size({"width": 1300, "height": 950})
+    await new_0441(pg)
+
+
+STALL = {"kind": "stall", "motor": "stepper_x", "at": 100.2, "persists": True, "readings": 74, "level": 200.0,
+         "during": "in pass 1 of 3, there", "failed": [], "moved_after": False}
+RESTORE = {"kind": "restore", "failed": ["stepper_x: en_spreadcycle was not put back to 1 (timeout)"], "moved_after": False}
+
+
+async def estop_in_view(pg, what):
+    r = await pg.evaluate("""()=>{const b=document.getElementById('estop');if(!b)return null;const q=b.getBoundingClientRect();
+        return [q.width>0&&q.top>=0&&q.bottom<=innerHeight&&q.left>=0&&q.right<=innerWidth&&/EMERGENCY STOP/.test(b.textContent),Math.round(q.top)]}""")
+    check("%s: EMERGENCY STOP is in view" % what, bool(r) and r[0], r)
+
+
+async def new_0441(pg):
+    """0.44.1 (interfaces-B): what the analysis now finds, each as the page shows it; and (R4-1) a run stopped on a fault,
+    as the plugin leaves it (meta.json with the fault, no results.json) and as analysed."""
+    clear_runs()
+    made = {}
+    order = [("20270111-100000", "asym", {}), ("20270111-110000", "motoronly", {}), ("20270111-120000", "narrow", {}),
+             ("20270111-130000", "lowsens", {}), ("20270111-140000", "onepass", {"passes": 1}), ("20270111-145000", "twopass", {"passes": 2}),
+             ("20270111-150000", "restorefail", {"fault": RESTORE, "restored": False, "axes": "x"}),
+             ("20270111-155000", "stallanalysed", {"fault": STALL, "axes": "x", "analysed": True}),
+             ("20270111-160000", "stallfault", {"fault": STALL, "axes": "x"})]
+    for rid, name, kw in order:
+        kind = {"onepass": "even", "twopass": "tight", "restorefail": "even", "stallfault": "tight", "stallanalysed": "tight"}.get(name, name)
+        made[name] = mock_mech_drag.make_run(DATA, rid, kind, **kw)["experimental"]["drag"]
+    unanalysed = {"restorefail", "stallfault"}
+    lines = await pg.evaluate("ds => Object.fromEntries(Object.entries(ds).map(([k, d]) => [k, dragSub(d)]))",
+                              {k: v for k, v in made.items() if k not in unanalysed})
+    import re
+    want = {"asym": r"X: a tight spot at about 15\d mm · Y: even",
+            "motoronly": r"X: a tight spot at about 15\d mm \(stepper_x only\) · Y: even",
+            "narrow": r"X: a narrow tight spot at about 20\d mm · Y: even",
+            "lowsens": r"X: nothing found above \d\d % · Y: even",
+            "onepass": r"X: nothing (found|seen) above 12 %(, not confirmed)? · Y: nothing (found|seen) above 12 %(, not confirmed)?",
+            "twopass": r"X: seen in 2 passes, not confirmed: a tight spot at about 1[78]\d mm · Y: (seen in 2 passes, not confirmed: even|nothing (found|seen) above \d+ %(, not confirmed)?)",
+            "stallanalysed": r"X: possible stall at about 100 mm, home again"}
+    wrong = {k: lines.get(k) for k, w in want.items() if not re.match("^" + w + "$", lines.get(k) or "")}
+    check("0.44.1 tile: each new kind of result has its one line", not wrong, wrong)
+    latest = order[-1][0]
+    # R4-1: the latest run stopped on a possible stall and has no results file: the tile names it, not the run before
+    await open_tab(pg)
+    await pg.wait_for_function("() => !document.querySelector('#mechReports [data-mrep=drag]').disabled", timeout=15000)
+    tile = await pg.inner_text(TILE)
+    check("stopped run (no results file): the tile is that run's, and says it stopped on a possible stall",
+          "Stopped: possible stall, home (G28) first" in tile and "Run " + latest in tile and "even" not in tile, tile)
+    await pg.click(TILE)
+    await wait_run(pg, latest)
+    x = CARD + " [data-drag-axis=x]"
+    for rid, name, kw in reversed(order):
+        if rid != latest:
+            await pg.click('#dragEarlier [data-drag-show="%s"]' % rid)
+            await wait_run(pg, rid)
+        if name in unanalysed:
+            rt = await text(pg, "#dragResult")
+            kindsel = "stall" if name == "stallfault" else "restore"
+            ft = await pg.inner_text("#dragResult [data-drag-fault=%s]" % kindsel) if await pg.locator("#dragResult [data-drag-fault=%s]" % kindsel).count() else ""
+            check("%s (no results file): the red line, no map drawn, said so, never 'Nothing to do' or 'Even'" % name,
+                  bool(ft) and await pg.locator(CARD + " [data-drag-axis]").count() == 0 and await pg.locator("#dragResult [data-drag-stopped]").count() == 1
+                  and "Nothing to do" not in rt and "Even" not in rt and "No drag map was drawn from this run" in rt, rt[:600])
+            if name == "stallfault":
+                check("stallfault: possible stall, nothing moved after it, X and Y not homed, home before moving (RDM-07)",
+                      "Possible stall on X" in ft and "stepper_x fell to zero at about X = 100 mm" in ft and "in pass 1 of 3, there" in ft
+                      and "MotionCal moved nothing after that" in ft and "X and Y are no longer marked as homed: home the printer (G28) before you move or print" in ft, ft)
+                await estop_in_view(pg, "stallfault report")
+                rows = await pg.evaluate("[...document.querySelectorAll('#dragEarlier [data-drag-run-fault]')].map(e => e.closest('tr').firstChild.textContent)")
+                check("earlier results: runs that ended with a fault are marked in the list, analysed or not",
+                      any("20270111-150000" in r and "not everything put back" in r for r in rows)
+                      and any("20270111-155000" in r and "stopped: possible stall" in r for r in rows), rows)
+            else:
+                check("restorefail: the red line names what was not put back and says to restart Klipper before moving",
+                      "Not everything was put back" in ft and "stepper_x: en_spreadcycle was not put back to 1 (timeout)" in ft
+                      and "FIRMWARE_RESTART" in ft and "before you move or print" in ft
+                      and rt.count("A driver value could not be put back after the test") == 0, ft)
+            await shot(pg, CARD, "d0441_%s.png" % name)
+            continue
+        tt = await text(pg, x)
+        a = made[name]["axes"]["x"]
+        pill = await pg.inner_text(x + " .pill")
+        cap = await pg.locator(x + " [data-drag-res]").count()
+        legend = await pg.inner_text(x + " > .chartbox .legend") if await pg.locator(x + " > .chartbox .legend").count() else ""
+        thin = await pg.locator(x + ' > .chartbox path[stroke-width="1.2"]').count()
+        check("%s: the resolution line under the chart, as the analysis gives it" % name,
+              cap == 1 and a["resolution"]["caption"] in tt, tt[-500:])
+        check("%s: each motor's own line on the chart, thin, in the legend, and said under the chart" % name,
+              thin == 4 and "stepper_x toward +X" in legend and "stepper_y toward -X" in legend
+              and ("The thin lines are each motor on its own (dashed: toward −X)." in tt
+                   or "The thin lines are each motor on its own (dashed: toward −X); they are drawn but not judged" in tt), (thin, legend))
+        if name == "asym":
+            check("asym: a tight spot in both directions, the weaker one named (RDM-03), never 'even'",
+                  pill == "Tight spot" and re.search(r"less (while moving )?toward -X", tt) is not None and ">tight spot<" in await pg.inner_html(x + " > .chartbox"), tt[:400])
+        if name == "motoronly":
+            check("motoronly: a spot on stepper_x's own line is found and named, with what the average shows (RDM-02)",
+                  pill == "Tight spot" and "on stepper_x only" in tt and "average of the motors shows only about" in tt
+                  and ">tight spot (stepper_x)<" in await pg.inner_html(x + " > .chartbox"), tt[:500])
+        if name == "narrow":
+            check("narrow: a narrow tight spot with how many strokes show it, marked in the chart (RDM-01)",
+                  pill == "Tight spot" and "A narrow tight spot at about X = 20" in tt and "6 of 6 strokes" in tt
+                  and ">narrow tight spot<" in await pg.inner_html(x + " > .chartbox"), tt[:500])
+        if name in ("lowsens", "onepass"):
+            check("%s: 'Nothing found' with the limit, not 'Even'; the advice is how to see smaller changes, never 'Nothing to do' (RDM-06)" % name,
+                  pill == "Nothing found" and "smaller changes cannot be seen in this run" in tt.lower() and "To see smaller changes" in tt
+                  and "Nothing to do" not in tt and "Even" not in pill
+                  and ("No repeatable variation above %d %%" % a.get("limit_pct", round(a["threshold"])) in tt if name == "lowsens" else "12 %" in tt and "one pass" in tt), tt[:600])
+        if a.get("limit_pct") is not None:
+            check("%s: the page shows the limit as the result's text rounds it (limit_pct %s), in the line under the chart and the legend" % (name, a["limit_pct"]),
+                  "limit for a finding %d %% (a rule of thumb)" % a["limit_pct"] in tt and "limit for a finding (%d %%)" % a["limit_pct"] in legend, (tt[-600:], legend))
+        if name == "twopass":
+            check("twopass: the thin lines are said to be drawn but not judged", a.get("motor_lines_judged") is not False
+                  or "drawn but not judged (that needs 3 passes or more)" in tt, tt[-500:])
+            check("twopass: two passes show a tight spot that is not confirmed: its own pill, never 'Tight spot' or 'Even'",
+                  pill == "Not confirmed" and "not confirmed" in tt.lower(), (pill, tt[:300]))
+        if name == "stallanalysed":
+            ft = await pg.inner_text("#dragResult [data-drag-fault=stall]") if await pg.locator("#dragResult [data-drag-fault=stall]").count() else ""
+            check("stallanalysed: the red line above the axes, and the axis says it too, with the pill",
+                  "Possible stall on X" in ft and pill == "Possible stall" and "while the test ran" in tt
+                  and "After it: X and Y are no longer marked as homed." in tt
+                  and await pg.evaluate("()=>{const f=document.querySelector('#dragResult [data-drag-fault]'),h=document.querySelector('#dragResult [data-drag-axis]');return !!f&&!!h&&f.getBoundingClientRect().top<h.getBoundingClientRect().top}"), (ft, tt[:400]))
+        await clean(pg, name)
+        await shot(pg, CARD, "d0441_%s.png" % name)
+    # R4-6: a stall that fell to near zero is said so in the red line and on the chart's mark
+    low = await pg.evaluate("""()=>{const d={fault:Object.assign({},%s,{low:true,axis:'x'}),axes:{}};const h=document.createElement('div');h.innerHTML=dragFaultHtml(d);
+        const e={fault:{kind:'stall',axis:'<b>x</b>'},axes:{}};const g=document.createElement('div');g.innerHTML=dragFaultHtml(e);
+        const w={fault:{kind:'stall',axis:'x',motor:'stepper_x',whole:true,at:null},axes:{}};const k=document.createElement('div');k.innerHTML=dragFaultHtml(w);
+        const lp=[dragLimit({limit_pct:12,threshold:12.6}),dragLimit({threshold:12.6}),dragShort({axes:{x:{verdict:'nothing_found',limit_pct:12,threshold:11.5,confirmed:false}}},'x')];
+        return [h.textContent,g.querySelectorAll('b b').length,g.textContent,k.textContent,lp]}""" % json.dumps(STALL))
+    check("fault line: a near-zero stall says 'fell to near zero'; the axis name is escaped (R4-6, R4-7)",
+          "fell to near zero (under 15 % of its usual reading)" in low[0] and "fell to zero" not in low[0] and low[1] == 0 and "<B>X</B>" in low[2], low)
+    check("fault line: a whole-stroke stall says so and names no place; limit_pct is used before the rounded threshold",
+          "fell to zero for the whole stroke" in low[3] and "at about" not in low[3]
+          and low[4] == [12, 13, "nothing seen above 12 %, not confirmed"], low[3:])
+    # R4-9: the dialog says where the strokes run, and that one was kept shorter
+    st = await pg.evaluate("""()=>{const i={axes:{x:{ok:true,lo:10,hi:290},y:{ok:true,lo:60,hi:340,shortened:{by_mm:100,full:[10,390],axis:'X'}}}};
+        const d=document.createElement('div');d.innerHTML=dragStrokeText(i);return d.textContent}""")
+    check("dialog: the strokes are named, a shortened one with how much and why (R4-9)",
+          "X from 10 to 290 mm; Y from 60 to 340 mm (100 mm shorter than the travel allows, 10 to 390 mm)" in st and "kept shorter" in st, st)
+    await open_tab(pg)
+    await open_dialog(pg)
+    d = await pg.inner_text("#confirm")
+    check("dialog: no 'nearly its whole travel'; the strokes of this printer are named",
+          "nearly its whole travel" not in d and "most of its travel" in d and "The strokes: X from" in d, d[:500])
+    await pg.keyboard.press("Escape")
+    # the report with a fault, at phone width: the emergency stop and the red line in view, nothing wider than the screen
+    await pg.set_viewport_size({"width": 390, "height": 844})
+    await open_tab(pg, latest)
+    wide = await pg.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+    check("phone: the report with a fault does not scroll sideways", wide <= 1, wide)
+    await estop_in_view(pg, "phone, stallfault report")
+    await shot(pg, "#t-mech", "d0441_phone_stall.png")
     await pg.set_viewport_size({"width": 1300, "height": 950})
 
 

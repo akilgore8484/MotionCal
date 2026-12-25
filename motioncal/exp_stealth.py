@@ -685,6 +685,21 @@ def _wanted(ml, gcmd):
     return ok, skipped
 
 
+def from_dashboard(ml, gcmd):
+    """True for the command line the dashboard is running right now (0.44.1,
+    R1-6): the dashboard starts nothing while anything runs, so its command
+    never waited behind a test. Only that exact line counts, and only while
+    the dashboard runs it, so a console command cannot pass for one."""
+    script = getattr(getattr(ml, "web", None), "dashboard_script", None)
+    if not script:
+        return False
+    try:
+        line = gcmd.get_commandline()
+    except Exception:
+        return False
+    return str(line).strip() == str(script).strip()
+
+
 def refuse_if_busy(ml, gcmd, now=None):
     """The dashboard refuses to start a test while another one runs. From
     the console Klipper itself holds a new command back until the running
@@ -702,7 +717,13 @@ def refuse_if_busy(ml, gcmd, now=None):
     except Exception:
         batch = False
     t = last.get("finished")
+    # (0.44.1, R5-3) any MotionCal command that ran a second or more counts too
+    long_ = getattr(web, "last_long", None) or {}
+    if long_.get("finished") is not None and (t is None or long_["finished"] > t):
+        t, last = long_["finished"], long_
     now = time.time() if now is None else now
+    if from_dashboard(ml, gcmd):
+        return
     if not batch and t is not None and 0. <= now - t < QUEUED_WINDOW:
         raise gcmd.error(
             "MotionCal: refused: this command was sent while %s was still running "
@@ -833,6 +854,7 @@ def run(ml, gcmd, run_dir, center, meta):
         # the planned (gentle) acceleration, as a toolhead limit; the limits
         # the printer had are put back by the run when the test ends
         ml._set_limits(vmax, p["accel"] * un)
+        fault, stop_why = [None], [None]
         try:
             ml._move(a, ml.travel_speed)
             th.wait_moves()
@@ -865,7 +887,7 @@ def run(ml, gcmd, run_dir, center, meta):
                     ml.web.progress((gi + (r + min(1., k / float(p["passes_min"] + 1)))
                                      / rounds) / len(groups),
                                     "%s: round %d of %d, pass %d" % (lead, r + 1, rounds, k + 1))
-                    ml._move(b if k % 2 == 0 else a, speed)
+                    _stroke_move(th, b if k % 2 == 0 else a, speed)
                     mid = _sample_midway(ml, th, p["seconds_per_pass"], objs)
                     th.wait_moves()
                     th.dwell(p["at1_hold"])
@@ -890,7 +912,7 @@ def run(ml, gcmd, run_dir, center, meta):
                     if not waiting and k >= p["passes_min"]:
                         break
                 if k % 2:                       # back to the start of the stroke
-                    ml._move(a, ml.travel_speed)
+                    _stroke_move(th, a, ml.travel_speed)
                     th.wait_moves()
                     th.dwell(p["at1_hold"])
                     th.wait_moves()
@@ -904,8 +926,20 @@ def run(ml, gcmd, run_dir, center, meta):
                         scale_auto_end=sm[-1]["scale_auto"] if sm else None))
                     ml._msg(gcmd, "%s round %d: PWM_OFS_AUTO %s, PWM_GRAD_AUTO %s after "
                             "%d passes" % (n, r + 1, ofs, grad, rec[n]["passes"]))
+        except Exception as e:
+            from . import webapi
+            if not isinstance(e, webapi.Stopped):
+                fault[0] = str(e) or type(e).__name__
+            raise
         finally:
-            th.wait_moves()
+            # 0.44.1 (audit R1-5): every put-back is tried; the travel back
+            # to the centre is made only when nothing went wrong (a Stop is
+            # not a fault: the position is known)
+            try:
+                th.wait_moves()
+            except Exception as e:
+                fault[0] = fault[0] or (str(e) or type(e).__name__)
+            failed = []
             for n in group:
                 try:
                     _set_field(ml, n, "pwm_autograd", 1)
@@ -913,13 +947,105 @@ def run(ml, gcmd, run_dir, center, meta):
                     logging.exception("MotionCal: restoring pwm_autograd of %s failed", n)
                     meta["errors"].append("%s: pwm_autograd not restored; restart "
                                           "Klipper" % n)
-            ml._move(center, ml.travel_speed)
-            th.wait_moves()
+                    failed.append(n)
+                    # 0.44.1 (verifier V): kept in the recovery list (Save
+                    # refused, Discard writes pwm_autograd 1 again)
+                    t = "%s pwm_autograd" % n
+                    note_undo_failed(ml, "driver:" + n, "driver", t,
+                                     {"key": "driver:" + n, "kind": "driver",
+                                      "stepper": n, "tuned": {"pwm_autograd": 1},
+                                      "before": {"pwm_autograd": 1}, "title": t},
+                                     "could not put back pwm_autograd 1")
+            shut = _is_shutdown(ml)
+            if fault[0] is None and not failed and not shut:
+                ml._move(center, ml.travel_speed)
+                th.wait_moves()
+            else:
+                why = ("Klipper is shut down" if shut else
+                       "pwm_autograd could not be put back on %s" % ", ".join(failed)
+                       if failed else "the test broke off (%s)" % fault[0])
+                left = ("MotionCal made no further move: %s. The toolhead was "
+                        "left where it is" % why)
+                stop_why[0] = left
+                res.setdefault("left_alone", left)
+                meta.setdefault("warnings", []).append(left)
+                try:
+                    ml._msg(gcmd, left)
+                except Exception:
+                    logging.exception("MotionCal: message not sent")
+        if stop_why[0]:
+            # 0.44.1 (verifier V): no further group runs after a fault found
+            # in the put-back (the body itself ended cleanly)
+            if after:
+                ml._msg(gcmd, after)
+            raise StealthError(stop_why[0])
         if after:
             ml._msg(gcmd, after)
     if not res["motors"]:
         raise StealthError("nothing could be tuned: %s" % "; ".join(
             "%s: %s" % kv for kv in sorted(res["skipped"].items())))
+
+
+def note_undo_failed(ml, key, kind, title, item, reason):
+    """Keep a change that could not be put back in MotionCal's recovery list
+    (0.44.1, review R2-5; the list helper A added for Discard, MC-04): Save
+    is refused while it is there, Discard tries `item` again (through the
+    put-back of its kind), the dashboard shows it. An entry of the same key
+    takes the new item's `before` on top of the old one, so an earlier
+    failure is not forgotten. Returns the sentence for the user."""
+    import time
+    try:
+        lst = getattr(ml, "_undo_failed", None)
+        if lst is None:
+            lst = ml._undo_failed = []
+        old = next((e for e in lst if e.get("key") == key), None)
+        if old is not None and isinstance(old.get("before"), dict) \
+                and isinstance(item.get("before"), dict):
+            merged = dict(item["before"], **old["before"])
+            item = dict(item, before=merged)
+        lst[:] = [e for e in lst if e.get("key") != key]
+        lst.append({"key": key, "kind": kind, "title": title,
+                    "before": item.get("before"), "reason": reason,
+                    "time": time.time(), "item": item})
+        ml._pending_cache = None
+    except Exception:
+        logging.exception("MotionCal: noting a failed put-back failed")
+    return (" %s could not be put back (%s), so it is still in use; Save is "
+            "refused until it is: press Discard to try again, or restart "
+            "Klipper" % (title, reason))
+
+
+def note_driver_change(ml, name, before, now, fields, kept):
+    """Tell MotionCal's Klipper object about a driver change (0.44.1, review
+    R2-2), so that a save with TMC autotune switched off does not take a
+    value that was only tried for one autotune set: kept (QUEUE/SAVE) ->
+    the driver as it stands now (_driver_queued); a try -> the value each
+    field had before (_driver_tried). A stand-in without these does
+    nothing."""
+    fn = getattr(ml, "_driver_queued" if kept else "_driver_tried", None)
+    if not callable(fn):
+        return
+    try:
+        fn(name, dict(now if kept else before), list(fields))
+    except Exception:
+        logging.exception("MotionCal: noting a driver change failed")
+
+
+def _stroke_move(th, target, speed):
+    """A measuring stroke as ONE move (0.44.1, audit R1-9): MotionCal's own
+    travel splits a move that changes Z (up first, down last), which would
+    turn a stroke along a CoreXZ motor into a Z move and an X move. The
+    strokes stay inside the box of their two ends, so one straight move is
+    what is wanted here."""
+    th.manual_move([float(v) for v in target], float(speed))
+
+
+def _is_shutdown(ml):
+    fn = getattr(getattr(ml, "printer", None), "is_shutdown", None)
+    try:
+        return bool(fn()) if callable(fn) else False
+    except Exception:
+        return False
 
 
 # ------------------------------------------------------------------ saving
@@ -934,6 +1060,18 @@ def _save_precheck(ml, name, will_save):
     ok, why = support(section, obj.fields.field_to_register)
     if not ok:
         raise ValueError("%s: %s" % (name, why))
+    # 0.44.1 (review R2-8): with PWM_AUTOSCALE or PWM_AUTOGRAD off,
+    # pwm_ofs / pwm_grad are not starting values but the drive itself (a
+    # high pwm_ofs gives a standstill current set only by the coil
+    # resistance), as the tune also refuses
+    auto = _fields_now(obj, ("pwm_autoscale", "pwm_autograd"))
+    off = [f for f in ("pwm_autoscale", "pwm_autograd") if auto.get(f) == 0]
+    if off:
+        raise ValueError(
+            "%s: %s is off for this driver, so pwm_ofs and pwm_grad set the "
+            "drive directly instead of being starting values; MotionCal does "
+            "not set them then" % (name, " and ".join("driver_" + f.upper()
+                                                       for f in off)))
     if will_save:
         st = motor_state(ml, name)
         if st.get("autotune") and not _autotune_going(ml, name):
@@ -981,20 +1119,57 @@ def apply(ml, gcmd):
         return gcmd.error("MotionCal: StealthChop start values NOT %s. %s" % (
             "saved" if save else "changed", message))
 
-    now, before = {}, {}
+    now, before, written = {}, {}, []
+
+    def undo(message):
+        # 0.44.1 (review R2-5): every motor written so far goes back; what
+        # cannot is kept in the recovery list and said
+        tail = ""
+        for n in written:
+            b = before.get(n) or {}
+            bad = []
+            # the fields Klipper's record shows changed (it notes a value
+            # before sending it, so a refused write counts as changed)
+            held = _fields_now(found[n][1], FIELDS)
+            for f in FIELDS:
+                if b.get(f) is not None and held.get(f) == b[f]:
+                    continue
+                if b.get(f) is None:
+                    bad.append("%s (earlier value unknown)" % f)
+                    continue
+                try:
+                    _set_field(ml, n, f, b[f])
+                except Exception as e:
+                    logging.exception("MotionCal: putting %s %s back failed", n, f)
+                    bad.append("%s (%s)" % (f, e))
+            if bad:
+                t = "%s StealthChop start values" % n
+                tail += note_undo_failed(
+                    ml, "stealth:" + n, "stealth", t,
+                    {"key": "stealth:" + n, "kind": "stealth", "stepper": n,
+                     "before": dict(b), "title": t},
+                    "could not put back %s" % ", ".join(bad))
+        if written and not tail:
+            tail = " What was written was put back."
+        return fail(message + tail)
+
     for n in names:
         section, obj = found[n]
         before[n] = _fields_now(obj, FIELDS)
+        written.append(n)
         try:
             for f in FIELDS:
                 _set_field(ml, n, f, vals[f])
         except Exception as e:
-            raise fail("Klipper refused the setting for %s: %s." % (n, e))
+            raise undo("Klipper refused the setting for %s: %s." % (n, e))
         got = _fields_now(obj, FIELDS)
         if any(got.get(f) != vals[f] for f in FIELDS):
-            raise fail("The %s driver did not take the setting (it holds pwm_ofs %s, "
+            raise undo("The %s driver did not take the setting (it holds pwm_ofs %s, "
                        "pwm_grad %s)." % (n, got.get("pwm_ofs"), got.get("pwm_grad")))
         now[section] = {"driver_" + f: got[f] for f in FIELDS}
+    for n in names:
+        note_driver_change(ml, n, before[n], _fields_now(found[n][1], FIELDS),
+                           FIELDS, save or queue)
     ml._msg(gcmd, "%s now (as Klipper holds them for the driver)" % title)
     if not save:
         if queue:

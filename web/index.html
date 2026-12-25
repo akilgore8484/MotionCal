@@ -336,7 +336,7 @@ iframe.rep{width:100%;height:75vh;border:1px solid var(--line);border-radius:8px
 .twr-presets{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}.twr-presets button.b{display:flex;flex-direction:column;align-items:flex-start;padding:5px 12px;line-height:1.25}
 .twr-presets button.b span{font:12px var(--mono);color:var(--ink2)}.twr-presets button.b[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:1px}
 .twr-flds{display:flex;gap:14px 18px;flex-wrap:wrap;align-items:flex-start}.twr-f{display:flex;flex-direction:column;gap:3px;font-size:12.5px;color:var(--ink2)}
-.twr-f .in{display:flex;gap:5px;align-items:center;color:var(--ink2)}.twr-f input{width:84px;font-family:var(--mono)}.twr-f .src{font-size:11.5px;max-width:170px}
+.twr-f .in{display:flex;gap:5px;align-items:center;color:var(--ink2)}.twr-f input{width:84px;font-family:var(--mono)}.twr-f input[readonly]{opacity:.7;cursor:default}.twr-f .src{font-size:11.5px;max-width:170px}
 .twr-ta{width:100%;box-sizing:border-box;font:12.5px/1.5 var(--mono);background:var(--inset);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px 8px;resize:vertical}
 .twr-pre{font:12.5px/1.5 var(--mono);background:var(--inset);border:1px solid var(--grid);border-radius:6px;padding:6px 8px;margin:4px 0 8px;white-space:pre-wrap;word-break:break-word}
 .twr-path{width:min(560px,100%);font-family:var(--mono);font-size:12.5px}
@@ -559,8 +559,9 @@ function lineChart(series,o){
   (o.vlines||[]).forEach(([v,lab])=>{if(v==null||v<x0||v>x1)return;const x=sx(v);
     s+=`<line x1="${x}" x2="${x}" y1="${T}" y2="${T+h}" stroke="var(--ink2)" stroke-dasharray="4 4"/><text x="${x>L+w-70?x-4:x+4}" y="${T+11}" class="lbl"${x>L+w-70?' text-anchor="end"':""}>${esc(lab)}</text>`});
   series.forEach(sr=>{const p=sr.x.map((x,i)=>[x,sr.y[i]]).filter(q=>q[1]!=null&&isFinite(q[1])&&(!o.logy||q[1]>0)&&q[0]>=x0&&q[0]<=x1&&(!o.logx||q[0]>0));
-    if(!p.length)return;const d="M"+p.map(q=>sx(q[0]).toFixed(1)+" "+sy(q[1]).toFixed(1)).join(" L");
-    s+=`<path d="${d}" fill="none" stroke="var(${sr.color})" stroke-width="2" stroke-linejoin="round" ${sr.dash?'stroke-dasharray="6 4"':""}/>`;
+    if(!p.length)return;const br=Array.isArray(sr.breakAt)?sr.breakAt:null;   /* 0.44.1: x values where the line starts afresh (not joined to the point before) */
+    const d=p.map((q,i)=>(i===0||br&&br.includes(q[0])?"M":"L")+sx(q[0]).toFixed(1)+" "+sy(q[1]).toFixed(1)).join(" ");
+    s+=`<path d="${d}" fill="none" stroke="var(${sr.color})" stroke-width="${sr.thin?1.2:2}" ${sr.thin?'stroke-opacity="0.75" ':""}stroke-linejoin="round" ${sr.dash?'stroke-dasharray="6 4"':""}/>`;
     if(p.length<=40&&!sr.nomark)p.forEach(q=>{s+=`<circle cx="${sx(q[0])}" cy="${sy(q[1])}" r="3.5" fill="var(${sr.color})" stroke="var(--inset)" stroke-width="1.5"/>`})});
   s+=`<line class="cross" x1="0" x2="0" y1="${T}" y2="${T+h}" stroke="var(--ink2)" stroke-width="1" visibility="hidden"/>`;
   s+=`<rect x="${L}" y="${T}" width="${w}" height="${h}" fill="transparent" class="hit"/></svg>`;
@@ -718,7 +719,7 @@ let flashUntil=0;
    version is it loaded: by itself while nothing is open or typed in, otherwise with the button.
    Klipper names its version while it still starts, and MotionCal copies the page only once Klipper is
    ready: so nothing is asked before that, and one old answer is not reported yet. No answer says nothing. */
-const PAGE_VERSION="0.44.0";
+const PAGE_VERSION="0.44.1";
 let pageTouched=false,pageAsked=0,pageAsking=false,pageServer="",pageMiss=0,pageFor="";
 ["input","change"].forEach(n=>document.addEventListener(n,()=>{pageTouched=true},true));
 const pageUrl=()=>location.pathname+location.search;
@@ -1554,9 +1555,20 @@ function tipsCard(t,d,where){const R=(d&&d.results)||{},both=R.belts&&R.shaper,t
     return g.length?`<div class="small" style="margin-top:6px"><b>${n}</b></div><ul style="margin:4px 0 2px 18px;padding:0" data-tips="${k}">${g.map(x=>`<li style="margin:3px 0">${esc(x.text)}</li>`).join("")}</ul>`:""}).join("");
   c.innerHTML=`<h2>Tips</h2>${grp}<div class="small muted">Rules of thumb from measured figures: a place to start looking, not a diagnosis.</div>`;t.appendChild(c)}
 /* "Worth checking": rules of thumb next to a result (motioncal/analysis/hints.py) */
+/* 0.44.1 (interfaces-C 3): beside a belt rating with a score, the old peak finder's tension hints that contradict the rating are
+   left out, as the report does (hints.belt_hints_shown): "match the frequency first", and "a peak at N Hz on one belt only"
+   unless the rating itself has a lone peak within 2 Hz of it. Fresh results store their hints filtered already. */
+function beltHintsShown(r){const h=Array.isArray(r&&r.hints)?r.hints:[];
+  if(!beltRated(r)||r.rating.score==null||!isFinite(+r.rating.score))return h;
+  const lone=Array.isArray(r.rating.lone)?r.rating.lone:[];
+  return h.filter(x=>{const t=String(x);if(t.startsWith("Where peak frequency and peak height disagree, match the frequency first"))return false;
+    if(t.startsWith("A peak at ")&&t.includes(" on one belt only. In this range")){const m=t.slice(10).match(/^[0-9]+(?:\.[0-9]+)?/);const hz=m?+m[0]:NaN;
+      return isFinite(hz)&&lone.some(u=>u&&isFinite(+u.hz)&&Math.abs(+u.hz-hz)<=2)}
+    return true})}
 function hintsHtml(h){if(!h||!h.length)return "";return `<div class="hints" data-hints><b>Worth checking</b><ul>${h.map(x=>`<li>${esc(x)}.</li>`).join("")}</ul>
   <div class="small muted">Rules of thumb from the Voron community's experience, not measurements.</div></div>`}
-const beltCls=v=>/Excellent|Good/.test(v)?"ok":/Acceptable|Runs disagree|No usable signal/.test(v)?"warn":"bad";
+/* 0.44.1: "No complete pair" (no run of one belt has its partner run of the other, interfaces-C 2) reads like "Runs disagree" */
+const beltCls=v=>/Excellent|Good/.test(v)?"ok":/Acceptable|Runs disagree|No usable signal|No complete pair/.test(v)?"warn":"bad";
 const beltHealth=r=>r.health==null?"no rating":"similarity "+fmt(100*(r.similarity||0),0)+" %";
 /* 0.44.0 (finding 38): the belt rating. results.belts[chip].rating is the headline (verdict, score, one sentence); its
    terms and arithmetic are in one closed toggle. By the owner's decision nothing about the earlier score (health/verdict
@@ -1590,11 +1602,15 @@ function beltScoreText(r){if(beltRated(r)){const s=r.rating.score;return s!=null
 function beltTermVal(x){if(x.value==null||!isFinite(+x.value))return "–";const u=String(x.unit||"");
   if(x.name==="similarity"&&x.raw!=null&&x.aligned!=null&&isFinite(+x.raw)&&+x.aligned>+x.raw+0.05)return fmt(+x.value,1)+" % ("+fmt(+x.raw,1)+" % as measured)";
   return u==="%"?fmt(+x.value,1)+" %":u==="Hz"?fmt(+x.value,2)+" Hz":u==="x"?fmt(+x.value,2)+"×":fmt(+x.value,u?2:0)+(u?" "+esc(u):"")}
-function beltRatingHtml(r){const g=r.rating,terms=Array.isArray(g.terms)?g.terms:[];
+/* 0.44.1 (interfaces-C 1): the row marked is the one the sentence names first (rating.lead; null when the sentence says the belts
+   match). A result without lead: main, and only below 100 (at 100 nothing cost a point, so nothing is marked). */
+function beltLead(g){if(!g)return null;if("lead" in g)return typeof g.lead==="string"&&g.lead?g.lead:null;
+  return g.main&&g.score!=null&&isFinite(+g.score)&&+g.score<100?g.main:null}
+function beltRatingHtml(r){const g=r.rating,terms=Array.isArray(g.terms)?g.terms:[],lead=beltLead(g);
   /* the sentence is what a user needs; the workings (terms and arithmetic) are in one closed toggle */
   return (g.text?`<p style="white-space:normal;margin:4px 0" data-rating-text>${esc(String(g.text).replace("RUN=<id>","RUN="+(beSel.run||"<id>")))}</p>`:"")+
     (terms.length?`<details data-rating-how style="margin:4px 0 8px"><summary class="small">How this rating is worked out</summary>`+
-      tbl(["What is rated","Measured","Points","In words"],terms.map(x=>[`<span${g.main&&x.name===g.main?' class="warn" data-rating-main':""}>${esc(x.label||x.name||"")}</span>`,beltTermVal(x),
+      tbl(["What is rated","Measured","Points","In words"],terms.map(x=>[`<span${lead&&x.name===lead?' class="warn" data-rating-main':""}>${esc(x.label||x.name||"")}</span>`,beltTermVal(x),
       x.shown_only?'<span class="muted">shown, not scored</span>':(+x.effect<0?`<b>−${fmt(-x.effect,1)}</b>`:"0"),
       `<span class="small" style="white-space:normal;display:inline-block;max-width:460px;text-align:left">${esc(x.text||"")}</span>`])).replace("<table>",'<table data-rating-terms>')+
       (g.sum?`<div class="small muted" data-rating-sum>${esc(g.sum)}</div>`:"")+`</details>`:"")}
@@ -1778,7 +1794,7 @@ async function renderBelts(){const t=$("t-belts");t.innerHTML="";const list=runs
       (bs.different_sweeps?"":`<div class="small muted">All sensors recorded the same sweeps, so any difference between them comes from the sensors and their mounts, not from the belts.</div>`);t.appendChild(c)}
   Object.entries(b).forEach(([chip,r])=>{const c=el("div","card");c.dataset.help="be_result";c.style.margin="12px 0";const rated=r.health!=null,reps=r.repeats||1;
     const nr=beltRated(r);
-    c.innerHTML=nr?`<h2><span class="${beltCls(beltVerdict(r))}">${esc(beltVerdict(r))}</span> · ${beltScoreText(r)} <span class="muted small">${esc(chip)}${rated&&reps>1?" · mean of "+reps+" runs of each belt":""}${r.rating.from_stored?' · <span data-rating-stored>rated from the curves stored with this run</span>':""}</span></h2>`+beltRatingHtml(r):
+    c.innerHTML=nr?`<h2><span class="${beltCls(beltVerdict(r))}">${esc(beltVerdict(r))}</span> · ${beltScoreText(r)} <span class="muted small">${esc(chip)}${rated&&reps>1?" · mean of "+reps+" runs of each belt":""}${r.rating.from_stored?` · <span data-rating-stored>rated from the curves stored with this run${typeof r.rating.computed_by==="string"&&/^[0-9][\w.+-]{0,30}$/.test(r.rating.computed_by)?" by MotionCal "+esc(r.rating.computed_by):""}</span>`:""}</span></h2>`+beltRatingHtml(r):
       `<h2><span class="${beltCls(r.verdict)}">${esc(r.verdict)}</span> · ${rated?"similarity "+fmt(100*r.similarity,1)+" %":"no rating"} <span class="muted small">${esc(chip)}${rated&&reps>1?" · mean of "+reps+" runs of each belt":""}</span></h2>`+
       `<div class="small muted" data-new-rating style="white-space:normal">This is the score stored with this run. ${typeof r.rating_note==="string"&&r.rating_note?esc(r.rating_note.replace("RUN=<run id>","RUN="+beSel.run)):"MOTIONCAL_ANALYZE RUN="+esc(beSel.run)+" gives the new rating."}</div>`;
     const lab=r.labels||{a:"+X+Y",b:"+X-Y"};const same=x=>JSON.stringify((x&&x.labels)||null)===JSON.stringify(r.labels||null);
@@ -1801,7 +1817,7 @@ async function renderBelts(){const t=$("t-belts");t.innerHTML="";const list=runs
     const notes=(r.notes||[]).filter(n=>!(nr&&BELT_OLD_NOTE.test(String(n))&&n!==r.left_out));
     if(typeof r.left_out==="string"&&r.left_out&&!notes.includes(r.left_out))notes.unshift(r.left_out);
     captureAdd(c,r);notes.forEach(n=>c.insertAdjacentHTML("beforeend",`<p class="warn"${n===r.left_out?" data-left-out":""}>${esc(n)}</p>`));
-    c.insertAdjacentHTML("beforeend",hintsHtml(r.hints));
+    c.insertAdjacentHTML("beforeend",hintsHtml(beltHintsShown(r)));
     if(rated&&!(nr&&r.rating.score==null)){c.insertAdjacentHTML("beforeend","<h3>Cross-belt comparison</h3>");c.appendChild(crossBelt(beltOwnPeaks(r)?Object.assign({},r,{pairs:r.rating.pairs.map(p=>({label:String(p.short!=null?p.short:""),a_hz:+p.a_hz,b_hz:+p.b_hz}))}):r,lab));
       c.insertAdjacentHTML("beforeend",`<div class="small muted">Each point is one frequency: belt A's power across, belt B's up. Belts that respond alike stay on the dashed ideal line; inside the shaded zone is good. The marks are each paired peak, read on belt A and on belt B.</div>`)}
     if(o){c.insertAdjacentHTML("beforeend",`<p class="small muted">Before (${esc(beSel.before)}): ${esc(beltVerdict(o))}, ${beltScoreText(o)}${beltRated(r)!==beltRated(o)?" (one of the two shows the score stored with its run, so they are not like for like)":""}</p>`);
@@ -2297,7 +2313,7 @@ function shResult(){const box=$("shResult");if(!box)return;const r=S&&S.shaper_l
     else if(r.state==="saved"){cls="ok";html=`<b>Saved and confirmed.</b> After the restart the printer reports ${list(r.now)}, as asked.`}
     else if(r.state==="applied"){cls="ok";html=pendingNow().some(p=>p.kind==="shaper")?`<b>In use now, waiting to be saved</b> (read back from the printer): ${list(r.asked)}. Save the waiting list at the top of the page when you are done.`:`<b>In use until the next restart</b> (read back from the printer): ${list(r.asked)}. Not saved to printer.cfg.`}
     else if(r.state==="differs"){cls="bad";html=`<b>NOT saved as asked.</b> ${esc((r.problems||[]).join("; "))}. Check printer.cfg for an [input_shaper] setting in an included file, or lines edited by hand.`}
-    else if(r.state==="failed"){cls="bad";html=`<b>Input shaper not ${r.save?"saved":"changed"}.</b> ${esc(r.message||"")} ${esc((r.problems||[]).join("; "))}`}
+    else if(r.state==="failed"){cls="bad";html=`<b>Input shaper not ${r.save?"saved":"changed"}.</b> ${esc(cfgPageWords(r.message))} ${esc((r.problems||[]).join("; "))}`}
     else{cls="warn";html=`${r.save?"Saving":"Applying"} ${list(r.asked)}. Waiting for the printer to ${r.save?"restart and ":""}report the shaper back…`;
       if(Date.now()-r.time*1000>120000){cls="bad";html=`<b>No confirmation from the printer.</b> ${list(r.asked)} was requested and Klipper has not reported back. In use now: X ${shNow("x")}, Y ${shNow("y")}.`}}}
   const key=(r&&(!w||mine)?r.req+"/"+r.state:w?w.req+"/sent":"")+"/"+cls;
@@ -2344,25 +2360,64 @@ async function cfgSend(command,args,mode){if(refuseOffline())return;const req=ne
     if(st!=="applied"){w.save=false;if(!st)w.saveError="the printer had not finished the change after 45 s"}
     else{try{await saveAllPending(req)}catch(e){if(cfgSent){cfgSent.save=false;cfgSent.saveError=String(e.message||e)}}}}
   cfgResult();setTimeout(poll,800)}
-async function saveAllPending(req){const inc=await incGate();   /* lines in included files: shown and agreed to first */
+async function saveAllPending(req,extra){const inc=await incGate();   /* lines in included files: shown and agreed to first */
   if(inc===false){if(cfgSent)cfgSent.save=false;if(shWatch&&shWatch.save){shWatch.save=false;shKeep()}return false}
   /* list: the whole waiting list is saved, so the printer may report more shaper axes than the last dialog sent */
   req=req||newReq();const mine=!!shWatch&&shWatch.req===req,hasShaper=pendingNow().some(p=>p.kind==="shaper")||(mine&&shWatch.queued);
   cfgSent={req,at:Date.now(),save:true};if(hasShaper){shWatch={req,save:true,list:true,at:Date.now(),plan:(mine&&shWatch.plan)||[]};shKeep()}
-  await ep("run",{command:"save_pending",args:Object.assign({REQ:req},inc)})}
+  await ep("run",{command:"save_pending",args:Object.assign({REQ:req},inc,extra||{})})}
 let pendSig="";
+/* 0.44.1 (interfaces-A): the waiting list can carry two more things.
+   - kind "undo_failed": a change that "Put everything back" could not put back. It is still in use in the printer; it is shown
+     apart, "Save all" is refused with the reason (the printer refuses it too), and "Put everything back" tries again.
+   - live_differs {queued, live, label}: a waiting value that a later "try" change has replaced in the printer. Saving would
+     write the waiting value, not the one in use: "Save all" waits for a choice, and one button saves the waiting values
+     (KEEP_QUEUED=1). To save the value in use, it is put on the list again from its own card. */
+/* a live_differs mark in words: "8000 mm/s^2 waiting, 5000 mm/s^2 in use" and any autotune remark (0.44.1, R2-2) */
+function pendDiff(d){if(!d||typeof d!=="object")return "";const out=[];if(d.queued||d.live)out.push(`${d.queued?String(d.queued):"the waiting value"} waiting, ${d.live?String(d.live):"another value"} in use`);
+  (Array.isArray(d.autotune)?d.autotune:[]).forEach(x=>out.push(String(x)));return out.join("; ")}
+let pendBusy=0;     // 0.44.1 (R4-8): a save or put-back from the bar is being sent: its buttons wait for the printer's answer
+const pendFailed=p=>p.filter(x=>x&&x.kind==="undo_failed"),pendStale=p=>p.filter(x=>x&&x.kind!=="undo_failed"&&x.live_differs&&typeof x.live_differs==="object");
+function pendWhy(p){const f=pendFailed(p),st=pendStale(p);
+  if(f.length)return `Save is refused while ${f.length>1?"these changes":"this change"} could not be put back: ${f.length>1?"they are":"it is"} still in use. Press “Try again to put everything back”, or restart Klipper (a restart returns ${f.length>1?"them":"it"} to what printer.cfg says), then save.`;
+  if(st.length)return `The printer now runs other values than the waiting ones (${st.map(x=>{const d=x.live_differs;return `${esc(String(d.label||x.title||x.key))}: ${esc(pendDiff(d))}`}).join("; ")}). Choose: save the waiting values; or send the value in use again so that it goes on the list in place of the waiting one (with “Use now, save later” on its card here, or with QUEUE=1 on the console if it was set there); or put everything back.`;
+  return ""}
+function pendLock(bar,p){bar.querySelectorAll("button").forEach(b=>b.disabled=!ready());incLock(bar);
+  if(pendBusy>Date.now()){bar.querySelectorAll("button").forEach(b=>b.disabled=true);return}
+  const why=pendWhy(p),sv=bar.querySelector("#pendSave"),w=bar.querySelector("#pendWhy");
+  if(sv&&(why||!p.some(x=>x.kind!=="undo_failed"))){sv.disabled=true;sv.title=why?"See the reason under the list.":"Nothing is waiting to be saved."}
+  if(w){w.innerHTML=why;w.classList.toggle("hidden",!why)}
+  const kp=bar.querySelector("#pendKeep");if(kp)kp.disabled=!ready()||pendFailed(p).length>0}
+/* the bar's buttons are held while what was clicked is sent and the printer answers, and once more until the next look at
+   the list (two clicks must not send two saves) */
+async function pendSend(fn){if(pendBusy>Date.now())return;pendBusy=Date.now()+30000;renderPending();
+  try{await fn()}finally{pendBusy=Date.now()+2500;renderPending();setTimeout(()=>{pendBusy=0;renderPending()},2600)}}
 function renderPending(){const bar=$("pendBar");if(!bar)return;const p=pendingNow();
   {const r=S&&S.cfg_last,sig=p.map(x=>x.key+"|"+x.title).join(";")+"#"+(r?r.req+"/"+r.state:"");
     if(sig!==pendSig){const first=pendSig==="";pendSig=sig;if(!first&&tab==="exp"&&!$("xsDlg").open)render("exp")}}
   if(!p.length){bar.classList.add("hidden");bar.dataset.k="";return}
-  const k=p.map(x=>x.key+"|"+x.title).join("\n")+incSig();if(bar.dataset.k===k&&!bar.classList.contains("hidden")){bar.querySelectorAll("button").forEach(b=>b.disabled=!ready());incLock(bar);return}
+  const k=p.map(x=>x.key+"|"+x.title+"|"+x.kind+"|"+(x.live_differs?JSON.stringify(x.live_differs):"")).join("\n")+incSig();if(bar.dataset.k===k&&!bar.classList.contains("hidden")){pendLock(bar,p);return}
   bar.dataset.k=k;bar.classList.remove("hidden");
-  bar.innerHTML=`<div><b>${p.length} change${p.length>1?"s":""} in use, waiting to be saved</b><ul>${p.map(x=>`<li>${esc(x.title||x.key)}${incLi(x)}</li>`).join("")}</ul>${incRest(p)}
-    <div class="small muted">They are set in the printer now but not in printer.cfg. A Klipper restart without saving loses them.</div></div>
-    <div class="row"><button class="b" type="button" id="pendDiscard">Put everything back</button><button class="b primary" type="button" id="pendSave">Save all and restart Klipper</button></div>`;
-  $("pendSave").onclick=async()=>{if(refuseOffline())return;try{await saveAllPending()}catch(e){cfgSent.error=String(e.message||e)}cfgResult();shResult();setTimeout(poll,800)};
-  $("pendDiscard").onclick=pendDiscard;
-  bar.querySelectorAll("button").forEach(b=>b.disabled=!ready());incLock(bar)}
+  const fail=pendFailed(p),wait=p.filter(x=>x.kind!=="undo_failed"),stale=pendStale(p);
+  const li=x=>{const d=x.live_differs&&typeof x.live_differs==="object"?x.live_differs:null;
+    return `<li>${esc(x.title||x.key)}${incLi(x)}${d?`<div class="small warn" data-live-differs style="white-space:normal">${d.queued||d.live?`Waiting: ${esc(String(d.queued||"the value above"))} · the printer runs now: ${esc(String(d.live||"another value"))}. Saving would write the waiting value.`:""}${(Array.isArray(d.autotune)?d.autotune:[]).map(t=>" "+esc(String(t))+".").join("")}</div>`:""}</li>`};
+  /* (R4-2) a waiting value the printer no longer runs is not "in use": counted and said apart */
+  const inuse=wait.length-stale.length,head=!stale.length?`${wait.length} change${wait.length>1?"s":""} in use, waiting to be saved`:
+    `${wait.length} change${wait.length>1?"s":""} waiting to be saved; ${stale.length===wait.length?(wait.length>1?"the printer runs other values for all of them":"the printer runs another value now"):`for ${stale.length} the printer runs another value now`}`;
+  bar.innerHTML=`<div>${wait.length?`<b data-pend-head>${head}</b><ul>${wait.map(li).join("")}</ul>${incRest(wait)}
+    <div class="small muted">${!stale.length?"They are set in the printer now but not in printer.cfg.":inuse?"The others are set in the printer now but not in printer.cfg.":"None of them is in printer.cfg."} A Klipper restart without saving loses them.</div>`:""}
+    ${fail.length?`<div class="bad" data-undo-failed style="white-space:normal;margin-top:${wait.length?"8px":"0"}"><b>Could not be put back, still in use</b><ul>${fail.map(x=>`<li>${esc(x.title||x.key)}</li>`).join("")}</ul></div>`:""}
+    <div class="small bad hidden" id="pendWhy" style="white-space:normal;margin-top:6px"></div></div>
+    <div class="row"><button class="b" type="button" id="pendDiscard">${fail.length?"Try again to put everything back":"Put everything back"}</button>${stale.length&&!fail.length?`<button class="b" type="button" id="pendKeep">Save the waiting values and restart Klipper</button>`:""}<button class="b primary" type="button" id="pendSave">Save all and restart Klipper</button></div>`;
+  $("pendSave").onclick=()=>pendSend(async()=>{if(refuseOffline())return;if(pendWhy(pendingNow()))return;try{await saveAllPending()}catch(e){cfgSent.error=String(e.message||e)}cfgResult();shResult();setTimeout(poll,800)});
+  /* (R4-8) the waiting values are saved only as the user saw them: the list is read again first, and a list that changed
+     since it was drawn is drawn anew instead of saved */
+  const kp=$("pendKeep");if(kp)kp.onclick=()=>pendSend(async()=>{if(refuseOffline())return;const seen=bar.dataset.k;try{await poll()}catch(e){}
+    const p2=pendingNow();if(pendFailed(p2).length)return;
+    if(bar.dataset.k!==seen||p2.map(x=>x.key+"|"+x.title+"|"+x.kind+"|"+(x.live_differs?JSON.stringify(x.live_differs):"")).join("\n")+incSig()!==seen){flash("The waiting list changed: look at it again before saving.",true);return}
+    try{await saveAllPending(null,{KEEP_QUEUED:1})}catch(e){cfgSent.error=String(e.message||e)}cfgResult();shResult();setTimeout(poll,800)});
+  $("pendDiscard").onclick=()=>pendSend(pendDiscard);
+  pendLock(bar,p)}
 /* "Put everything back" (0.44.0, M.md 7): the page says it asked, then what the printer reports from the Status log once
    the command has run (until 0.43.1 it said "put back" before the command had run, also when an item failed) */
 async function pendDiscard(){if(refuseOffline())return;
@@ -2375,6 +2430,15 @@ async function pendDiscard(){if(refuseOffline())return;
   if(err)flash("Not everything was put back: "+err.replace(/^error:\s*(MotionCal:\s*)?/,"")+" Nothing was saved.",true);
   else if(after.some(x=>/back to what it was/.test(x)))flash("Everything on the list was put back. Nothing was saved.");
   else flash(done?"The printer has not said whether everything was put back: see its Status log.":"The printer has not finished putting things back after 30 s: see its Status log.",true)}
+/* 0.44.1 (R4-5): the printer's refusal to save the waiting list is written for the console (QUEUE=1, KEEP_QUEUED=1) and calls
+   every waiting value "in use". On the page it is said in the page's words and points to the waiting list. Any other message
+   is shown as the printer wrote it. */
+function cfgPageWords(m){m=String(m||"");
+  if(/KEEP_QUEUED/.test(m)||/now runs other values than the waiting ones/i.test(m)){const x=m.match(/waiting ones \((.*?)\)\. /);
+    return `The printer now runs other values than the waiting ones${x?" ("+x[1]+")":""}. Nothing was saved. The waiting list at the top of the page shows both and lets you choose: save the waiting values, or send the value in use again, or put everything back.`}
+  if(/could not be put back and are still in use/i.test(m))return m.replace(/Press Discard again to retry/,"Press “Try again to put everything back” in the waiting list")
+    .replace(/Nothing was saved; the changes are still in use and still waiting\.?/,"Nothing was saved.");
+  return m}
 function cfgResult(){const box=$("cfgResult");if(!box)return;const r=S&&S.cfg_last,w=cfgSent;let seen="";try{seen=localStorage.getItem("motioncal.cfgSeen")||""}catch(e){}
   const mine=r&&w&&r.req===w.req;let cls="",html="";
   /* the phase note belongs only to a change of the settings a phase table depends on: not to a stall
@@ -2392,7 +2456,7 @@ function cfgResult(){const box=$("cfgResult");if(!box)return;const r=S&&S.cfg_la
     if(r.state==="saved"){cls="ok";html=`<b>Saved and confirmed.</b> ${t}: after the restart the printer reports what was asked.${notes}${r.backup?` <span class="small muted">Copy of the edited file: ${esc(r.backup)}</span>`:""}${phaseNote}`}
     else if(r.state==="applied"){cls="ok";html=r.queued?`<b>In use now, waiting to be saved</b> (read back from the printer): ${t}.${phaseNote}`:`<b>In use until the next restart</b> (read back from the printer): ${t}. Not saved to printer.cfg.${phaseNote}`}
     else if(r.state==="differs"){cls="bad";html=`<b>NOT saved as asked.</b> ${t}: ${esc((r.problems||[]).join("; "))}`}
-    else if(r.state==="failed"){cls="bad";html=`<b>${t}: not ${r.save?"saved":"changed"}.</b> ${esc(r.message||"")} ${esc((r.problems||[]).join("; "))}`}
+    else if(r.state==="failed"){cls="bad";html=`<b>${t}: not ${r.save?"saved":"changed"}.</b> ${esc(cfgPageWords(r.message))} ${esc((r.problems||[]).join("; "))}`}
     else{cls="warn";html=`${r.save?"Saving":"Applying"} ${t}. Waiting for the printer to ${r.save?"restart and ":""}report back…`;
       if(Date.now()-r.time*1000>180000){cls="bad";html=`<b>No confirmation from the printer</b> for ${t}.`}}}
   const key=(r&&(!w||mine)?r.req+"/"+r.state:w?w.req+"/sent":"")+"/"+cls;
@@ -2556,18 +2620,20 @@ be_result:{t:"Reading a belt result",h:`<p><b>The rating</b> says in one number,
 <ul><li><b>Check tension</b>: the paired peaks of the two belts sit at different frequencies. Tension moves a belt's peaks, so bring both belts to the same tension (the calculator below helps), then test again.</li>
 <li><b>Check the belts</b>: the curves differ in another way: one belt's path responds more strongly, a peak shows on one belt only, or the shapes differ. Look at what differs between the two belt paths: a pulley or idler that rubs or binds, a twisted or frayed belt, a loose part that only one diagonal excites.</li>
 <li><b>Runs disagree</b>: the repeat runs of one belt do not match each other, so no rating is given. Something changed between the runs or is loose; test again.</li>
-<li><b>No usable signal</b>: a curve is flat. The sensor felt nothing: check the sensor and its cable.</li></ul>
-<p><b>Older runs.</b> A run made with 0.22.0 or later is rated from the curves stored with it, and the card says so. An older run shows the score stored with it; MOTIONCAL_ANALYZE RUN=&lt;run&gt; gives it the rating.</p>
+<li><b>No usable signal</b>: a curve is flat. The sensor felt nothing: check the sensor and its cable.</li>
+<li><b>No complete pair</b>: no run of one belt has its partner run of the other belt (a recording is missing, or the two belts were swept with different settings), so the two belts cannot be compared like for like. Test again.</li></ul>
+<p><b>Older runs.</b> A run made with 0.22.0 or later is rated from the curves stored with it, and the card says so, with the MotionCal version that worked the rating out. An older run shows the score stored with it; MOTIONCAL_ANALYZE RUN=&lt;run&gt; gives it the rating.</p>
 <p><b>The curves.</b> Belt A is the +X−Y diagonal, belt B the +X+Y. The dashed lines mark the peaks the rating went by, and the table under the chart lists the same peaks: each pair with both frequencies and the gap between them, and any peak that only one belt shows. A gap matters more the lower the frequency is.</p>
 <p><b>Two runs of each belt.</b> The test sweeps each belt twice. If the two runs of a belt match, the rating comes from their average. If they do not, there is no rating (<i>Runs disagree</i>): the machine responded differently from one run to the next with nothing changed, which points to something loose (toolhead, sensor mount, gantry) rather than to tension.</p>
 <p><b>What to do.</b> Tighten the looser belt (the one with the lower peak frequency) in small steps and test again. Before chasing tension, check that both belts run square on their idlers and that the toolhead's screws are tight. Several small peaks are not a problem by themselves; the belt test is mainly a relative-tension check, and the axis test confirms an issue.</p>
 <p><b>Read finer.</b> In the peak table, <i>A Hz</i>, <i>B Hz</i> and <i>Δ Hz</i> are each peak's highest point of the spectrum, which has a point about every 1.5 Hz; <i>Δ Hz read finer</i> places each peak between the points and is what the rating uses.</p>
 <p><b>The details.</b> The rating starts at 100 and loses points for four things; <i>How this rating is worked out</i> on the card lists them for this test.</p>
-<ul><li><b>The frequency gap within a pair of matching peaks</b>, counted as a share of the frequency, because a belt's tension goes with the square of its frequency: 3 Hz apart at 60 Hz costs 15 points, at 30 Hz far more, at 120 Hz about 3. Up to half a hertz is the reading's own uncertainty and costs nothing. The pair that costs most counts; a pair much smaller than the tallest counts less.</li>
-<li><b>Curve similarity</b>: how much the curves differ in shape beyond what the other three already explain, compared with that gap taken out.</li>
+<ul><li><b>The frequency gap within a pair of matching peaks</b>, counted as a share of the frequency, because a belt's tension goes with the square of its frequency: 3 Hz apart at 60 Hz costs 15 points, at 30 Hz far more, at 120 Hz about 3. Up to 0.5 Hz apart is the reading's own uncertainty and costs nothing. Between 0.5 and 1 Hz a gap counts only in part, rising smoothly, and from 1 Hz it counts in full. How much a counted gap costs then depends on its frequency (the same gap means more at a low frequency) and on how tall and clear the two peaks are. The pair that costs most counts; a pair much smaller than the tallest counts less, and so does a pair near the end of the sweep, where a peak is read less surely. When a measured gap costs little, its line under <i>How this rating is worked out</i> says why.</li>
+<li><b>Curve similarity</b>: how much the curves differ in shape beyond what the other three already explain, compared with that gap taken out. A frequency gap, a level difference or a peak on one belt only also make the two curves less alike. So the shape costs only what goes beyond 35 % of what those three already cost; one difference is not charged twice.</li>
 <li><b>Level difference</b>: a lasting difference in level between the two belts' responses. Up to 1.25× costs nothing, 2× 15 points, 3× 30, 5× 55.</li>
 <li><b>Peaks without a partner</b>: peaks that only one belt shows, as far as the other belt's curve really lacks them. A tall one costs as much as a pair moved far apart.</li>
-<li>The number of resonances and the run-to-run agreement are shown but cost nothing. With repeat runs, each belt's runs must match in shape and in level, or no rating is given.</li></ul>
+<li>The number of resonances and the run-to-run agreement are shown but cost nothing. With repeat runs, each belt's runs must match in shape and in level, or no rating is given. The largest change of a single peak between a belt's runs is shown as well. It is shown only; the rating needs the whole curves to agree (93 %) and the level to hold (under 1.5x).</li></ul>
+<p>A rating of 100 can still list small differences under <i>How this rating is worked out</i>; together they cost less than half a point. The points are shown to one decimal; the line under the table adds them up and rounds the total to the rating.</p>
 <p>Below 55 it reads <i>Check tension</i> when the tallest peaks themselves are apart, otherwise <i>Check the belts</i>. The rating is a rule of thumb: it compares the two belts' responses, and tension is only one thing that can make them differ. These limits are MotionCal's own choice.</p>`},
 be_cross:{t:"Cross-belt comparison",h:`<p>Each point is one frequency: belt A's response across, belt B's up. Belts that respond alike stay on the dashed line; inside the shaded zone is good. Points far off the line are frequencies where one belt answers much more strongly. The marked points are the peak pairs.</p>`},
 be_calc:{t:"Belt tension calculator",h:`<p>A belt span vibrates like a guitar string: its note depends on the tension, the free length and the belt's weight per metre. Pluck the middle of a span, read the note with a phone app (any spectrum or guitar-tuner app), and enter the frequency and the free length between the two contact points. The calculator gives the tension, or the note to aim for at a tension you choose.</p>
@@ -2752,7 +2818,8 @@ function helpBox(key){const x=HELP[key];const b=el("div","helpbox");b.dataset.he
 function helpBtn(key,label){const b=el("button","hbtn"+(label?" wide":""),label?"ⓘ "+label:"ⓘ");b.type="button";b.dataset.hkey=key;
   b.title="What is this?";b.setAttribute("aria-label","Help: "+HELP[key].t);return b}
 /* Puts an ⓘ on every tab, card and section heading that has a text, and reopens the panels that
-   were open (cards are redrawn as data arrives). Safe to call any number of times. */
+   were open (cards are redrawn as data arrives). Safe to call any number of times.
+   The Phase correction card (0.44.1) keeps its heading in a part of its own (#motMain): the ⓘ goes into that heading. */
 let helpBusy=false;
 function decorateHelp(){if(helpBusy)return;helpBusy=true;try{
   TABS.forEach(([k])=>{const sec=$("t-"+k);if(!sec||!HELP["tab_"+k])return;
@@ -2760,7 +2827,7 @@ function decorateHelp(){if(helpBusy)return;helpBusy=true;try{
     if(!bar&&sec.firstChild){bar=el("div","tabhelp");bar.appendChild(helpBtn("tab_"+k,"About this tab"));sec.insertBefore(bar,sec.firstChild)}
     if(bar)place(bar.querySelector(".hbtn"),"tab_"+k,bar)});
   document.querySelectorAll("main .card").forEach(c=>{const key=c.dataset.help;if(!key||!HELP[key])return;
-    const h=c.querySelector(":scope > h2");place(h?ensureBtn(h,key):ensureBtn(c,key,true),key,h||c.firstChild)});
+    const h=c.querySelector(":scope > h2")||c.querySelector(":scope > #motMain > h2");place(h?ensureBtn(h,key):ensureBtn(c,key,true),key,h||c.firstChild)});
   document.querySelectorAll("main h2.sec, main h3").forEach(h=>{if(h.closest("dialog"))return;const key=helpKeyOf(h);if(!key||!HELP[key])return;place(ensureBtn(h,key),key,h)});
 }finally{helpBusy=false}}
 function ensureBtn(host,key,front){let b=host.querySelector(`:scope > .hbtn[data-hkey="${key}"]`);
@@ -3139,7 +3206,12 @@ async function renderExp(){const t=$("t-exp"),seq=++expSeq;const reports=[];
         const g=el("div","two");c.appendChild(g);
         ser.forEach(s=>{const pts=s.points,ch=s.change||{},cell=el("div","");g.appendChild(cell);
           cell.insertAdjacentHTML("beforeend",`<h3>${esc(s.label)}${s.chip?" · "+esc(s.chip):""}${s.mode?" · "+esc(s.mode)+" test":""}</h3><div class="small muted">${pts.length} runs${ch.enough?(ch.significant?` · <span class="warn">moving: ${fmt(ch.total,2)} ${esc(s.unit)} over these runs</span>`:" · no steady change"):" · 4 runs needed for a trend"}</div>`);
-          cell.appendChild(lineChart([{name:s.label,x:pts.map((p,i)=>i+1),y:pts.map(p=>p.value),color:"--s1"}],{xlabel:"Run",ylabel:s.unit||"",height:150,yunit:s.unit,fit:true,intx:true}));
+          /* 0.44.1 (interfaces-C 4): a point whose main peak pair is another resonance than the run before (pair_changed) is not
+             joined to the line before it, and said under the chart; a rating worked out now from a run's stored curves is said too */
+          const brk=pts.map((p,i)=>p&&p.pair_changed===true&&i>0?i+1:null).filter(x=>x!=null),fs=pts.filter(p=>p&&p.from_stored===true).length;
+          cell.appendChild(lineChart([{name:s.label,x:pts.map((p,i)=>i+1),y:pts.map(p=>p.value),color:"--s1",breakAt:brk}],{xlabel:"Run",ylabel:s.unit||"",height:150,yunit:s.unit,fit:true,intx:true}));
+          if(brk.length)cell.insertAdjacentHTML("beforeend",`<div class="small muted" data-trend-break style="white-space:normal">${brk.map(i=>{const p=pts[i-1];return `Run ${i}: main peak pair now ${p.pair_hz!=null&&isFinite(+p.pair_hz)?"at "+fmt(+p.pair_hz,0)+" Hz":"elsewhere"}, another resonance than the run before, so the line is not joined there.`}).join(" ")}${s.segment_from!=null&&ch.enough?" The trend is worked out from the last change on.":""}</div>`);
+          if(fs)cell.insertAdjacentHTML("beforeend",`<div class="small muted" data-trend-stored>${fs===pts.length?"All":fs} of these ratings ${fs===1?"was":"were"} worked out now from the curves stored with ${fs===1?"its run":"their runs"}.</div>`);
           const hot=pts.filter(p=>p.tag==="hot").pop(),cold=pts.filter(p=>p.tag==="cold").pop();
           if(hot&&cold)cell.insertAdjacentHTML("beforeend",`<div class="small">Hot vs cold (tagged runs): <b>${fmt(hot.value,2)}</b> vs <b>${fmt(cold.value,2)}</b> ${esc(s.unit)} (${fmt(hot.value-cold.value,2)}).</div>`)})}}
     catch(e){}}
@@ -3997,7 +4069,7 @@ mech_reports:{t:"Mechanics reports",h:`<p>One tile per check, with its latest re
 <p>The reports of the rail drag map, the lost-steps check and Z backlash also appear in History, with their runs. The skew and size report holds the drawing of the test piece, the fields for your caliper numbers and the result.</p>`},
 /* ---- help: rail drag map (begin) ---- */
 mech_drag:{t:"Rail drag map",h:`<p><b>What it is for.</b> It shows how hard the motors work along the travel of X and of Y. A carriage that runs freely needs about the same effort everywhere. A tight spot, a rail that binds toward one end, or something that pushes one way shows as a rise in the line.</p>
-<p><b>How it measures.</b> The toolhead moves at one steady speed across nearly the whole travel of X (10 mm stay free at each end), there and back, with Y in the middle. Then the same for Y. The first stroke there and back is a warm-up and is not measured. While the toolhead moves, MotionCal asks each motor's driver for its load reading many times a second and notes where the toolhead was at that moment. Only the part at steady speed counts. On a CoreXY printer both motors turn for X and for Y, so both are read and averaged. If only one of them shows a tight spot, the result names it.</p>
+<p><b>How it measures.</b> The toolhead moves at one steady speed across nearly the whole travel of X (10 mm stay free at each end), there and back, with Y in the middle. Then the same for Y. The first stroke there and back is a warm-up and is not measured. While the toolhead moves, MotionCal asks each motor's driver for its load reading many times a second and notes where the toolhead was at that moment. Only the part at steady speed counts. On a CoreXY printer both motors turn for X and for Y, so both are read. The two thick lines of the chart are their average; each motor's own line is drawn thin and is checked on its own as well, so a spot in one belt path, which the average halves, is still found, and the result names that motor.</p>
 <p><b>The load reading</b> is the number a Trinamic driver uses to notice a stalled motor (StallGuard). The driver's number goes <i>down</i> when the motor works harder. The chart turns it around, so that up means harder: “load” is how far a reading lies below that motor's usual (median) reading on this axis, in percent of it. 0 % is the usual effort, +20 % is clearly harder, and 100 % would be a reading of zero, which is where the driver sees a stall. It is not a force and has no unit. The driver's own numbers are kept with the run and shown under “Each motor”.</p>
 <p><b>Drivers.</b> TMC2209 and TMC2226 give the reading only in StealthChop; TMC2130, TMC5160 and TMC2160 only in SpreadCycle. A motor that runs in the other mode is switched for the measurement and switched back when the test ends, also when it fails or is stopped. A TMC2240 has a reading in both modes, so nothing is switched. CoolStep changes the motor current with the load, which would change the reading, so it is off while the test measures and back on afterwards. TMC2208, TMC2224 and TMC2225 and motors without a Trinamic driver have no load reading. The table in the start dialog says what applies to this printer.</p>
 <p><b>What the test changes in a driver for its own run.</b> Each of these is put back when the test ends, also when it fails or is stopped:</p>
@@ -4005,25 +4077,29 @@ mech_drag:{t:"Rail drag map",h:`<p><b>What it is for.</b> It shows how hard the 
 <li><b>TPWMTHRS</b> (what stealthchop_threshold sets), on a TMC2209 or TMC2226: set to 0, so that the driver stays in StealthChop at the test speed.</li>
 <li><b>CoolStep</b> (the driver's semin value): set to 0, which switches CoolStep off.</li>
 <li><b>TCOOLTHRS</b>, on TMC2130, TMC5160, TMC2160 and a TMC2240 in SpreadCycle, when it is 0: opened, because the driver gives its load reading only above that speed threshold. Klipper does the same for a sensorless homing move.</li>
-<li><b>The run current</b> of every motor that turns: lowered by the percentage you choose in the start dialog (25 % unless you change it; “no reduction” leaves it alone). The hold current is not asked to change; Klipper only keeps it from being above the run current.</li>
+<li><b>The run current</b> of every motor that turns: lowered by the percentage you choose in the start dialog. Unless you choose one, there is <b>no reduction</b> when a motor of the axes is read in StealthChop (TMC2209, TMC2226, and a TMC2240 in StealthChop) and <b>25 % less</b> on the other drivers; the start dialog says which applies. “No reduction” leaves the current alone. The hold current is not asked to change; Klipper only keeps it from being above the run current.</li>
 <li><b>SGT</b>, on the same drivers, only when the reading sits at the bottom or the top of its scale (next paragraph).</li></ul>
 <p>Nothing is written to printer.cfg. A TMC2209 or TMC2226 that was switched to StealthChop has not tuned itself in that mode yet, so the test first lets it stand, makes a short slow move, lets it stand again, and only then starts the warm-up. A motor that runs in StealthChop anyway is given the same standstill and short move again at the end, once its usual current is back.</p>
 <p>On TMC2130, TMC5160, TMC2160 and a TMC2240 in SpreadCycle, where the zero of the reading lies depends on the driver's SGT setting (the one sensorless homing uses). If the reading sits at the bottom or the top of its scale during the warm-up, the test shifts SGT for the measurement so that there is something to read, says so in the result, and puts SGT back. Two runs with a different SGT cannot be compared.</p>
-<p><b>Speed and motor current.</b> The strokes run at 100 mm/s unless you give another speed (never above the printer's max_velocity). The motors are measured at a lower current than they print with, 25 % less unless you choose otherwise. The thought behind it: rail friction is a fixed load, and with less current it is a larger share of what the motor can do, so it should stand out more in the reading. That is a rule of thumb, not a measured fact for your printer.</p>
+<p><b>Speed and motor current.</b> The strokes run at 100 mm/s unless you give another speed (never above the printer's max_velocity). Unless you choose otherwise, the current stays as it is when a motor of the axes is read in StealthChop (TMC2209, TMC2226, and a TMC2240 in StealthChop), and the motors are measured at 25 % less current than they print with on the other drivers (TMC2130, TMC5160, TMC2160, and a TMC2240 in SpreadCycle). The line under the fields of the start dialog says which applies and why, and a reduction you choose there is remembered and used instead. The thought behind a reduction: rail friction is a fixed load, and with less current it is a larger share of what the motor can do, so it should stand out more in the reading. That is a rule of thumb, not a measured fact for your printer.</p>
 <p>What Trinamic's application note AN-002 says depends on how the driver is read. For drivers read in SpreadCycle (StallGuard2: TMC5160, TMC2160, TMC2130, and a TMC2240 in SpreadCycle) it says that the losses in the motor's resistance, which disturb the reading, grow with the square of the current while the torque only grows in proportion. That speaks for less current. For a TMC2209 or TMC2226, and a TMC2240 in StealthChop (StallGuard4), the same note says the reading gets steadier with <i>more</i> current. So on those drivers a run with “no reduction” is worth comparing, and it may well be the better one. The table in the start dialog shows how each motor is read.</p>
-<p>The catch with less current: a tight spot can stall the motor, and steps are lost. MotionCal therefore sets nothing below 45 % of the configured run current or below 0.25 A, and it tells you when the reading stayed at zero for several readings in a row, which is where the driver sees a stall: home the printer again then, and use a smaller reduction.</p>
+<p>The catch with less current: a tight spot can stall the motor, and steps are lost. MotionCal therefore sets nothing below 45 % of the configured run current or below 0.25 A. It watches the readings while the toolhead moves, the warm-up included: when the reading stays at zero for several readings in a row, which is where the driver sees a stall, the test stops at once, moves nothing more and marks X and Y as not homed. Home the printer again then, and use a smaller reduction.</p>
 <p><b>How to read the result.</b> One line per direction.</p>
-<ul><li><b>Even</b>: no part of the travel stands out.</li>
-<li><b>Tight spot</b>: a rise at the same place in every pass and in both directions. The place is marked in the chart.</li>
+<ul><li><b>Even</b>: no part of the travel stands out by the usual limit of 8 %.</li>
+<li><b>Nothing found</b>: nothing stood out, but the limit of this run was above the usual 8 % (the passes scattered, or only one pass was made), so smaller changes could not be seen. The sentence gives the limit. Run it again with more passes, at a steadier speed, or once the printer is warm.</li>
+<li><b>Tight spot</b>: a rise at the same place in every pass and in both directions. The place is marked in the chart. When one direction shows it much less (but at least half the limit), it still counts as a tight spot, and the sentence names the weaker direction.</li>
+<li><b>Narrow tight spot</b> (counted as a tight spot): a place narrower than one point of the chart where the hardest reading of each stroke stands out, in most strokes. The line shows it smaller or not at all, so it is marked in the chart. A dent, a flat spot or dirt on the rail looks like this.</li>
 <li><b>Higher one way</b>: a rise at one place in one direction only. Something pushes one way there.</li>
 <li><b>Rises toward one end</b>: the effort grows steadily along the travel.</li>
 <li><b>Directions differ</b>: one direction is harder over the whole travel.</li>
 <li><b>No verdict</b>: the passes did not agree with each other, so nothing is claimed.</li>
-<li><b>Possible stall</b>: the reading stayed at zero for several readings in a row. The motor may have lost steps there: home again before you print.</li></ul>
+<li><b>Not confirmed</b>: what one or two passes showed (named in the sentence); with fewer than 3 passes nothing can be confirmed, and the single motors' lines are drawn but not judged. Run 3 passes or more.</li>
+<li><b>Possible stall</b>: the reading stayed at zero for several readings in a row. The motor may have lost steps there. The test stopped at once and moved nothing more (no next pass, no next axis, no move back to the middle), and X and Y are marked as not homed: home again before you move or print.</li></ul>
+<p>A finding that shows on one motor's own line only is named with that motor (“stepper_x only”): look at that motor's belt path first.</p>
 <p>“Scatter” is how much the same place differed from one pass to the next.</p>
-<p><b>How sure it is.</b> The reading was made to detect a stall, not to weigh friction. A clearly tight spot shows; a rail that is only a little dry may not. A finding must stand out by 8 % or by four times the scatter, whichever is more, and more than 10 % scatter gives no verdict. These limits are MotionCal's own rules of thumb. The reading also changes with speed, motor current and temperature. So compare only runs made at the same speed and the same current, and do not compare the height of X with Y, or one printer with another.</p>
+<p><b>How sure it is.</b> The reading was made to detect a stall, not to weigh friction. A clearly tight spot shows; a rail that is only a little dry may not. A finding must stand out by 8 % or by four times the scatter, whichever is more, and more than 10 % scatter gives no verdict. The scatter is worked out after each stroke's own level is taken off, so a reading that drifts as the motors warm up does not raise the limit. When the limit is above 8 %, a run that finds nothing says “Nothing found” with its limit, not “Even”. These limits are MotionCal's own rules of thumb. Each point of the line is the median of a few readings over about 10 mm (the line under the chart says how many and how far apart), so anything narrower shows only as a narrow tight spot. The reading also changes with speed, motor current and temperature. So compare only runs made at the same speed and the same current, and do not compare the height of X with Y, or one printer with another.</p>
 <p><b>What to do next.</b> Switch the motors off (M84) and move the toolhead through the place by hand: a real tight spot can usually be felt. Then look there: rail alignment (two rails that are not parallel bind toward one end), lubrication, a belt that rubs a pulley flange or a printed part, the cable chain or the filament tube pulling, debris on the rail or in the belt path. After a change, run the test again the same way and compare the two charts.</p>
-<p><b>Safety.</b> The toolhead travels from one end of each axis to the other. Home first, clear the bed, stay at the printer. “Stop after this pass” on the Status card ends the test at the end of a stroke. From the console: <code>MOTIONCAL_TEST_DRAG AXIS=XY SPEED=100 PASSES=3 CURRENT_CUT=25 CONFIRM=1</code>.</p>`},
+<p><b>Safety.</b> The toolhead travels from one end of each axis to the other. Home first, clear the bed, stay at the printer. “Stop after this pass” on the Status card ends the test at the end of a stroke. After a possible stall, a stroke whose readings could not be checked, or a driver value that could not be put back, MotionCal moves nothing more and says what is left to do. From the console: <code>MOTIONCAL_TEST_DRAG AXIS=XY SPEED=100 PASSES=3 CONFIRM=1</code>; add <code>CURRENT_CUT=25</code> (or another percentage, 0 for none) to choose the reduction yourself instead of the default for the drivers.</p>`},
 /* ---- help: rail drag map (end) ---- */
 /* ---- help: lost-steps check (begin) ---- */
 mech_steps:{t:"Lost-steps check",h:`<p><b>What it is for.</b> A print has a shifted layer, and you want to know whether the printer lost its position. This check answers that with a number.</p>
@@ -4082,8 +4158,16 @@ FH.md_about=HELP.mech_drag.h;FH.mst_about=HELP.mech_steps.h;
 let dragShow=null,dragWait=null;
 /* a drag map started from this tab: its report opens when it is there, unless the user has gone to another tab meanwhile */
 setInterval(()=>{if(dragWait&&tab!=="mech")dragWait=null},1000);
-const DRAG_PILL={stall:["bad","Possible stall"],even:["ok","Even"],tight_spot:["warn","Tight spot"],rises:["warn","Rises toward one end"],one_way:["warn","Higher one way"],directions_differ:["warn","Directions differ"],no_verdict:["","No verdict"],none:["","No map"]};
+const DRAG_PILL={stall:["bad","Possible stall"],even:["ok","Even"],tight_spot:["warn","Tight spot"],rises:["warn","Rises toward one end"],one_way:["warn","Higher one way"],directions_differ:["warn","Directions differ"],no_verdict:["","No verdict"],nothing_found:["","Nothing found"],unconfirmed:["warn","Not confirmed"],none:["","No map"]};
 const DRAG_DRV={tmc2209:"TMC2209/2226",tmc2130:"TMC2130",tmc5160:"TMC5160/2160",tmc2240:"TMC2240",tmc2208:"TMC2208/2224/2225",tmc2660:"TMC2660",tmc5262:"TMC5262"};
+/* 0.44.1 (R4-9): where each stroke runs (mech_info drag.axes[a].lo/hi), and when it is shorter than the travel allows
+   (shortened: so that a motor that stalls for a whole stroke on a CoreXY cannot push the toolhead off its other axis) */
+function dragStrokeText(info){const parts=[];let short=false;
+  ["x","y"].forEach(a=>{const p=info&&info.axes&&info.axes[a];if(!p||!p.ok||p.lo==null||p.hi==null||!isFinite(+p.lo)||!isFinite(+p.hi))return;const A=a.toUpperCase(),sh=p.shortened&&typeof p.shortened==="object"?p.shortened:null;
+    if(sh)short=true;
+    parts.push(`${A} from ${fmt(+p.lo,0)} to ${fmt(+p.hi,0)} mm`+(sh&&Array.isArray(sh.full)&&sh.by_mm!=null?` (${fmt(+sh.by_mm,0)} mm shorter than the travel allows, ${fmt(+sh.full[0],0)} to ${fmt(+sh.full[1],0)} mm)`:""))});
+  if(!parts.length)return "";
+  return `<p class="small mech-drag-intro" id="dragStroke"><b>The strokes:</b> ${esc(parts.join("; "))}.${short?" A stroke is kept shorter where a motor that stalled for a whole stroke while the other turned on could otherwise push the toolhead against the end of its other axis.":""}</p>`}
 function dragOk(info){return ["x","y"].filter(a=>info&&info.axes&&info.axes[a]&&info.axes[a].ok)}
 function dragAxesTable(info){const rows=[];["x","y"].forEach(a=>{const p=info.axes&&info.axes[a];if(!p)return;
     if(!(p.motors||[]).length){rows.push([a.toUpperCase(),"–","–",`<span class="muted">none: ${esc(p.why||"")}</span>`,"–"]);return}
@@ -4137,7 +4221,7 @@ async function dragStart(info){if(refuseOffline())return;const ok=dragOk(info);i
   let chosen=!!keep.cutChosen&&keep.cut!=null&&cuts.includes(+keep.cut);const cut0=chosen?+keep.cut:dragCutDef(info,ax0);
   const extra=`<p class="small mech-drag-intro" id="dragBefore"><b>Before you start:</b> home the printer, clear the bed, and make sure the toolhead can travel from end to end. The test moves each axis there and back at one steady speed (one warm-up, then the passes) and reads each motor's load from its driver on the way. About a minute per axis.</p>
     <p class="small mech-drag-intro"><b>What it reads, and what it switches in a driver while it measures</b> (the motor current too, by what you choose below). Each of these is put back when the test ends, also when it fails or is stopped. Nothing is written to printer.cfg.</p>
-    ${dragAxesTable(info)}
+    ${dragStrokeText(info)}${dragAxesTable(info)}
     <div class="mech-drag-form">
     <label class="f" data-fld="md_axis"><span>Axis ${fieldHelp("md_axis")}</span><select id="dragAxis">${opts.map(([v,l])=>`<option value="${v}" ${keep.axis===v?"selected":""}>${l}</option>`).join("")}</select></label>
     <label class="f" data-fld="md_speed"><span>Speed (mm/s) ${fieldHelp("md_speed")}</span><input id="dragSpeed" type="number" min="${esc(info.speed_min||5)}" max="${esc(info.speed_max||"")}" step="any" value="${keep.speed?esc(keep.speed):""}" placeholder="${esc(def)}"></label>
@@ -4147,7 +4231,7 @@ async function dragStart(info){if(refuseOffline())return;const ok=dragOk(info);i
     <div class="small" id="dragCfWhy" style="white-space:normal;margin:8px 0"></div>
     <div class="banner" id="dragBanner" style="border-color:var(--warn);white-space:normal"><b>The toolhead travels from one end of the axis to the other, several times.</b> Clear the bed and anything the toolhead or the gantry could hit on the way, and stay at the printer. “Stop after this pass” on the Status card ends the test at the end of a stroke.</div>`;
   let yes=false;
-  try{yes=await ask("Rail drag map","Moves each axis at one steady speed across nearly its whole travel, there and back, and reads the motors' load on the way. The other axis stands in the middle.","Start",extra,
+  try{yes=await ask("Rail drag map","Moves each axis at one steady speed across most of its travel, there and back, and reads the motors' load on the way. The other axis stands in the middle.","Start",extra,
     ()=>{const x=$("cfExtra");wireFieldHelp(x);
       $("dragCut").addEventListener("change",()=>{chosen=true});
       $("dragAxis").addEventListener("change",()=>{if(!chosen)$("dragCut").value=String(dragCutDef(info,$("dragAxis").value));dragCutLabels(info)});
@@ -4166,20 +4250,38 @@ async function dragStart(info){if(refuseOffline())return;const ok=dragOk(info);i
 /* the drag maps of the latest runs, newest first: [{run, d}] */
 async function dragRuns(){const out=[];let seen=0;
   for(const r of runs){if(!(r.tests||[]).includes("drag"))continue;if(++seen>10)break;
-    try{const d=await runData(r.id);const e=d.results&&d.results.experimental&&d.results.experimental.drag;if(e&&e.axes)out.push({run:r,d:e})}catch(e){}}
+    try{const d=await runData(r.id);const e=d.results&&d.results.experimental&&d.results.experimental.drag;if(e&&e.axes){out.push({run:r,d:e});continue}
+      /* 0.44.1 (R4-1): a run the plugin stopped on a fault may have no analysis (no results file): it is still the latest run,
+         shown from what its meta.json holds (meta.drag.fault, unhomed), with no map, never as the run before it */
+      const m=d.meta&&d.meta.drag;
+      if(m&&typeof m==="object"&&m.fault&&typeof m.fault==="object")out.push({run:r,d:{stopped:true,axes:{},fault:m.fault,unhomed:m.unhomed||null,
+        skipped:m.skipped&&typeof m.skipped==="object"?m.skipped:{},notes:Array.isArray(m.notes)?m.notes:[],restored:m.restored,
+        current_cut:m.current_cut,passes_asked:m.passes,speed_asked:m.speed_asked}})}catch(e){}}
   return out}
 function dragPill(a){const p=DRAG_PILL[a.verdict]||DRAG_PILL.none;return `<span class="pill ${p[0]}" data-drag-verdict="${esc(a.verdict||"none")}">${p[1]}</span>`}
 function dragAxisEl(ax,a){const A=ax.toUpperCase(),box=el("div","mech-drag-axis");box.dataset.dragAxis=ax;
   box.innerHTML=`<h3>${A} axis ${dragPill(a)}</h3>`+(a.text||[]).map(t=>`<p class="mech-drag-text">${esc(t)}</p>`).join("");
   const has=a.status!=="no_data"&&a.bins&&a.bins.length&&a.load&&a.load.fwd;
-  if(has){const vl=[];(a.findings||[]).forEach(f=>{if(f.kind==="tight"&&f.wide){vl.push([f.from,"higher from here"]);vl.push([f.to,"to here"])}else if(f.kind==="tight")vl.push([f.at,"tight spot"]);else if(f.kind==="one_way")vl.push([f.at,"one way only"]);else if(f.kind==="stall"&&!f.wide)vl.push([f.at,"reading at zero"])});
+  if(has){const vl=[];(a.findings||[]).forEach(f=>{const who=(typeof f.motor==="string"&&f.motor?` (${f.motor})`:"")+(f.confirmed===false?", not confirmed":"");
+      if(f.kind==="tight"&&f.wide){vl.push([f.from,"higher from here"+who]);vl.push([f.to,"to here"])}else if(f.kind==="tight")vl.push([f.at,"tight spot"+who]);
+      else if(f.kind==="narrow")vl.push([f.at,"narrow tight spot"+who]);else if(f.kind==="one_way")vl.push([f.at,"one way only"+who]);else if(f.kind==="stall"&&!f.wide&&f.at!=null)vl.push([f.at,f.low?"reading near zero":"reading at zero"])});
     const ser=[{name:"moving toward +"+A,x:a.bins,y:a.load.fwd,color:"--s1",nomark:true},{name:"moving toward -"+A,x:a.bins,y:a.load.back,color:"--s2",nomark:true}];
+    /* 0.44.1 (RDM-02): each motor's own line, thin (its own % above its own usual reading), when two or more motors turn: on a
+       CoreXY a spot in one belt path shows on one motor and is halved in the average */
+    {const own=Object.keys(a.motors||{}).sort().filter(n=>{const m=a.motors[n];return m&&m.ok&&m.load&&Array.isArray(m.load.fwd)&&Array.isArray(m.load.back)});
+      if(own.length>1)own.forEach((n,i)=>{const m=a.motors[n],col=["--s3","--s4","--s5","--s0"][i%4];
+        ser.push({name:n+" toward +"+A,x:a.bins,y:m.load.fwd,color:col,thin:true,nomark:true});ser.push({name:n+" toward -"+A,x:a.bins,y:m.load.back,color:col,thin:true,dash:true,nomark:true})})}
     /* the limit as a line: it shows how far a rise is from counting, and keeps the scale from blowing up plain noise */
-    if(a.threshold!=null)ser.push({name:"limit for a finding",x:[a.bins[0],a.bins[a.bins.length-1]],y:[a.threshold,a.threshold],color:"--ink2",dash:true,nomark:true});
+    if(a.threshold!=null)ser.push({name:"limit for a finding"+(dragLimit(a)!=null?" ("+dragLimit(a)+" %)":""),x:[a.bins[0],a.bins[a.bins.length-1]],y:[a.threshold,a.threshold],color:"--ink2",dash:true,nomark:true});
     box.appendChild(lineChart(ser,
       {xlabel:A+" position (mm)",ylabel:"load (% above the usual reading)",yunit:"%",fit:true,height:240,vlines:vl,xmin:a.range&&a.range[0]!=null?a.range[0]:undefined,xmax:a.range&&a.range[1]!=null?a.range[1]:undefined}));
-    box.insertAdjacentHTML("beforeend",`<p class="small muted mech-drag-how">Up means the motors work harder. 0 % is the usual reading on this axis. ${a.speed!=null?fmt(a.speed,0)+" mm/s, ":""}${esc(a.passes||0)} ${a.passes===1?"pass":"passes"}${dragCurText(a)?", "+esc(dragCurText(a)):""}${a.scatter!=null?`, scatter between passes ${fmt(a.scatter,1)} %`:""}${a.threshold!=null?`, limit for a finding ${fmt(a.threshold,0)} % (a rule of thumb)`:""}.</p>`)}
-  if((a.check||[]).length)box.insertAdjacentHTML("beforeend",`<div class="mech-drag-check"><b>${a.verdict==="even"?"Next":"What to check"}</b><ul>${a.check.map(c=>`<li>${esc(c)}</li>`).join("")}</ul></div>`);
+    box.insertAdjacentHTML("beforeend",`<p class="small muted mech-drag-how">Up means the motors work harder. 0 % is the usual reading on this axis. ${a.speed!=null?fmt(a.speed,0)+" mm/s, ":""}${esc(a.passes||0)} ${a.passes===1?"pass":"passes"}${dragCurText(a)?", "+esc(dragCurText(a)):""}${a.scatter!=null?`, scatter between passes ${fmt(a.scatter,1)} %`:""}${dragLimit(a)!=null?`, limit for a finding ${dragLimit(a)} % (a rule of thumb)`:""}.${Object.keys(a.motors||{}).filter(n=>a.motors[n]&&a.motors[n].ok&&a.motors[n].load).length>1?" The thin lines are each motor on its own (dashed: toward −"+A+")"+(a.motor_lines_judged===false?"; they are drawn but not judged (that needs 3 passes or more).":"."):""}</p>`);
+    /* 0.44.1: how fine the map is (resolution.caption, worked out by the analysis from the readings) */
+    if(a.resolution&&typeof a.resolution.caption==="string"&&a.resolution.caption)box.insertAdjacentHTML("beforeend",`<p class="small muted mech-drag-res" data-drag-res>${esc(a.resolution.caption)}</p>`)}
+  /* 0.44.1: an axis whose run ended in a fault (a driver value not put back, ...) gets no "Nothing to do": the red line at the top
+     of the report says what is left to do */
+  const quiet=a.fault&&typeof a.fault==="object"&&(a.verdict==="even"||a.verdict==="nothing_found");
+  if((a.check||[]).length&&!quiet)box.insertAdjacentHTML("beforeend",`<div class="mech-drag-check"><b>${a.verdict==="even"?"Next":a.verdict==="nothing_found"?"To see smaller changes":"What to check"}</b><ul>${a.check.map(c=>`<li>${esc(c)}</li>`).join("")}</ul></div>`);
   if((a.notes||[]).length)box.insertAdjacentHTML("beforeend",`<ul class="small muted mech-drag-notes">${a.notes.map(n=>`<li>${esc(n)}</li>`).join("")}</ul>`);
   const ms=Object.keys(a.motors||{}).sort();
   if(ms.length){const det=el("details","mech-drag-motors");det.innerHTML=`<summary>Each motor and the driver's own numbers</summary>`+
@@ -4197,33 +4299,64 @@ function dragCurText(a){if(!a||a.current_cut==null)return "";const ms=Object.key
 function dragCutCell(d){return d.current_cut==null?"–":+d.current_cut?fmt(d.current_cut,0)+" % less":"as usual"}
 function dragLine(d,ax){const a=d.axes&&d.axes[ax];return a?esc(a.headline||"no map"):(d.skipped&&d.skipped[ax]?`<span class="muted">not measured</span>`:"–")}
 /* one axis of a result in a few words, for the report tile */
+/* the limit for a finding as every text of the result rounds it (limit_pct, 0.44.1 R3-10); older runs: threshold rounded */
+function dragLimit(a){return a&&a.limit_pct!=null&&isFinite(+a.limit_pct)?Math.round(+a.limit_pct):a&&a.threshold!=null&&isFinite(+a.threshold)?Math.round(+a.threshold):null}
 function dragShort(d,ax){const a=d.axes&&d.axes[ax];if(!a)return d.skipped&&d.skipped[ax]?"not measured":"";
-  const f=a.findings||[],mm=v=>fmt(v,0)+" mm",t=f.filter(x=>x.kind==="tight").sort((p,q)=>q.rise-p.rise),o=f.find(x=>x.kind==="one_way"),r=f.find(x=>x.kind==="rises");
+  const f=a.findings||[],mm=v=>fmt(v,0)+" mm",o=f.find(x=>x.kind==="one_way"),r=f.find(x=>x.kind==="rises");
   const st=f.find(x=>x.kind==="stall");if(a.verdict==="stall"&&st)return st.wide?"possible stall, home again":`possible stall at about ${mm(st.at)}, home again`;
+  /* 0.44.1: what fewer than 3 passes showed (verdict_seen), not confirmed */
+  if(a.verdict==="unconfirmed"){const inner=a.verdict_seen&&a.verdict_seen!=="unconfirmed"?dragShort({axes:{[ax]:Object.assign({},a,{verdict:a.verdict_seen})}},ax):"";
+    const n=+a.passes===1?"1 pass":(a.passes?a.passes+" passes":"fewer than 3 passes");return `seen in ${n}, not confirmed`+(inner&&inner!=="no map"?": "+inner:"")}
   if(a.verdict==="even")return "even";
-  if(a.verdict==="tight_spot"&&t.length)return (t[0].wide?`higher from ${fmt(t[0].from,0)} to ${mm(t[0].to)}`:`a tight spot at about ${mm(t[0].at)}`)+(t.length>1?` and ${t.length-1} more`:"");
+  /* 0.44.1: nothing found, but the limit of this run was above the usual 8 % (low_sensitivity) */
+  if(a.verdict==="nothing_found")return dragLimit(a)!=null?`nothing ${a.confirmed===false?"seen":"found"} above ${dragLimit(a)} %${a.confirmed===false?", not confirmed":""}`:"nothing found";
+  const only=x=>typeof x.motor==="string"&&x.motor?` (${x.motor} only)`:"";
+  /* a narrow tight spot (0.44.1, RDM-01) counts with the tight spots; the largest rise first */
+  const tn=f.filter(x=>x.kind==="tight"||x.kind==="narrow").sort((p,q)=>(+q.rise||0)-(+p.rise||0));
+  if(a.verdict==="tight_spot"&&tn.length){const z=tn[0];return (z.kind==="narrow"?`a narrow tight spot at about ${mm(z.at)}`:z.wide?`higher from ${fmt(z.from,0)} to ${mm(z.to)}`:`a tight spot at about ${mm(z.at)}`)+only(z)+(tn.length>1?` and ${tn.length-1} more`:"")}
   if(a.verdict==="rises"&&r)return `rises toward the ${r.toward==="max"?"high":"low"} end`;
-  if(a.verdict==="one_way"&&o)return `higher one way at about ${mm(o.at)}`;
+  if(a.verdict==="one_way"&&o)return `higher one way at about ${mm(o.at)}`+only(o);
   if(a.verdict==="directions_differ")return "the two directions differ";
   if(a.verdict==="no_verdict")return "no verdict";
   return "no map"}
 const dragCap=t=>t.charAt(0).toUpperCase()+t.slice(1);
-function dragSub(d){return ["x","y"].map(ax=>{const t=dragShort(d,ax);return t?ax.toUpperCase()+": "+t:""}).filter(Boolean).join(" · ")}
+function dragSub(d){const fl=dragFault(d),anyStall=Object.values(d.axes||{}).some(a=>a&&a.verdict==="stall");
+  const pre=!fl?"":fl.kind==="restore"?"A driver value was not put back: restart Klipper · ":fl.kind==="stall"?(anyStall?"":"Stopped: possible stall, home (G28) first · "):
+    fl.kind==="unchecked"?"Stopped: a stroke could not be checked, home (G28) first · ":fl.kind==="shutdown"?"Klipper shut down during the test · ":"Stopped · ";
+  return [pre.replace(/ · $/,"")].concat(["x","y"].map(ax=>{const t=dragShort(d,ax);return t?ax.toUpperCase()+": "+t:""})).filter(Boolean).join(" · ")}
+/* 0.44.1 (RDM-07): what stopped a drag map (experimental.drag.fault, or an axis's own fault), in one line for the top of the
+   report: after a suspected stall or an unchecked stroke MotionCal moves nothing more and marks X and Y as not homed; a driver
+   value it could not put back needs a Klipper restart. null when the run ended normally. */
+function dragFault(d){if(!d||typeof d!=="object")return null;if(d.fault&&typeof d.fault==="object")return d.fault;
+  for(const ax of Object.keys(d.axes||{}).sort()){const f=d.axes[ax]&&d.axes[ax].fault;if(f&&typeof f==="object")return Object.assign({axis:ax},f)}return null}
+function dragFaultHtml(d){const f=dragFault(d);if(!f)return "";const A=esc(String(f.axis||"").toUpperCase()),on=A?" on "+A:"",dur=f.during?` (${esc(f.during)})`:"";
+  const un=d.unhomed||f.unhomed,home=un?` ${esc(String(un).replace(/\.$/,""))}: home the printer (G28) before you move or print.`:"",still=f.moved_after===false?" MotionCal moved nothing after that: the toolhead was left where the test stopped.":"";
+  const failed=(Array.isArray(f.failed)?f.failed:[]).map(x=>esc(String(x).replace(/\.$/,""))),nb=failed.length?` Not put back: ${failed.join("; ")}. Restart Klipper (FIRMWARE_RESTART) to get the drivers back to their printer.cfg values before you move or print.`:"";
+  let head;
+  if(f.kind==="stall")head=`<b>Possible stall${on}</b>${f.motor?": the load reading of "+esc(f.motor)+(f.low?" fell to near zero (under 15 % of its usual reading)":" fell to zero")+(f.whole?" for the whole stroke":f.at!=null&&isFinite(+f.at)?" at about "+A+" = "+fmt(+f.at,0)+" mm":""):""}${dur}, so the motor may have lost steps and the test was stopped.`;
+  else if(f.kind==="unchecked")head=`<b>The test was stopped${on}</b>: a stroke ran whose readings could not be checked${dur}, so a stall there cannot be ruled out.`;
+  else if(f.kind==="restore")head=`<b>Not everything was put back</b> after the drag map${A?" of "+A:""}.`;
+  else if(f.kind==="shutdown")head=`<b>Klipper shut down during the drag map${A?" of "+A:""}</b>.`;
+  else head=`<b>The test was stopped${on}</b>${dur}.`;
+  return `<div class="banner bad mech-drag-fault" data-drag-fault="${esc(String(f.kind||""))}" style="border-color:var(--bad);white-space:normal;margin:6px 0 10px">${head}${still}${home}${nb}</div>`}
 /* the report page: the latest result (or the earlier one picked), then the other results. Drawn again only when what it shows
    has changed, so that an opened "Each motor" stays open while the tab refreshes. */
 function dragDraw(host,list){const pick=(dragShow&&list.find(e=>e.run.id===dragShow))||list[0],latest=pick===list[0],d=pick.d;
   const sig=pick.run.id+"|"+list.map(e=>e.run.id).join(",");if(host.dataset.dragSig===sig&&$("dragResult"))return;host.dataset.dragSig=sig;
   host.innerHTML=`<div id="dragResult"></div><div id="dragEarlier"></div>`;const res=$("dragResult"),old=$("dragEarlier");
   res.innerHTML=`<h3 class="mech-drag-head" data-drag-run="${esc(pick.run.id)}">${latest?"Latest result":"An earlier result"} <span class="muted small">Run ${esc(pick.run.id)}${pick.run.tag?" · tag "+esc(pick.run.tag):""}</span>${latest?"":` <button class="b" type="button" id="dragLatest">Back to the latest</button>`}</h3>`;
+  res.insertAdjacentHTML("beforeend",dragFaultHtml(d));
+  if(d.stopped&&!Object.keys(d.axes||{}).length)res.insertAdjacentHTML("beforeend",`<p class="mech-drag-text" data-drag-stopped style="white-space:normal">No drag map was drawn from this run: the test was stopped before it ended, and what it recorded was not analysed. The readings are kept with the run.</p>`);
   Object.keys(d.axes).sort().forEach(ax=>res.appendChild(dragAxisEl(ax,d.axes[ax])));
   const extra=[];Object.keys(d.skipped||{}).sort().forEach(ax=>extra.push(`${ax.toUpperCase()} was not measured: ${d.skipped[ax]}`));(d.notes||[]).forEach(n=>extra.push(n));
-  if(d.restored===false)extra.unshift("A driver value could not be put back after the test. Restart Klipper to get the drivers back to their printer.cfg values.");
+  if(d.restored===false&&!((dragFault(d)||{}).failed||[]).length)extra.unshift("A driver value could not be put back after the test. Restart Klipper to get the drivers back to their printer.cfg values.");
   if(extra.length)res.insertAdjacentHTML("beforeend",`<ul class="small mech-drag-notes ${d.restored===false?"bad":"muted"}">${extra.map(n=>`<li>${esc(n)}</li>`).join("")}</ul>`);
   res.insertAdjacentHTML("beforeend",`<p class="small muted" style="white-space:normal">The reading was made to notice a stalled motor: a clearly tight spot shows, a slightly dry rail may not. It changes with speed, motor current and temperature, so compare only runs made at the same speed and the same current. To measure again, go back to all reports and use “Rail drag map” under Run a mechanics check.</p>`);
   const lb=$("dragLatest");if(lb)lb.onclick=()=>{dragShow=null;renderMech()};
   const rest=list.filter(e=>e!==pick);
   old.innerHTML=rest.length?`<h3>${latest?"Earlier results":"Other results"}</h3><div class="mech-drag-runs">`+tbl(["Run","X","Y","Speed","Current","Passes",""],rest.map(e=>{const a=e.d.axes.x||e.d.axes.y||{};
-      return [esc(e.run.id)+(e.run.tag?` <span class="muted">· tag ${esc(e.run.tag)}</span>`:""),dragLine(e.d,"x"),dragLine(e.d,"y"),a.speed!=null?fmt(a.speed,0)+" mm/s":"–",dragCutCell(e.d),e.d.passes_asked!=null?esc(e.d.passes_asked):a.passes?esc(a.passes):"–",
+      const fl=dragFault(e.d),fw=fl?(fl.kind==="stall"?"stopped: possible stall":fl.kind==="restore"?"not everything put back":fl.kind==="shutdown"?"Klipper shut down":"stopped"):"";
+      return [esc(e.run.id)+(e.run.tag?` <span class="muted">· tag ${esc(e.run.tag)}</span>`:"")+(fw?` <span class="bad small" data-drag-run-fault>· ${fw}</span>`:""),dragLine(e.d,"x"),dragLine(e.d,"y"),a.speed!=null?fmt(a.speed,0)+" mm/s":"–",dragCutCell(e.d),e.d.passes_asked!=null?esc(e.d.passes_asked):a.passes?esc(a.passes):"–",
         `<button class="b" type="button" data-drag-show="${esc(e.run.id)}">Show</button>`]}))+`</div>`:"";
   old.querySelectorAll("[data-drag-show]").forEach(b=>b.onclick=()=>{dragShow=b.dataset.dragShow;renderMech().then(()=>window.scrollTo(0,0))})}
 /* (kept under its old name: the report page on its own) */
@@ -4506,13 +4639,20 @@ function sqFileOpen(info){const su=info.setup||{},lim=su.limits||{},last=su.last
     fan:last.fan!=null?last.fan:p0.fan,chamber_temp:last.chamber_temp||0,confirmed:false,check:false,
     start:((su.start||{}).lines||[]).join("\n"),end:((su.end||{}).lines||[]).join("\n")};
   sqFileBuild(info)}
+/* 0.44.1 (interfaces-E 2): the highest temperature a print file may ask for is max_temp less a margin (limits.nozzle_top,
+   bed_top; 5 °C): a preset at max_temp itself would run the heater at its cut-off. An older plugin says only max_temp. */
+function tempTop(lim,k){const t=lim&&lim[k+"_top"];if(t!=null&&t!==""&&isFinite(+t))return +t;const m=lim&&lim[k+"_max"];return m!=null&&m!==""&&isFinite(+m)?+m:null}
+function tempWhy(lim,k,v){const top=tempTop(lim,k),max=lim&&lim[k+"_max"]!=null&&isFinite(+lim[k+"_max"])?+lim[k+"_max"]:null,what=k==="bed"?"your bed's":"your extruder's";
+  if(top==null||!(+v>top))return "";
+  return max!=null&&top<max&&!(+v>max)?`${k} ${fmt(+v,0)} °C is too close to ${what} max_temp (${fmt(max,0)} °C): at most ${fmt(top,0)} °C`:`${k} ${fmt(+v,0)} °C is above ${what} max_temp (${fmt(max!=null?max:top,0)} °C)`}
+function tempSrc(lim,k){const top=tempTop(lim,k),max=lim&&lim[k+"_max"]!=null&&isFinite(+lim[k+"_max"])?+lim[k+"_max"]:null;
+  if(top==null)return "";return max!=null&&top<max?`at most ${fmt(top,0)} °C (max_temp ${fmt(max,0)} °C)`:`max_temp ${fmt(top,0)} °C`}
 const sqLines=t=>String(t||"").split("\n").map(x=>x.trim()).filter(Boolean);
 function sqFileBuild(info,err){const dlg=sqDialog(),F=sqF;let su=info.setup||{};const lim=su.limits||{},probs=su.problems||[];
   /* the tick is asked for unless the lines are exactly the ones confirmed earlier for this printer; looked at afresh every time */
   const same=(t,L)=>sqLines(t).join("\n")===sqLines((L||[]).join("\n")).join("\n"),need=()=>!(su.confirmed&&same(F.start,(su.start||{}).lines)&&same(F.end,(su.end||{}).lines));
   const fld=(k,label,unit,src,extra,fh)=>`<label class="twr-f" data-fld="${fh}"><span>${label} ${fieldHelp(fh)}</span><span class="in"><input type="number" data-sq-o="${k}" value="${esc(F[k]==null?"":F[k])}" ${extra||""}> ${unit}</span>${src?`<span class="src muted">${src}</span>`:""}</label>`;
-  const presets=(su.presets||[]).map(p=>{let why="";if(lim.nozzle_max!=null&&p.nozzle>lim.nozzle_max)why=`nozzle ${p.nozzle} °C is above your extruder's max_temp (${lim.nozzle_max} °C)`;
-    else if(su.has_bed&&lim.bed_max!=null&&p.bed>lim.bed_max)why=`bed ${p.bed} °C is above your bed's max_temp (${lim.bed_max} °C)`;return {p,why}});
+  const presets=(su.presets||[]).map(p=>({p,why:tempWhy(lim,"nozzle",p.nozzle)||(su.has_bed?tempWhy(lim,"bed",p.bed):"")}));
   const fill=t=>sqLines(t).map(x=>x==="{purge_line}"?"; (MotionCal's purge line, if there is room at the edge of the bed)":x.replaceAll("{nozzle}",F.nozzle_temp).replaceAll("{bed}",F.bed_temp).replaceAll("{chamber}",F.chamber_temp||0)).join("\n");
   const st=su.start||{lines:[],notes:[]},en=su.end||{lines:[],notes:[]},shown=()=>fill(F.start)+"\n… the square"+(F.check?", with skew correction left on":", without skew correction")+" …\n"+fill(F.end);
   dlg.innerHTML=`<div class="twr-head"><h3 style="margin:0">Skew and size square: check before the file is written</h3></div>
@@ -4523,8 +4663,8 @@ function sqFileBuild(info,err){const dlg=sqDialog(),F=sqF;let su=info.setup||{};
     <div class="twr-flds">${fld("size","Outer side","mm",su.size_max!=null?`${fmt(su.size_min,0)} to ${fmt(su.size_max,0)} mm fits this bed`:"",`min="${esc(su.size_min)}" max="${esc(su.size_max)}" step="10" placeholder="${esc(su.size_default==null?"":su.size_default)}"`,"sq_size")}</div></div>
    <div class="twr-sec"><div class="twr-h3" data-fld="sq_mat">Material ${fieldHelp("sq_mat")}</div>
     <div class="twr-presets">${presets.map(({p,why})=>`<button class="b" type="button" data-sq-preset="${p.id}" aria-pressed="${F.material===p.id}" ${why?`disabled title="${esc(why)}"`:""}>${esc(p.name)}<span>${p.nozzle} / ${su.has_bed?p.bed:"no bed"}</span></button>`).join("")}<button class="b" type="button" data-sq-preset="custom" aria-pressed="${F.material==="custom"}">Custom<span>your own</span></button></div>
-    <div class="twr-flds">${fld("nozzle_temp","Nozzle","°C",lim.nozzle_max!=null?`max_temp ${lim.nozzle_max} °C`:"",'min="0" step="5"',"sq_nt")}
-     ${su.has_bed?fld("bed_temp","Bed","°C",`max_temp ${lim.bed_max} °C`,'min="0" step="5"',"sq_bt"):`<label class="twr-f">Bed<span class="in muted">no heated bed in your config</span></label>`}
+    <div class="twr-flds">${fld("nozzle_temp","Nozzle","°C",tempSrc(lim,"nozzle"),'min="0" step="5"',"sq_nt")}
+     ${su.has_bed?fld("bed_temp","Bed","°C",tempSrc(lim,"bed"),'min="0" step="5"',"sq_bt"):`<label class="twr-f">Bed<span class="in muted">no heated bed in your config</span></label>`}
      ${fld("fan","Part fan","%","",'min="0" max="100" step="10"',"sq_fan")}
      <span id="sqCh" class="${/\{chamber\}/.test(F.start)?"":"hidden"}">${fld("chamber_temp","Chamber","°C","shown because the start line has {chamber}",'min="0" step="5"',"sq_ch")}</span></div></div>
    <div class="twr-sec"><div class="twr-h3" data-fld="sq_lines">Start and end of the print ${fieldHelp("sq_lines")}<span class="small muted">you can change these lines</span></div>
@@ -4627,7 +4767,15 @@ function zlFormWhy(info){const r=zlVal("zlRep"),s=zlVal("zlStep");
   if(s===""||!isFinite(+s)||+s<info.step_min-1e-9||+s>info.step_max+1e-9)return `The approach move must be from ${fmt(info.step_min,1)} to ${fmt(info.step_max,1)} mm.`;
   if(zlOwn())for(const a of ["x","y"]){const v=zlVal(a==="x"?"zlX":"zlY"),lo=+info[a+"_min"],hi=+info[a+"_max"];
     if(v===""||!isFinite(+v)||+v<lo||+v>hi)return `${a.toUpperCase()} must be from ${zlMm(lo)} to ${zlMm(hi)}: the travel of the axis.`}
-  return ""}
+  return zlProbeOut(info,zlOwn()?+zlVal("zlX"):+info.x,zlOwn()?+zlVal("zlY"):+info.y)}
+/* 0.44.1 (interfaces-E 1): the probe (toolhead + probe offset) must stand over the bed: inside the bed mesh area of [bed_mesh]
+   when the config has one (mech_info zlash.probe_area), else inside the travel. The command refuses the same; an older
+   plugin sends no probe_area and only the toolhead's travel is checked, as before. */
+function zlProbeOut(info,x,y){const a=info&&info.probe_area;if(!a||typeof a!=="object"||!isFinite(x)||!isFinite(y))return "";
+  const px=x+(+info.x_offset||0),py=y+(+info.y_offset||0),n=k=>isFinite(+a[k]);let ok,where;
+  if(a.kind==="round"){if(!n("x")||!n("y")||!n("radius"))return "";ok=Math.hypot(px-a.x,py-a.y)<=+a.radius+1e-6;where=`within ${zlMm(a.radius)} mm of X ${zlMm(a.x)}, Y ${zlMm(a.y)}`}
+  else{if(!["x_min","x_max","y_min","y_max"].every(n))return "";ok=px>=a.x_min-1e-6&&px<=+a.x_max+1e-6&&py>=a.y_min-1e-6&&py<=+a.y_max+1e-6;where=`X ${zlMm(a.x_min)} to ${zlMm(a.x_max)}, Y ${zlMm(a.y_min)} to ${zlMm(a.y_max)}`}
+  return ok?"":`With the toolhead here the probe would stand at X ${zlMm(px)}, Y ${zlMm(py)}, outside ${a.from==="bed_mesh"?"the bed mesh area":"the travel of X and Y"} (${where}). The probe must be over the bed.`}
 function zlFormCheck(info){const w=$("zlCfWhy"),y=$("cfYes"),xy=$("zlXY");if(!w)return;const own=zlOwn();if(xy)xy.classList.toggle("hidden",!own);
   const why=zlFormWhy(info);if(y)y.disabled=!!why;
   if(why){w.innerHTML=`<span class="bad">${esc(why)}</span>`;return}
@@ -4760,7 +4908,7 @@ let twrKeep={},twrSrc={},twrShowAt=0;      /* ticks per run (they outlive the di
 Object.assign(FH,{
  twr_box:"A shaper test recommends a shaper from measurements, but you only see what it does to a print by printing. This writes one test print that uses a different pair of shapers in each band, so you can compare them side by side on one part.<br><br>Tick up to three rows per axis in the <b>Tower</b> column. Band I uses the first tick of X and the first tick of Y, band II the second, band III the third. If one axis has fewer ticks, its last one repeats; an axis with no ticks keeps the shaper in use now. The bottom 6 mm are printed with the shaper off, as a reference.<br><br>The print uses one acceleration for all bands and switches pressure advance off, so that only the shaper differs. Your shaper, pressure advance and limits are put back when the print ends or is cancelled. This is optional: the three buttons below work without it.",
  twr_material:"Temperatures and part fan for the test print. The presets are starting points: PLA 220 / 60 with the fan at 100 %, PETG 250 / 70 at 50 %, ASA / ABS 265 / 100 at 30 %. Change any value, or choose Custom and type your own. A value above the max_temp in your config is refused.",
- twr_nozzle:"Read from the [extruder] section of your config. Change them here if the config is out of date, for example after a nozzle change. The line width starts at 1.125 times the nozzle and the layer height at 0.2 mm.",
+ twr_nozzle:"Read from the [extruder] section of your config, and used as they are there (0.44.1): Klipper works out the extrusion from the config's filament_diameter, so a different value here would over- or under-extrude without Klipper noticing. After a nozzle change, change nozzle_diameter in printer.cfg and restart Klipper first. A value the config does not have is typed here. The line width starts at 1.125 times the nozzle and the layer height at 0.2 mm.",
  twr_print:"<b>Wall speed</b>: Klipper's guide suggests 80 to 100 mm/s for this test.<br><b>Acceleration</b>: one value for every band, so the bands differ only in the shaper. It starts at the lowest “max accel” among the rows you ticked, which every one of them can take without too much smoothing. Raise it to see more ringing; it cannot go above your max_accel. A gentle print may show no ringing at all, even in the band without a shaper: the dialog warns when its rough estimate of the ripple (acceleration ÷ (2π × the resonance this run measured)²) is under about 0.03 mm on both axes. That estimate is arithmetic, not a measurement, and the warning never stops you.<br><b>Bed</b>: the area the nozzle can reach, from your stepper limits. The tower is 120 × 120 mm; on a smaller bed it is scaled down in X and Y to fit, and the result says by how much.",
  twr_startend:"Every print starts with homing and heating and ends with parking and switching off. A slicer does this with its start and end lines; MotionCal has to write its own. It looks in your config for a PRINT_START or START_PRINT macro (and PRINT_END or END_PRINT), reads which values the macro takes, and proposes the call.<br><br><code>{nozzle}</code>, <code>{bed}</code> and <code>{chamber}</code> stand for the temperatures chosen above. <code>{purge_line}</code> on a line of its own asks for MotionCal's purge line at the edge of the bed.<br><br>Compare the lines with the start and end G-code in your slicer the first time. Once you confirm them they are remembered for this printer.",
  twr_model:"The tower is the standard ringing tower from Klipper's documentation. MotionCal does not carry a copy: it reads the file from your printer's own Klipper folder (docs/prints/ringing_tower.stl). If it is not there, give the location of the file on the printer.",
@@ -4855,9 +5003,7 @@ function twrFilled(text,F){return String(text||"").split("\n").filter(x=>x.trim(
 function twrBuild(st,info){const dlg=twrDialog(),F=twrForm,lim=info.limits||{},bands=twrBands(st);
   const fld=(k,label,unit,src,extra)=>`<label class="twr-f">${label}<span class="in"><input type="number" data-twr-f="${k}" value="${esc(F[k]??"")}" ${extra||""}> ${unit}</span>${src?`<span class="src muted">${src}</span>`:""}</label>`;
   const wantsCh=/\{chamber\}/.test(F.start);
-  const presets=(info.presets||[]).map(p=>{let why="";if(lim.nozzle_max!=null&&p.nozzle>lim.nozzle_max)why=`nozzle ${p.nozzle} °C is above your extruder's max_temp (${lim.nozzle_max} °C)`;
-      else if(info.has_bed&&lim.bed_max!=null&&p.bed>lim.bed_max)why=`bed ${p.bed} °C is above your bed's max_temp (${lim.bed_max} °C)`;
-      return {p,why}});
+  const presets=(info.presets||[]).map(p=>({p,why:tempWhy(lim,"nozzle",p.nozzle)||(info.has_bed?tempWhy(lim,"bed",p.bed):"")}));
   const sm=info.start.macro,em=info.end.macro;
   /* worked out from the lines as they stand NOW, every time it is asked: edited lines are never "confirmed earlier" */
   const needTick=()=>twrNeedTick(info,F);
@@ -4873,13 +5019,13 @@ function twrBuild(st,info){const dlg=twrDialog(),F=twrForm,lim=info.limits||{},b
   <div class="twr-sec"><div class="twr-h3" data-fld>Material${fieldHelp("twr_material")}</div>
    <div class="twr-presets">${presets.map(({p,why})=>`<button class="b" type="button" data-twr-preset="${p.id}" aria-pressed="${F.material===p.id}" ${why?`disabled title="${esc(why)}"`:""}>${esc(p.name)}<span>${p.nozzle} / ${info.has_bed?p.bed:"no bed"}</span></button>`).join("")}<button class="b" type="button" data-twr-preset="custom" aria-pressed="${F.material==="custom"}">Custom<span>your own</span></button></div>
    ${presets.filter(x=>x.why).map(x=>`<div class="small muted">${esc(x.p.name)} is greyed out: ${esc(x.why)}.</div>`).join("")}
-   <div class="twr-flds">${fld("nozzle_temp","Nozzle","°C",lim.nozzle_max!=null?`max_temp ${lim.nozzle_max} °C`:"",'min="0" step="5"')}
-    ${info.has_bed?fld("bed_temp","Bed","°C",`max_temp ${lim.bed_max} °C`,'min="0" step="5"'):`<label class="twr-f">Bed<span class="in muted">no heated bed in your config</span></label>`}
+   <div class="twr-flds">${fld("nozzle_temp","Nozzle","°C",tempSrc(lim,"nozzle"),'min="0" step="5"')}
+    ${info.has_bed?fld("bed_temp","Bed","°C",tempSrc(lim,"bed"),'min="0" step="5"'):`<label class="twr-f">Bed<span class="in muted">no heated bed in your config</span></label>`}
     ${fld("fan","Part fan","%","",'min="0" max="100" step="10"')}
     <span id="twrCh" class="${wantsCh?"":"hidden"}">${fld("chamber_temp","Chamber","°C","shown because the start line has {chamber}",'min="0" step="5"')}</span></div></div>
-  <div class="twr-sec"><div class="twr-h3" data-fld>Nozzle and filament${fieldHelp("twr_nozzle")}<span class="small muted">read from your config; change it here if the config is out of date</span></div>
-   <div class="twr-flds">${fld("nozzle","Nozzle diameter","mm",info.nozzle!=null?"[extruder] nozzle_diameter":'<span class="warn">not found in your config: type it</span>','min="0.1" max="2" step="0.05"')}
-    ${fld("filament","Filament diameter","mm",info.filament!=null?"[extruder] filament_diameter":'<span class="warn">not found in your config: type it</span>','min="1" max="3.5" step="0.05"')}
+  <div class="twr-sec"><div class="twr-h3" data-fld>Nozzle and filament${fieldHelp("twr_nozzle")}<span class="small muted">read from your config</span></div>
+   <div class="twr-flds">${fld("nozzle","Nozzle diameter","mm",info.nozzle!=null?"[extruder] nozzle_diameter; to change it, change printer.cfg":'<span class="warn">not found in your config: type it</span>','min="0.1" max="2" step="0.05"'+(info.nozzle!=null?" readonly":""))}
+    ${fld("filament","Filament diameter","mm",info.filament!=null?"[extruder] filament_diameter; to change it, change printer.cfg":'<span class="warn">not found in your config: type it</span>','min="1" max="3.5" step="0.05"'+(info.filament!=null?" readonly":""))}
     ${fld("line_width","Line width","mm","empty = nozzle × 1.125",'min="0.1" step="0.01" placeholder="'+(twrNum(F.nozzle)?(twrNum(F.nozzle)*1.125).toFixed(2):"")+'"')}
     ${fld("layer_height","Layer height","mm","",'min="0.05" step="0.02"')}</div></div>
   <div class="twr-sec"><div class="twr-h3" data-fld>The print${fieldHelp("twr_print")}</div>

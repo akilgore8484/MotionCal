@@ -2074,7 +2074,11 @@ class _Current:
         self.used = "%.2f A (CURRENT=)" % self.want
 
     def restore(self, meta):
+        """Put every current back; each one is tried whatever happened to
+        the others. True when all were put back (0.44.1: the caller does not
+        home again with a current it could not put back)."""
         th = self.ml._toolhead()
+        ok = True
         for h in self.helpers:
             try:
                 d = h.set_current_for_homing(th.get_last_move_time(), False)
@@ -2083,6 +2087,7 @@ class _Current:
             except Exception:
                 logging.exception("MotionCal: restoring the run current failed")
                 meta["errors"].append("run current not restored; restart Klipper")
+                ok = False
         for n, c in self.before.items():
             try:
                 self.ml.gcode.run_script_from_command(
@@ -2091,7 +2096,9 @@ class _Current:
                 logging.exception("MotionCal: restoring %s current failed", n)
                 meta["errors"].append("%s: run current not restored; restart "
                                       "Klipper" % n)
+                ok = False
         self.helpers, self.before = [], {}
+        return ok
 
 
 def _options(gcmd, plan, amax):
@@ -2153,32 +2160,35 @@ def _cap(text):
 
 def _unhome(ml, axes):
     """Mark axes ("x", "xy") as not homed: their position is no longer known
-    for certain. Klipper's and Kalico's kinematics have clear_homing_state;
-    where it is missing the motors are switched off, which does the same for
-    every axis. Returns what was done, in words."""
+    for certain. Klipper's and Kalico's kinematics have clear_homing_state.
+    Where it is missing or fails, NOTHING else is done (0.44.1, review
+    R1-8): switching the motors off (M84) would let a belted Z (Voron 2.4)
+    sink. The words then say that the axes still show as homed although
+    their position is lost; the callers make no further move either way.
+    Returns what was done, in words."""
     th = ml._toolhead()
     try:
         th.wait_moves()
     except Exception:
         pass
-    kin = th.get_kinematics()
-    fn = getattr(kin, "clear_homing_state", None)
+    names = " and ".join(axes.upper())
+    one = len(axes) == 1
     try:
+        kin = th.get_kinematics()
+        fn = getattr(kin, "clear_homing_state", None)
         if fn is None:
-            raise AttributeError
+            raise AttributeError("no clear_homing_state")
         fn(axes)
         left = th.get_status(ml._now()).get("homed_axes", "")
         if any(c in left for c in axes):
-            raise ValueError
-        return "%s %s no longer marked as homed" % (
-            " and ".join(axes.upper()), "is" if len(axes) == 1 else "are")
+            raise ValueError("still homed")
+        return "%s %s no longer marked as homed" % (names, "is" if one else "are")
     except Exception:
-        try:
-            ml.gcode.run_script_from_command("M84")
-        except Exception:
-            logging.exception("MotionCal: M84 failed")
-            return "the homed state could not be cleared; restart Klipper"
-        return "the motors were switched off, so no axis is marked as homed"
+        logging.exception("MotionCal: clearing the homed state failed")
+        return ("%s still %s as homed, because this Klipper cannot clear that, "
+                "but %s position is lost: home %s (G28) before anything moves"
+                % (names, "shows" if one else "show", "its" if one else "their",
+                   "it" if one else "them"))
 
 
 def tune(ml, gcmd, run_dir, center, meta):
@@ -2289,6 +2299,23 @@ def tune(ml, gcmd, run_dir, center, meta):
         if parked[0]:
             go(o, center[o])
 
+    def back_off():
+        """0.44.1: the tuned axis alone off its end, as far as the usual
+        start, and only when that is not toward the end from where Klipper
+        has it (after a trial: resting against the end, or a step-counted
+        early stop). The other axis does not move. Returns what was done."""
+        here = float(th.get_position()[a])
+        target = end - sign * max(dist, usual)
+        lim = (ml.info.get("axes") or {}).get(axis) or {}
+        lo, hi = lim.get("min"), lim.get("max")
+        if sign * (end - target) < sign * (end - here) - 1e-6:
+            return "not moved (it stands farther from the end than %s)" % _mm(target)
+        if (lo is not None and target < float(lo) - 1e-6) or (
+                hi is not None and target > float(hi) + 1e-6):
+            return "not moved (%s is outside the axis limits)" % _mm(target)
+        go(a, target)
+        return "moved off the end to %s" % _mm(target)
+
     def settle(stops):
         """Stand still for the pause (Klipper's documentation: the driver's
         stall flag needs a couple of seconds) and ask the endstop, which on
@@ -2396,10 +2423,13 @@ def tune(ml, gcmd, run_dir, center, meta):
                 "motors off, move it %s, then home again"
                 % (_cap(res["unhomed"]), by_hand))
         else:
+            # 0.44.1 (audit S2 S4): the position was inferred from the last
+            # stop, never measured by a home: not kept as homed
+            res["unhomed"] = _unhome(ml, both)
             res["after"] = (
-                "The carriage may be resting against the end of travel with "
-                "the motors on: move it away from the end, wait a few "
-                "seconds, then home again before printing")
+                "%s. The carriage may be resting against the end of travel "
+                "with the motors on: move it away from the end, wait a few "
+                "seconds, then home again before printing" % _cap(res["unhomed"]))
         ml._msg(gcmd, "sensorless homing %s stopped. %s. %s is put back now"
                 % (axis.upper(), res["after"], plan["field_name"]))
         raise
@@ -2456,11 +2486,38 @@ def tune(ml, gcmd, run_dir, center, meta):
                            res["after"]))
             except Exception:
                 logging.exception("MotionCal: message not sent")
-        current.restore(meta)
+        current_ok = current.restore(meta)
     if not restored:
         res["rehomed"] = False
         meta["warnings"].append(res["after"])
         return res
+    if not current_ok:
+        # 0.44.1: homing with a motor current that could not be put back
+        # (a lower test current stalls sooner) could stop short and take
+        # the wrong place for the end: no closing home, no move
+        res["rehomed"] = False
+        res["restored_current"] = False
+        unhomed = _unhome(ml, both) if touched[0] else None
+        if unhomed:
+            res["unhomed"] = unhomed
+        res["after"] = (
+            "The motor current could not be put back, so the closing home "
+            "was not made.%s Restart Klipper (FIRMWARE_RESTART) to load the "
+            "currents from printer.cfg before homing" % (
+                (" " + _cap(unhomed) + ".") if unhomed else ""))
+        meta["warnings"].append(res["after"])
+        ml._msg(gcmd, "sensorless homing %s: %s" % (axis.upper(), res["after"]))
+        return res
+    kinds = [t.get("kind") for t in res["trials"]]
+    if touched[0] and not any(k in (WALL, END, LATE) for k in kinds):
+        # 0.44.1 (audit S2 D1): no trial ever stopped at the end of travel
+        # on the stall signal. Either it never came (a home would run into
+        # the frame for its whole length) or it came at once every time (a
+        # home would stop where it starts and take that for the end). Either
+        # way the closing home would be the fault this test just found, so
+        # it is not made.
+        return _no_closing_home(ml, gcmd, res, meta, kinds, both, plan,
+                                original, lambda: back_off(), axis)
     # Leave the printer with a true position: home the way that worked
     # before. As a trial does first: away from the end, a pause, the endstop
     # asked, so that homing neither starts pressed against the frame nor
@@ -2521,6 +2578,51 @@ def tune(ml, gcmd, run_dir, center, meta):
     return res
 
 
+NO_STALL_STOP = (
+    "No trial stopped at the end of travel on the stall signal (%s), so "
+    "MotionCal did not home again: %s. %s The %s was %s. Check the wiring "
+    "from the driver's diag pin to the board, the diag pin and "
+    "virtual_endstop in the driver and stepper sections, the jumper for "
+    "the diag pin and the driver itself, then home")
+NO_TRIGGER_WHY = ("the signal never came, so a normal home would run into "
+                  "the frame for its whole length without stopping")
+AT_ONCE_WHY = ("the signal came at once every time, so a normal home would "
+               "stop where it starts and take that place for the end of "
+               "travel")
+
+
+def _no_closing_home(ml, gcmd, res, meta, kinds, both, plan, original,
+                     back_off, axis):
+    """The end of tune() when the stall signal never stopped the axis at the
+    end in any trial (0.44.1, audit S2 D1): no closing home; the tuned axis
+    backs off only where that moves away from the end; the axes are marked
+    not homed; what to check is said."""
+    if kinds and all(k == EARLY for k in kinds):
+        what, why = "it stopped at once every time", AT_ONCE_WHY
+    elif kinds and all(k == NONE for k in kinds):
+        what, why = "no trigger at all", NO_TRIGGER_WHY
+    else:
+        what = "it came at once at some values and never at the others"
+        why = ("a normal home could stop where it starts or run into the "
+               "frame without stopping")
+    try:
+        moved = back_off()
+    except Exception as e:
+        logging.exception("MotionCal: backing off after the search failed")
+        moved = "not moved (%s)" % e
+    res["rehomed"] = False
+    res["unhomed"] = _unhome(ml, both)
+    res["no_stall_stop"] = True
+    res["after"] = NO_STALL_STOP % (what, why, _cap(res["unhomed"]) + ".",
+                                    "carriage", moved)
+    meta["warnings"].append(res["after"])
+    ml._msg(gcmd, "sensorless homing %s: %s. %s restored to %d; nothing was "
+            "changed in printer.cfg. %s" % (
+                axis.upper(), ("no result: " + res["error"]) if res.get("error")
+                else headline(res), plan["field_name"], original, res["after"]))
+    return res
+
+
 NO_FIRST_TIME = ("first-time setup is not part of this version; the axis must "
                  "already home")
 
@@ -2564,8 +2666,10 @@ def command(ml, gcmd):
                    ". %s is moved to %s first and stays there during the trials"
                    % (_other(axis).upper(), _mm(opt["park"]))))
         return
-    if ml.web.task is not None:
-        raise gcmd.error("MotionCal: refused while %s is running" % ml.web.task)
+    # 0.44.1 (audit S2 S3): also refused when the command waited behind
+    # another test (typed while it ran, started minutes later)
+    from . import exp_stealth
+    exp_stealth.refuse_if_busy(ml, gcmd)
     th = ml._toolhead()
     if not all(c in th.get_status(ml._now())["homed_axes"] for c in "xyz"):
         raise gcmd.error("MotionCal: home all axes first (G28). This test "
@@ -2645,14 +2749,36 @@ def apply(ml, gcmd):
             title, "saved" if save else "changed", message))
     tmc, fields = _tmc(ml, plan)
     before = int(fields.get_field(plan["field"]))
+
+    def undo(message):
+        # 0.44.1 (review R2-5): the earlier value goes back; if it cannot,
+        # it is kept in the recovery list and said
+        try:
+            _set_field(ml, plan, before)
+            return fail(message + " The earlier value %d was put back." % before)
+        except Exception as e:
+            logging.exception("MotionCal: putting %s back failed", plan["field_name"])
+            from . import exp_stealth
+            t = "%s homing sensitivity %s" % (axis.upper(), plan["field_name"])
+            return fail(message + exp_stealth.note_undo_failed(
+                ml, "homing:" + plan["stepper"], "homing", t,
+                {"key": "homing:" + plan["stepper"], "kind": "homing",
+                 "axis": axis, "stepper": plan["stepper"], "before": before,
+                 "driver_stepper": plan["driver_stepper"], "field": plan["field"],
+                 "title": t}, "could not put back %d (%s)" % (before, e)))
     try:
         _set_field(ml, plan, value)
     except Exception as e:
-        raise fail("Klipper refused the setting: %s" % e)
+        raise undo("Klipper refused the setting: %s." % e)
     got = int(fields.get_field(plan["field"]))
     if got != value:
-        raise fail("The driver reports %s %d after the change." % (plan["field_name"], got))
-    ml._msg(gcmd, "%s now (read back from the driver)" % title)
+        raise undo("The driver reports %s %d after the change." % (plan["field_name"], got))
+    # 0.44.1 (audit S2 W1): fields.get_field is Klipper's record of the
+    # value it last sent to the driver, not a register read
+    ml._msg(gcmd, "%s now (as Klipper last sent it to the driver)" % title)
+    from . import exp_stealth
+    exp_stealth.note_driver_change(ml, plan["driver_stepper"], {plan["field"]: before},
+                                   {plan["field"]: got}, [plan["field"]], save or queue)
     now = {plan["section"]: {plan["option"]: got}}
     if not save:
         if queue:

@@ -72,22 +72,71 @@ def peaks(found, axis=None):
     return out
 
 
+FREQ_FIRST = ("Where peak frequency and peak height disagree, match the "
+              "frequency first")
+ONE_BELT = " on one belt only. In this range"
+LONE_NEAR_HZ = 2.0      # a stored hint's lone peak and the rating's: the same
+
+
+def _scored(result):
+    rt = (result or {}).get("rating")
+    return isinstance(rt, dict) and rt.get("score") is not None
+
+
 def belt_peaks(result):
-    """Hints for the belt comparison."""
+    """Hints for the belt comparison. 0.44.1: beside a rating (a result with
+    a score) they follow the rating: no "match the frequency first" (the
+    rating's own sentence says whether tension is the cause), and a peak
+    on one belt only is one the rating found so (rating.lone)."""
     out = []
+    rated = _scored(result)
     pairs = result.get("pairs") or []
-    if pairs and any(abs(p.get("diff_hz", 0)) > 3. for p in pairs) and \
+    if not rated and pairs and any(abs(p.get("diff_hz", 0)) > 3.
+                                   for p in pairs) and \
             any(abs(p.get("height_diff_pct", 0)) > 20. for p in pairs):
-        out.append("Where peak frequency and peak height disagree, match the "
-                   "frequency first: the frequencies show tension, while "
+        out.append(FREQ_FIRST + ": the frequencies show tension, while "
                    "heights also depend on the belt paths and the sensor")
-    lone = [h for h, _ in (result.get("unpaired_a") or [])] + \
-        [h for h, _ in (result.get("unpaired_b") or [])]
+    if rated:
+        lone = [float(x["hz"]) for x in result["rating"].get("lone") or []
+                if isinstance(x, dict) and isinstance(x.get("hz"),
+                                                      (int, float))]
+    else:
+        lone = [h for h, _ in (result.get("unpaired_a") or [])] + \
+            [h for h, _ in (result.get("unpaired_b") or [])]
     tool = [h for h in lone if TOOLHEAD_BAND[0] <= h <= TOOLHEAD_BAND[1]]
     if tool:
         out.append("A peak at %.0f Hz on one belt only. In this range that "
                    "is more often the toolhead (screws, probe mount) than a "
                    "belt; the axis test shows which" % tool[0])
+    return out
+
+
+def belt_hints_shown(result):
+    """0.44.1: the stored hints of a belt result as they may be shown beside
+    its rating (the report; the page does the same). Results analysed
+    before 0.44.1 stored hints made without the rating: beside a scored
+    rating, "match the frequency first" is left out, and so is a peak "on
+    one belt only" that the rating does not list (within LONE_NEAR_HZ).
+    Every other hint, and every hint of a result without a score, stays."""
+    items = list((result or {}).get("hints") or [])
+    if not _scored(result):
+        return items
+    lone = [float(x["hz"]) for x in result["rating"].get("lone") or []
+            if isinstance(x, dict) and isinstance(x.get("hz"), (int, float))]
+    out = []
+    for h in items:
+        h = str(h)
+        if h.startswith(FREQ_FIRST):
+            continue
+        if ONE_BELT in h and h.startswith("A peak at "):
+            try:
+                hz = float(h[len("A peak at "):].split(" ", 1)[0])
+            except ValueError:
+                hz = None
+            if hz is None or not any(abs(hz - x) <= LONE_NEAR_HZ
+                                     for x in lone):
+                continue
+        out.append(h)
     return out
 
 

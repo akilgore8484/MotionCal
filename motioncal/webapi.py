@@ -168,7 +168,7 @@ COMMANDS = {
                         "INTERPOLATE", "SAVE", "QUEUE", "AUTOTUNE_OFF", "INCLUDES",
                         "REQ"), False),
     # one save for everything waiting (0.31.0)
-    "save_pending": ("MOTIONCAL_SAVE_PENDING", ("REQ", "INCLUDES"), False),
+    "save_pending": ("MOTIONCAL_SAVE_PENDING", ("REQ", "INCLUDES", "KEEP_QUEUED"), False),
     "discard_pending": ("MOTIONCAL_DISCARD_PENDING", (), False),
     # the note about a line MotionCal wrote into an included file and that is gone (0.40.1)
     "includes_seen": ("MOTIONCAL_INCLUDES_SEEN", (), False),
@@ -619,6 +619,12 @@ class WebAPI:
     def _run_script(self, script):
         ok = False
         try:
+            # 0.44.1: the command line the dashboard itself is running now.
+            # It never waited behind a test (_ep_run refuses while anything
+            # runs), so the "waited behind" window does not apply to it
+            # (exp_stealth.refuse_if_busy); a test that really runs still
+            # refuses it.
+            self.dashboard_script = script
             self.ml.gcode.run_script(script)
             ok = True
         except Exception as e:
@@ -628,6 +634,7 @@ class WebAPI:
             except Exception:
                 pass
         finally:
+            self.dashboard_script = None
             after, self.after = getattr(self, "after", None), None
             self.pending = None
         if after:

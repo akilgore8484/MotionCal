@@ -82,6 +82,27 @@ def internal_error_text(where, exc):
             % (where, text.splitlines()[0][:300]))
 
 
+def single_prefix(text):
+    """ "MotionCal: MotionCal could not ..." -> "MotionCal could not ..." (a
+    sentence that names MotionCal itself got the prefix again; 0.44.1, R5-4)."""
+    text = str(text)
+    while text.startswith("MotionCal: MotionCal"):
+        text = text[len("MotionCal: "):]
+    return text.replace(": MotionCal: ", ": ")
+
+
+def _in_print_check(gcmd):
+    """True for MOTIONCAL_STEP_CHECK IN_PRINT=1 (R5-2)."""
+    try:
+        if str(gcmd.get_command()).upper() != "MOTIONCAL_STEP_CHECK":
+            return False
+        params = gcmd.get_command_parameters() or {}
+    except Exception:
+        return False
+    v = next((v for k, v in params.items() if str(k).upper() == "IN_PRINT"), "0")
+    return str(v).strip().lower() not in ("0", "", "false", "no")
+
+
 def known_error_text(exc):
     """A MotionCal error class that slipped out (the text is meant for the
     user): "MotionCal: <text>"."""
@@ -196,6 +217,26 @@ class IncludeSaver:
         self.removals = []
 
     # -- wiring ----------------------------------------------------------------
+    LONG_COMMAND = 1.       # s: a command this long can have a console command wait behind it
+
+    def _arm_window(self, gcmd, started):
+        """0.44.1 (R5-3): after any MotionCal command that held Klipper for a
+        second or more, a console command that waited behind it is refused
+        like one that waited behind a test (exp_stealth.refuse_if_busy)."""
+        try:
+            if time.monotonic() - started < self.LONG_COMMAND:
+                return
+            web = getattr(self.ml, "web", None)
+            if web is None:
+                return
+            try:
+                name = gcmd.get_command()
+            except Exception:
+                name = "a MotionCal command"
+            web.last_long = {"task": name, "finished": time.time()}
+        except Exception:
+            logging.exception("MotionCal: noting a long command failed")
+
     def wrap(self, func):
         """A MotionCal command handler around which the list of staged values
         is emptied: a command that fails half-way leaves nothing behind that
@@ -208,8 +249,12 @@ class IncludeSaver:
                 self.allow = self._param(gcmd, "INCLUDES")
                 self.direct = self._param(gcmd, "SAVE") == "1"
             self.depth += 1
+            started = time.monotonic()
             try:
-                if outer:
+                if outer and not _in_print_check(gcmd):
+                    # (0.44.1, R5-2: MOTIONCAL_STEP_CHECK IN_PRINT=1 checks
+                    # these itself and answers with a message: an error from a
+                    # line of the print file would end the print)
                     bad = non_finite_param(gcmd)
                     if bad is not None and getattr(gcmd, "error", None):
                         raise gcmd.error("MotionCal: %s=%s is not a usable "
@@ -219,6 +264,9 @@ class IncludeSaver:
                 printer = getattr(self.ml, "printer", None)
                 err = getattr(gcmd, "error", None)
                 if is_command_error(e, printer, err):
+                    text = single_prefix(str(e))
+                    if err is not None and text != str(e):
+                        raise err(text)
                     raise
                 try:
                     name = gcmd.get_command()
@@ -236,6 +284,8 @@ class IncludeSaver:
                 raise err(text)
             finally:
                 self.depth -= 1
+                if outer:
+                    self._arm_window(gcmd, started)
                 if outer:
                     self.staged = {}
                     self.removals = []

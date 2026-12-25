@@ -66,6 +66,7 @@ fails or is stopped.
 """
 import logging
 import math
+import re
 
 from . import MechError
 
@@ -352,6 +353,7 @@ class _Probe(object):
         self.kind = None            # "distance", "switch", "unknown"
         self.reader = None          # "collector", "session", "call"
         self.offsets = (0., 0.)
+        self.offsets_known = False  # read from the probe (else unknown)
         self.speed = 5.             # the probe's own probing speed
         self.lift_speed = 5.
         self.step_max = STEP_MAX
@@ -432,9 +434,11 @@ def find_probe(printer):
                             None) or "[probe]"
     try:
         off = obj.get_offsets()
-        p.offsets = (_float(off[0], 0.), _float(off[1], 0.))
+        ox, oy = _float(off[0]), _float(off[1])
+        if ox is not None and oy is not None:
+            p.offsets, p.offsets_known = (ox, oy), True
     except Exception:
-        pass
+        logging.exception("MotionCal: Z backlash: reading the probe offsets")
     speed = lift = None
     if _has(obj, "get_probe_params"):
         try:
@@ -472,14 +476,112 @@ def _why(p):
     return ""
 
 
-def place(info, offsets):
+def _pair(v):
+    """Two numbers from a config value: a list or tuple as Klipper parsed
+    it, or the text "30, 30" as it stands in printer.cfg. None otherwise."""
+    if isinstance(v, str):
+        v = [x for x in re.split(r"[,\s]+", v.strip()) if x]
+    try:
+        if len(v) != 2:
+            return None
+        a, b = _float(v[0]), _float(v[1])
+    except TypeError:
+        return None
+    return None if a is None or b is None else (a, b)
+
+
+def _section(settings, name):
+    for k, v in (settings or {}).items():
+        if str(k).strip().lower() == name and isinstance(v, dict):
+            return dict((str(o).lower(), x) for o, x in v.items())
+    return None
+
+
+def mesh_area(ml):
+    """Where [bed_mesh] probes, in probe coordinates (Klipper's bed_mesh
+    takes mesh_min/mesh_max, or mesh_radius around mesh_origin, as places
+    of the probe, and the user chose them over the bed):
+    {"kind": "rect", "x_min", "x_max", "y_min", "y_max"} or
+    {"kind": "round", "x", "y", "radius"}; None without a readable
+    [bed_mesh]. Klipper's parsed settings first, printer.cfg's text second."""
+    sources = []
+    now = getattr(ml, "_settings_now", None)
+    if callable(now):
+        try:
+            sources.append(now())
+        except Exception:
+            logging.exception("MotionCal: Z backlash: reading the settings")
+    sources.append(getattr(ml, "settings", None))
+    for settings in sources:
+        sec = _section(settings, "bed_mesh")
+        if sec is None:
+            continue
+        radius = _float(sec.get("mesh_radius"))
+        if radius is not None and radius > 0:
+            origin = _pair(sec.get("mesh_origin")) if sec.get(
+                "mesh_origin") is not None else (0., 0.)
+            if origin is not None:
+                return {"kind": "round", "x": origin[0], "y": origin[1],
+                        "radius": radius}
+            continue
+        lo, hi = _pair(sec.get("mesh_min")), _pair(sec.get("mesh_max"))
+        if lo is not None and hi is not None and lo[0] < hi[0] \
+                and lo[1] < hi[1]:
+            return {"kind": "rect", "x_min": lo[0], "x_max": hi[0],
+                    "y_min": lo[1], "y_max": hi[1]}
+    return None
+
+
+def probe_area(ml):
+    """Where the probe may stand for this test: inside the bed mesh area
+    when [bed_mesh] gives one (those places are known to be over the bed),
+    else inside the X and Y travel. Same shape as mesh_area() plus "from":
+    "bed_mesh" or "travel"."""
+    area = mesh_area(ml)
+    if area is not None:
+        area["from"] = "bed_mesh"
+        return area
+    ax = (ml.info or {}).get("axes") or {}
+    return {"kind": "rect", "from": "travel",
+            "x_min": float(ax["x"]["min"]), "x_max": float(ax["x"]["max"]),
+            "y_min": float(ax["y"]["min"]), "y_max": float(ax["y"]["max"])}
+
+
+def _inside(area, px, py):
+    if area["kind"] == "round":
+        return math.hypot(px - area["x"], py - area["y"]) \
+            <= area["radius"] + 1e-6
+    return (area["x_min"] - 1e-6 <= px <= area["x_max"] + 1e-6
+            and area["y_min"] - 1e-6 <= py <= area["y_max"] + 1e-6)
+
+
+def _area_text(area):
+    if area["kind"] == "round":
+        where = ("within %g mm of X%g Y%g" % (area["radius"], area["x"],
+                                             area["y"]))
+    else:
+        where = "X %g to %g, Y %g to %g" % (area["x_min"], area["x_max"],
+                                            area["y_min"], area["y_max"])
+    if area["from"] == "bed_mesh":
+        return "the bed mesh area of [bed_mesh] (%s)" % where
+    return "the travel of the X and Y axes (%s)" % where
+
+
+def place(info, offsets, area=None):
     """Where the toolhead stands when nothing is entered: the probe over the
-    middle of the travel, kept inside the axis limits. (x, y)."""
+    middle of `area` (the bed mesh area) when given, else over the middle of
+    the travel, the toolhead kept inside the axis limits. (x, y)."""
     ax = (info or {}).get("axes") or {}
     out = []
     for a, off in zip("xy", offsets):
         lo, hi = float(ax[a]["min"]), float(ax[a]["max"])
-        out.append(min(hi, max(lo, (lo + hi) / 2. - off)))
+        if area is None:
+            mid = (lo + hi) / 2.
+        elif area["kind"] == "round":
+            mid = area[a]
+        else:
+            mid = (area[a + "_min"] + area[a + "_max"]) / 2.
+        out.append(min(hi, max(lo, mid - off)))
     return out[0], out[1]
 
 
@@ -501,10 +603,12 @@ def info(ml):
     if not all(a in ax for a in "xy"):
         return {"available": False, "why": NO_XY, "probe": p.name,
                 "kind": p.kind}
-    x, y = place(ml.info, p.offsets)
+    area = probe_area(ml)
+    x, y = place(ml.info, p.offsets, area)
     step = min(STEP, p.step_max)
     speed = _speed(ml, p)
     return {"available": True, "probe": p.name, "kind": p.kind,
+            "probe_area": area,
             "x_offset": p.offsets[0], "y_offset": p.offsets[1],
             "x": round(x, 3), "y": round(y, 3),
             "x_min": ax["x"]["min"], "x_max": ax["x"]["max"],
@@ -537,14 +641,35 @@ def options(ml, gcmd, p):
                 STEP_MIN, p.step_max, "" if p.step_max >= STEP_MAX else
                 " (this probe comes down by itself when it stands higher "
                 "above its own measuring height)"))
-    dx, dy = place(ml.info, p.offsets)
+    area = probe_area(ml)
+    dx, dy = place(ml.info, p.offsets, area)
     x, y = gcmd.get_float("X", dx), gcmd.get_float("Y", dy)
     ax = ml.info["axes"]
     for a, v in (("x", x), ("y", y)):
         lo, hi = float(ax[a]["min"]), float(ax[a]["max"])
-        if not lo - 1e-6 <= v <= hi + 1e-6:
+        if not (math.isfinite(v) and lo - 1e-6 <= v <= hi + 1e-6):
             raise MechError("%s=%g is outside the travel of the axis (%g to "
                             "%g)" % (a.upper(), v, lo, hi))
+    # The reference probe is an ordinary probe: Z comes down until the probe
+    # sees the bed. A probe that is not over the bed (past its edge, over
+    # the frame) may never see it, and Z then keeps coming down with the
+    # nozzle over the bed. So the PROBE's place is checked, not only the
+    # toolhead's.
+    if not getattr(p, "offsets_known", False):
+        raise MechError(
+            "MotionCal could not read the X and Y offset of the probe from "
+            "Klipper, so it cannot check that the probe will stand over the "
+            "bed")
+    px, py = x + p.offsets[0], y + p.offsets[1]
+    if not _inside(area, px, py):
+        raise MechError(
+            "with the toolhead at X%g Y%g the probe would stand at X%g Y%g "
+            "(probe offset X%g Y%g), outside %s. A probe that is not over the "
+            "bed may never see it, and Z would keep coming down with the "
+            "nozzle over the bed. Choose X and Y so that the probe stands "
+            "inside that area" % (x, y, round(px, 3), round(py, 3),
+                                  p.offsets[0], p.offsets[1],
+                                  _area_text(area)))
     return {"repeats": repeats, "step": step, "x": x, "y": y}
 
 
@@ -748,8 +873,9 @@ def command(ml, gcmd):
                 "CONFIRM=1" % (opt["x"], opt["y"], p.name, opt["step"],
                                2 * opt["repeats"]))
         return
-    if ml.web.task is not None:
-        raise gcmd.error("MotionCal: refused while %s is running" % ml.web.task)
+    # 0.44.1: also refused when the command waited behind another test
+    from .. import exp_stealth
+    exp_stealth.refuse_if_busy(ml, gcmd)
     if ml._guard(gcmd):
         ml._execute(gcmd, ["drivers", "zlash"])
 

@@ -62,11 +62,12 @@ disturb the reading, rise with the square of the current while torque rises
 in proportion: that holds for the drivers read in SpreadCycle. Of StallGuard4
 (the reading of a TMC2209, and of a TMC2240 in StealthChop) the same note
 says the value becomes more consistent as the current increases, so there a
-run without a reduction may be the better one; the dashboard says so. The
-default is the same for all (the owner's choice). So the run current of every motor that turns is
-lowered for the measurement by CURRENT_CUT percent (25 by default, 0 to 50),
-the way SET_TMC_CURRENT does it, and put back in the same `finally`: with
-SET_TMC_CURRENT, and then field by field where the driver's current
+run without a reduction may be the better one; the dashboard says so. So
+the run current of every motor that turns is lowered for the measurement by
+CURRENT_CUT percent (0 to 50). The default (0.44.0, cut_default): 0 when a
+motor is read in StealthChop (TMC2209/2226, and a TMC2240 in StealthChop),
+25 otherwise. The current is set the way SET_TMC_CURRENT does it, and put
+back in the same `finally`: with SET_TMC_CURRENT, and then field by field where the driver's current
 registers are not exactly as they were (a current handed back can land one
 step beside the old one). The catch is lost steps: with too little current a
 tight spot stalls the motor. A current below FLOOR_SHARE of the configured
@@ -116,6 +117,12 @@ CUR_FIELDS = ("vsense", "globalscaler", "current_range", "irun", "ihold")
 STALL_READINGS = 3      # readings at zero one after the other in one stroke, at
                         # constant speed: a stall is possible (single zeros
                         # here and there are noise on a low reading)
+STALL_ROOM = 10.0       # 0.44.1: mm the toolhead must stay inside every other
+                        # axis's travel if one motor stalled for a whole stroke
+LOW_SHARE = 0.15        # 0.44.1: a reading below this share of the stroke's own
+LOW_AFTER = 8           # running median (after this many readings) is "near zero"
+STALL_SIGMAS = 4.0      # 0.44.1: zeros count as a stall only on a reading that
+                        # stands this many times its own noise clear of zero
 GOOD_REV_S = 1.0        # below this the reading says little (rule of thumb)
 MIN_SPEED = 5.0         # mm/s: nothing slower is attempted
 ACCEL = 1000.0          # mm/s^2 for the strokes (or max_accel if lower): gentle,
@@ -483,8 +490,14 @@ def analyze_axis(axis, rec):
         pos = np.asarray(m.get("pos") or [], dtype=float)
         # 0.44.0: checked before the "reports no load" skip below: normal
         # readings, then zero to the end, is a stall whatever its share,
-        # placed where the first zero was read
-        tail = stall_tail(raw, v, pos) if len(raw) and len(v) == len(raw) else None
+        # placed where the first zero was read. 0.44.1: only on a reading
+        # that stands clear of zero (_credible), as the check while the test
+        # runs: zeros on a reading that hovers near zero are no stall
+        credible = False
+        if len(raw) and len(v) == len(raw) and float(np.max(v)) > 0:
+            lv, nz = _level(raw[v >= 0.995 * float(np.max(v))])
+            credible = _credible(lv, nz)
+        tail = stall_tail(raw, v, pos) if credible else None
         if tail is not None:
             keep = v >= 0.995 * float(np.max(v))
             n0 = int(np.sum(keep & (raw <= 0)))
@@ -509,11 +522,30 @@ def analyze_axis(axis, rec):
             for a_, b_ in _groups(z.tolist()):
                 if b_ - a_ + 1 >= STALL_READINGS and (best is None or b_ - a_ + 1 > best[0]):
                     best = (b_ - a_ + 1, p_[a_:b_ + 1])
-        if best is not None:
+        if best is not None and credible:
             n0 = int(np.sum(keep & (raw <= 0)))
             stalls.append({"motor": name, "readings": best[0],
                            "share": round(n0 / float(max(1, int(np.sum(keep)))), 3),
                            "at": round(float(np.median(best[1])), 1)})
+            continue
+        # 0.44.1: the check made while the test runs, stroke by stroke (it
+        # also finds a reading that fell to near zero, not to zero)
+        seen_lv = None
+        for sk in sorted(set(strokes.tolist())):
+            sel = strokes == sk
+            ev = stroke_stall(raw[sel].tolist(), v[sel].tolist(),
+                              pos[sel].tolist() if len(pos) == len(raw) else None, seen_lv)
+            if ev is not None:
+                stalls.append({"motor": name, "readings": ev["readings"],
+                               "share": round(ev["readings"] / float(max(1, int(np.sum(keep)))), 3),
+                               "at": None if ev["at"] is None or ev.get("whole")
+                               else round(ev["at"], 1),
+                               "persists": bool(ev["persists"]), "low": bool(ev.get("low"))})
+                break
+            vs = v[sel]
+            lv, nz = _level(raw[sel][vs >= 0.995 * float(np.max(vs))]) if len(vs) else (None, None)
+            if _credible(lv, nz):
+                seen_lv = lv
     less = (" The motor current was %.0f %% lower than usual for this test: run "
             "it again with a smaller reduction." % cut) if cut else ""
     if stalls:
@@ -532,17 +564,59 @@ def analyze_axis(axis, rec):
             where = "at about %s = %s mm" % (A, _fmt_mm(st["at"]))
             out["findings"].insert(0, dict(st, kind="stall", wide=False))
             out["text"].insert(0, (
-                "The load reading of %s fell to zero %s%s. Zero is where the driver "
+                "The load reading of %s fell to %s %s%s. Zero is where the driver "
                 "sees a stalled motor, so the motor may have lost steps and the "
                 "printer's position may be off. Home the printer again before you "
-                "print.%s" % (who, where, " and stayed there" if st.get("persists")
-                              else "", less)))
+                "print.%s" % (who, "near zero (under %.0f %% of its usual reading)"
+                              % (100 * LOW_SHARE) if st.get("low") else "zero", where,
+                              " and stayed there" if st.get("persists") else "", less)))
             out["verdict"] = "stall"
             out["headline"] = "possible stall %s: home again" % where
             out["check"] = ["Home the printer again (G28) before you print."] + (
                 ["Run the test again with a smaller current reduction."] if cut else []) + \
                 CHECK["tight"][:2] + [c for c in out["check"] if c not in CHECK["tight"][:2]]
-    if rec.get("broke_off"):
+    fault = rec.get("fault") or {}
+    if fault.get("kind") == "stall" and out["verdict"] != "stall":
+        # 0.44.1: seen while the test ran (also in a warm-up stroke, whose
+        # readings are not kept), not in the stored readings
+        where = ("at about %s = %s mm" % (A, _fmt_mm(fault["at"]))
+                 if fault.get("at") is not None and not fault.get("whole") else "")
+        out["findings"].insert(0, {"kind": "stall", "motor": fault.get("motor"),
+                                   "at": fault.get("at"), "readings": fault.get("readings"),
+                                   "persists": bool(fault.get("persists")),
+                                   "during": fault.get("during"), "wide": False,
+                                   "share": None, "while_running": True})
+        # (R3-5: the words of the fault's own kind, as the console said them)
+        zero = ("near zero (under %.0f %% of its usual reading)" % (100 * LOW_SHARE)
+                if fault.get("low") else "zero")
+        if fault.get("whole"):
+            zero += " for the whole stroke"
+        out["text"].insert(0, (
+            "The load reading of %s fell to %s%s%s while the test ran. Zero is "
+            "where the driver sees a stalled motor, so the motor may have lost "
+            "steps; the test was stopped there.%s" % (
+                fault.get("motor") or "a motor", zero, " " + where if where else "",
+                " (%s)" % fault["during"] if fault.get("during") else "", less)))
+        out["verdict"] = "stall"
+        out["headline"] = "possible stall%s: home again" % (" " + where if where else "")
+        out["check"] = ["Home the printer again (G28) before you print."] + (
+            ["Run the test again with a smaller current reduction."] if cut else []) + \
+            CHECK["tight"][:2]
+    if fault:
+        out["fault"] = dict(fault)
+        if rec.get("unhomed"):
+            out["fault"]["unhomed"] = rec["unhomed"]
+            out["text"].append("After it: %s." % str(rec["unhomed"]).rstrip("."))
+        if fault.get("kind") in ("stall", "unchecked", "restore", "shutdown") and \
+                not fault.get("moved_after", True):
+            out["text"].append(
+                "MotionCal moved nothing after that: the toolhead was left where "
+                "the test stopped.")
+        for f_ in fault.get("failed") or []:
+            out["text"].append("Not put back: %s. Restart Klipper (FIRMWARE_RESTART) "
+                               "to get the driver back to its printer.cfg values."
+                               % str(f_).rstrip("."))
+    if rec.get("broke_off") and fault.get("kind") != "stall":
         out["text"].insert(0, (
             "The test broke off during a stroke (%s). If a motor skipped, the "
             "printer's position is off: home the printer again before you "
@@ -653,12 +727,20 @@ def _map_axis(axis, rec):
     centers = (edges[:-1] + edges[1:]) / 2.0
     out["bins"] = [round(float(c), 1) for c in centers]
     dirs = ("fwd", "back")
-    # per motor: [direction][pass][bin] median load and raw reading
-    per = {}
+    import warnings
+    # per motor: [direction][pass][bin] the median load of each stroke in
+    # each bin (the line), its median raw reading, and (0.44.1, RDM-01) the
+    # hardest reading of each stroke in each bin, for features narrower
+    # than a bin; K: readings per stroke and bin
+    per, hard, counts = {}, {}, {}
     for name, u in usable.items():
         idx = np.clip(np.digitize(u["pos"], edges) - 1, 0, nb - 1)
         L = np.full((2, passes, nb), np.nan)
         R = np.full((2, passes, nb), np.nan)
+        N = np.full((2, passes, nb), np.nan)
+        P = np.full((2, passes, nb), np.nan)
+        K = np.zeros((2, passes, nb), dtype=int)
+        half_bin = (edges[1] - edges[0]) / 2.0
         for d in (0, 1):
             for p in range(passes):
                 sel = (u["st"] == 2 * p + d)
@@ -669,32 +751,40 @@ def _map_axis(axis, rec):
                     if np.any(s2):
                         L[d, p, b] = np.median(u["load"][s2])
                         R[d, p, b] = np.median(u["raw"][s2])
-        per[name] = (L, R)
-        with np.errstate(all="ignore"):
-            import warnings
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                out["motors"][name]["load"] = {
-                    dn: _list(np.nanmedian(L[d], axis=0)) for d, dn in enumerate(dirs)}
-                out["motors"][name]["raw"] = {
-                    dn: _list(np.nanmedian(R[d], axis=0), 0) for d, dn in enumerate(dirs)}
-    import warnings
-    with warnings.catch_warnings():
+                        K[d, p, b] = int(np.sum(s2))
+                    # the hardest reading over the bin and half a bin on each
+                    # side: a narrow feature on a bin edge falls into one bin
+                    # in one stroke and the next in another
+                    sw = sel & (u["pos"] >= edges[b] - half_bin) & \
+                        (u["pos"] < edges[b + 1] + half_bin)
+                    if np.any(sw):
+                        k = int(np.argmax(np.where(sw, u["load"], -np.inf)))
+                        N[d, p, b], P[d, p, b] = u["load"][k], u["pos"][k]
+        per[name], hard[name], counts[name] = (L, R), (N, P), K
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out["motors"][name]["load"] = {
+                dn: _list(np.nanmedian(L[d], axis=0)) for d, dn in enumerate(dirs)}
+            out["motors"][name]["raw"] = {
+                dn: _list(np.nanmedian(R[d], axis=0), 0) for d, dn in enumerate(dirs)}
+    out["resolution"] = _resolution(usable, counts, edges, lo, hi, trim, passes)
+    with np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         C = np.mean(np.array([per[n][0] for n in sorted(per)]), axis=0)  # [dir][pass][bin]
+        NC = np.mean(np.array([hard[n][0] for n in sorted(hard)]), axis=0)
+        # where the hardest reading was, from the motor that read it hardest
+        NA = np.array([hard[n][0] for n in sorted(hard)])
+        PA = np.array([hard[n][1] for n in sorted(hard)])
+        pick = np.argmax(np.where(np.isfinite(NA), NA, -np.inf), axis=0)
+        NP = np.take_along_axis(PA, pick[None], axis=0)[0]
         line = np.nanmedian(C, axis=1)                                    # [dir][bin]
-        if passes >= 2:
-            half = (np.nanmax(C, axis=1) - np.nanmin(C, axis=1)) / 2.0
-            cnt = np.sum(np.isfinite(C), axis=1)
-            half = half[cnt >= 2]
-            scatter = float(np.median(half)) if half.size else None
-        else:
-            scatter = None
+        # 0.44.1 (RDM-06): each stroke's own median is taken off first, so
+        # that a reading that drifts from one pass to the next as a whole
+        # does not count as scatter
+        scatter, Cl = _scatter(C)
     out["load"] = {dn: _list(line[d]) for d, dn in enumerate(dirs)}
     out["scatter"] = None if scatter is None else round(scatter, 2)
-    thr = max(LIMITS["rise"], LIMITS["noise"] * (scatter or 0.0))
-    if scatter is None:
-        thr = max(thr, 1.5 * LIMITS["rise"])
+    thr = _threshold(scatter)
     out["threshold"] = round(thr, 1)
     out["status"] = "ok"
     names = sorted(usable)
@@ -721,58 +811,115 @@ def _map_axis(axis, rec):
         out["check"] = list(CHECK["unsure"])
         return out
     # the trend along the travel, and what stands out from it
-    both = np.nanmean(line, axis=0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        both = np.nanmean(line, axis=0)
     width = float(centers[-1] - centers[0]) or 1.0
     slope = _theil_sen(centers, both)
     rise = slope * width
     rise_d = [_theil_sen(centers, line[d]) * width for d in (0, 1)]
     trend = abs(rise) >= thr and all(
         r * rise > 0 and abs(r) >= thr / 2.0 for r in rise_d)
-    base = np.zeros((2, nb))
-    for d in (0, 1):
-        med_d = float(np.nanmedian(line[d])) if np.any(np.isfinite(line[d])) else 0.0
-        if trend:
-            base[d] = med_d + slope * (centers - float(np.median(centers)))
-        else:
-            base[d] = med_d
-    resid = line - base                                    # [dir][bin]
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        every = np.nanmin(C - base[:, None, :], axis=1)    # the weakest pass
-    every = np.where(np.isfinite(every), every, -1e9)
-    r_ok = np.where(np.isfinite(resid), resid, -1e9)
-    two = (r_ok[0] >= thr) & (r_ok[1] >= thr) & (every[0] >= thr / 2) & (every[1] >= thr / 2)
-    findings = []
-    for a, b in _groups(two):
-        seg = np.nanmean(resid[:, a:b + 1], axis=0)
-        w = np.clip(seg, 0, None)
-        at = float(np.sum(w * centers[a:b + 1]) / np.sum(w)) if np.sum(w) > 0 else float(
-            np.mean(centers[a:b + 1]))
-        f = {"kind": "tight", "at": round(at, 1), "from": round(float(edges[a]), 1),
-             "to": round(float(edges[b + 1]), 1), "rise": round(float(np.max(seg)), 1),
-             "wide": bool((edges[b + 1] - edges[a]) > LIMITS["wide"] * (hi - lo))}
-        if len(names) > 1:
-            shares = {}
-            for n in names:
-                ln = np.array([out["motors"][n]["load"][dn] for dn in dirs], dtype=float)
+    tilt = slope * (centers - float(np.median(centers))) if trend else np.zeros(nb)
+    base, base0 = _base(line, tilt)
+    findings = _spots(line, Cl, base, base0, thr, centers, edges, hi - lo)
+    for f in findings:
+        if f["kind"] not in ("tight", "one_way") or len(names) < 2:
+            continue
+        a, b = f["bins"]
+        rows = [dirs.index(f["dir"])] if f["kind"] == "one_way" else [0, 1]
+        shares = {}
+        for n in names:
+            ln = np.array([out["motors"][n]["load"][dn] for dn in dirs], dtype=float)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                own = ln - np.nanmedian(ln, axis=1)[:, None]
+                shares[n] = float(np.nanmean(own[rows, a:b + 1]))
+        f["motors"] = {n: round(v, 1) for n, v in shares.items()}
+        hi_n = max(shares, key=lambda n: shares[n])
+        if all(shares[n] < 0.3 * shares[hi_n] for n in names if n != hi_n):
+            f["mainly"] = hi_n
+    # 0.44.1 (RDM-02): the same test on each motor's own line. On CoreXY both
+    # motors turn for every move, so a fault in one belt path is halved in
+    # their average; a feature that repeats on one motor alone is a finding
+    # of that motor.
+    taken = np.zeros(nb, dtype=bool)
+    for f in findings:
+        taken[f["bins"][0]:f["bins"][1] + 1] = True
+    # (from 3 passes on: with one or two the scatter of a single motor is too
+    # poorly known for a test of its own, and more lines tested means more
+    # chances for noise to pass)
+    per_motor = len(names) > 1 and passes >= 3
+    if per_motor:
+        for n in names:
+            Ln = per[n][0]
+            with np.errstate(all="ignore"), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                line_n = np.nanmedian(Ln, axis=1)
+                sc_n, Cl_n = _scatter(Ln)
+            thr_n = _threshold(sc_n)
+            mo = out["motors"][n]
+            mo["scatter"] = None if sc_n is None else round(sc_n, 2)
+            mo["threshold"] = round(thr_n, 1)
+            if sc_n is not None and sc_n > LIMITS["scatter"]:
+                continue
+            tilt_n = (_theil_sen(centers, np.nanmean(line_n, axis=0)) *
+                      (centers - float(np.median(centers)))) if trend else np.zeros(nb)
+            base_n, base0_n = _base(line_n, tilt_n)
+            for f in _spots(line_n, Cl_n, base_n, base0_n, thr_n, centers, edges, hi - lo):
+                a, b = f["bins"]
+                if np.any(taken[a:b + 1]):
+                    continue
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    own = ln - np.nanmedian(ln, axis=1)[:, None]
-                    shares[n] = float(np.nanmean(own[:, a:b + 1]))
-            f["motors"] = {n: round(v, 1) for n, v in shares.items()}
-            hi_n = max(shares, key=lambda n: shares[n])
-            if all(shares[n] < 0.3 * shares[hi_n] for n in names if n != hi_n):
-                f["mainly"] = hi_n
-        findings.append(f)
-    for d, dn in enumerate(dirs):
-        one = (r_ok[d] >= thr) & (every[d] >= thr / 2) & ~two & (r_ok[1 - d] < thr / 2)
-        for a, b in _groups(one):
-            seg = resid[d, a:b + 1]
-            findings.append({
-                "kind": "one_way", "dir": dn,
-                "at": round(float(centers[a:b + 1][int(np.nanargmax(seg))]), 1),
-                "from": round(float(edges[a]), 1), "to": round(float(edges[b + 1]), 1),
-                "rise": round(float(np.nanmax(seg)), 1)})
+                    f["mean_rise"] = round(float(np.nanmax(np.nanmean(
+                        (line - base)[:, a:b + 1], axis=0))), 1)
+                f["motor"] = n
+                findings.append(f)
+                taken[a:b + 1] = True
+    # 0.44.1 (RDM-01): narrow features, from the hardest reading of each
+    # stroke in each bin; promoted only when it repeats in every pass and
+    # in both directions, and not where a finding above already is
+    out["narrow"], out["narrow_threshold"] = None, None
+    sp = (out["resolution"].get("spacing_mm") or {}).get("median") or 2.5
+    tol = max(3.0, 1.2 * float(sp))
+    if passes >= 3:                     # (R3-1: with 2, stray readings pass)
+        chans = [(None, NC, NP, line - base)]
+        for k in (names if per_motor else []):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                ln_k = np.nanmedian(per[k][0], axis=1)
+            chans.append((k, hard[k][0], hard[k][1], ln_k - _base(ln_k, tilt)[0]))
+        for n, M, MP, lres in chans:
+            # (one motor's own line: a stray reading is not halved by the other
+            # motor's there, so 5 of 6 strokes are asked instead of 2 of 3)
+            nar, nline, nthr = _narrow(M, MP, lres, tilt, centers, edges, taken, tol,
+                                       2.0 / 3.0 if n is None else 5.0 / 6.0)
+            if n is None:
+                out["narrow"] = {dn: _list(nline[d]) for d, dn in enumerate(dirs)}
+                out["narrow_threshold"] = None if nthr is None else round(nthr, 1)
+            else:
+                out["motors"][n]["narrow"] = {dn: _list(nline[d]) for d, dn in enumerate(dirs)}
+            for f in nar:
+                if n is not None:
+                    f["motor"] = n
+                elif len(names) > 1:
+                    # which motor carries it: each one's own hardest-reading
+                    # line there (as "mainly" of a tight spot)
+                    a, b = max(0, f["bins"][0] - 1), min(nb - 1, f["bins"][1] + 1)
+                    own = {}
+                    for k in names:
+                        _f, ln_k, _t = _narrow(hard[k][0], hard[k][1], np.zeros((2, nb)),
+                                               tilt, centers, edges, np.ones(nb, dtype=bool))
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("ignore")
+                            own[k] = float(np.nanmax(ln_k[:, a:b + 1]))
+                    f["motors"] = {k: round(v, 1) for k, v in own.items()}
+                    top_k = max(own, key=lambda k: own[k])
+                    if all(own[k] < 0.3 * own[top_k] for k in names if k != top_k):
+                        f["mainly"] = top_k
+                findings.append(f)
+                taken[f["bins"][0]:f["bins"][1] + 1] = True
     if trend:
         findings.append({"kind": "rises", "toward": "max" if rise > 0 else "min",
                          "rise": round(abs(rise), 1),
@@ -784,41 +931,104 @@ def _map_axis(axis, rec):
     if math.isfinite(diff) and abs(diff) >= max(thr, LIMITS["directions"]):
         findings.append({"kind": "directions", "harder": "fwd" if diff > 0 else "back",
                          "diff": round(abs(diff), 1)})
+    for f in findings:
+        if "bins" in f:
+            f["bins"] = [int(f["bins"][0]), int(f["bins"][1])]
     out["findings"] = findings
-    seen = ("in all %d passes" % passes) if passes > 1 else "in the one pass made"
+    # 0.44.1 (R3): with one or two passes nothing is confirmed: what stands
+    # out is told as seen, never as a verdict ("even" or a tight spot)
+    confirmed = passes >= 3
+    lim = int(math.floor(thr + 0.5))    # (one rounding for every text: R3-10)
+    out.update(limit_pct=lim, confirmed=confirmed, motor_lines_judged=bool(per_motor))
+    for f in findings:
+        f["confirmed"] = confirmed
+    if confirmed:
+        seen = "in all %d passes" % passes
+        unconf = ""
+    else:
+        seen = "in the one pass made" if passes == 1 else "in both passes"
+        unconf = (" Seen in %s, not confirmed: run 3 or more passes."
+                  % ("1 pass" if passes == 1 else "2 passes"))
     text, check = [], []
 
     def sure(v):
-        return ("" if v >= 2 * thr else " This is only just above the limit of "
-                "%.0f %%: run the test again to see whether it comes back." % thr)
+        if not confirmed:
+            return unconf
+        if v >= 2 * thr:
+            return ""
+        return (" This is %s the limit of %d %%: run the test again to see whether "
+                "it comes back." % ("only just above" if int(math.floor(v + 0.5)) > lim
+                                    else "right at", lim))
 
     def add_check(kind):
         for c in CHECK[kind]:
             if c not in check:
                 check.append(c)
+
+    def sign(dn):
+        return ("+" if dn == "fwd" else "-") + A
+    if not confirmed:
+        check.append("Run the test again with 3 passes or more (PASSES=3): only then "
+                     "is a place that stands out confirmed.")
     tight = [f for f in findings if f["kind"] == "tight"]
     for f in tight:
+        who = f.get("motor")
+        rdv = f.get("rise_dir") or {}
+        uneven = bool(rdv) and min(rdv.values()) < thr
         if f["wide"]:
-            s = ("Between %s = %s and %s mm the load is about %.0f %% above the "
-                 "rest of the travel, %s and in both directions."
-                 % (A, _fmt_mm(f["from"]), _fmt_mm(f["to"]), f["rise"], seen))
+            s = ("Between %s = %s and %s mm the load%s is about %.0f %% above the "
+                 "rest of the travel" % (A, _fmt_mm(f["from"]), _fmt_mm(f["to"]),
+                                         " of %s alone" % who if who else "", f["rise"]))
         else:
-            s = ("A tight spot at about %s = %s mm (from %s to %s mm): the load "
-                 "is about %.0f %% above the rest of the travel there, %s and in "
-                 "both directions." % (A, _fmt_mm(f["at"]), _fmt_mm(f["from"]),
-                                       _fmt_mm(f["to"]), f["rise"], seen))
-        if f.get("mainly"):
+            s = ("A tight spot at about %s = %s mm (from %s to %s mm)%s: the load is "
+                 "about %.0f %% above the rest of the travel there" % (
+                     A, _fmt_mm(f["at"]), _fmt_mm(f["from"]), _fmt_mm(f["to"]),
+                     " on %s only" % who if who else "", f["rise"]))
+        if uneven:
+            # (R3-4: the size quoted is the stronger side's, both are named)
+            strong = "fwd" if rdv["fwd"] >= rdv["back"] else "back"
+            weak = "back" if strong == "fwd" else "fwd"
+            s += (" while moving toward %s and about %.0f %% while moving toward %s, %s."
+                  % (sign(strong), rdv[weak], sign(weak), seen))
+            if f.get("weaker"):
+                s += " It shows in both directions but much less toward %s." % sign(weak)
+        else:
+            s += ", %s and in both directions." % seen
+        if who:
+            mr = int(round(max(0.0, f.get("mean_rise") or 0.0)))
+            s += (" The average of the motors shows %s there: look at that motor's "
+                  "belt path first (idlers, pulley, the belt itself)." % (
+                      "only about %d %%" % mr if mr >= 1 else "nothing"))
+        elif f.get("mainly"):
             s += (" It shows mainly on %s: look at that motor's belt path "
                   "first (idlers, pulley, the belt itself)." % f["mainly"])
         text.append(s + sure(f["rise"]))
         add_check("tight")
-    for f in [f for f in findings if f["kind"] == "one_way"]:
+        if f.get("weaker"):
+            add_check("one_way")
+    narrow = [f for f in findings if f["kind"] == "narrow"]
+    for f in narrow:
+        who = f.get("motor")
         text.append(
-            "At about %s = %s mm the load is about %.0f %% higher only while "
-            "moving toward %s%s, %s. Something that pushes one way fits that "
-            "better than the rail itself.%s"
-            % (A, _fmt_mm(f["at"]), f["rise"], "+" if f["dir"] == "fwd" else "-", A,
-               seen, sure(f["rise"])))
+            "A narrow tight spot at about %s = %s mm%s: the hardest reading there is "
+            "about %.0f %% above the usual in %d of %d strokes, in both directions. It "
+            "is narrower than one point of the chart (%.0f mm), so the line shows it "
+            "smaller or not at all. A dent, a flat spot or dirt on the rail, or a "
+            "damaged belt tooth fit that.%s%s" % (
+                A, _fmt_mm(f["at"]), " on %s only" % who if who else "",
+                f["rise"], f["strokes"][0], f["strokes"][1], out["resolution"]["bin_mm"],
+                " It shows mainly on %s: look at that motor's belt first." % f["mainly"]
+                if f.get("mainly") else "", sure(f["rise"])))
+        add_check("tight")
+    for f in [f for f in findings if f["kind"] == "one_way"]:
+        who = f.get("motor")
+        text.append(
+            "At about %s = %s mm the load%s is about %.0f %% higher only while "
+            "moving toward %s, %s. Something that pushes one way fits that "
+            "better than the rail itself.%s%s"
+            % (A, _fmt_mm(f["at"]), " of %s alone" % who if who else "", f["rise"],
+               sign(f["dir"]), seen, " It shows mainly on %s." % f["mainly"]
+               if f.get("mainly") else "", sure(f["rise"])))
         add_check("one_way")
     for f in [f for f in findings if f["kind"] == "rises"]:
         end = "high" if f["toward"] == "max" else "low"
@@ -832,19 +1042,26 @@ def _map_axis(axis, rec):
         add_check("rises")
     for f in [f for f in findings if f["kind"] == "directions"]:
         text.append(
-            "The two directions differ: moving toward %s%s takes about %.0f %% "
+            "The two directions differ: moving toward %s takes about %.0f %% "
             "more than moving back, over the whole travel. A driver's reading "
             "can also differ a little between a motor's two turning directions "
             "for electrical reasons, so take this as a hint to look, not as a "
-            "fault found." % ("+" if f["harder"] == "fwd" else "-", A, f["diff"]))
+            "fault found.%s" % (sign(f["harder"]), f["diff"], unconf))
         add_check("directions")
-    if tight:
-        f = max(tight, key=lambda t: t["rise"])
+    out["low_sensitivity"] = False
+    if tight or narrow:
+        f = max(tight + narrow, key=lambda t: t["rise"])
         out["verdict"] = "tight_spot"
-        head = ("higher between %s and %s mm" % (_fmt_mm(f["from"]), _fmt_mm(f["to"]))
-                if f["wide"] else "a tight spot at about %s = %s mm" % (A, _fmt_mm(f["at"])))
-        if len(tight) > 1:
-            head += " and %d more" % (len(tight) - 1)
+        if f["kind"] == "narrow":
+            head = "a narrow tight spot at about %s = %s mm" % (A, _fmt_mm(f["at"]))
+        elif f["wide"]:
+            head = "higher between %s and %s mm" % (_fmt_mm(f["from"]), _fmt_mm(f["to"]))
+        else:
+            head = "a tight spot at about %s = %s mm" % (A, _fmt_mm(f["at"]))
+        if f.get("motor"):
+            head += " on %s" % f["motor"]
+        if len(tight + narrow) > 1:
+            head += " and %d more" % (len(tight + narrow) - 1)
     elif any(f["kind"] == "rises" for f in findings):
         f = [f for f in findings if f["kind"] == "rises"][0]
         out["verdict"] = "rises"
@@ -853,19 +1070,48 @@ def _map_axis(axis, rec):
         f = [f for f in findings if f["kind"] == "one_way"][0]
         out["verdict"] = "one_way"
         head = "higher in one direction at about %s = %s mm" % (A, _fmt_mm(f["at"]))
+        if f.get("motor"):
+            head += " on %s" % f["motor"]
     elif any(f["kind"] == "directions" for f in findings):
         out["verdict"] = "directions_differ"
         head = "the two directions differ"
+    elif not confirmed:
+        out["verdict"] = "nothing_found"
+        out["low_sensitivity"] = True
+        head = "nothing seen above %d %%, not confirmed" % lim
+        text.append(
+            "Nothing above %d %% was seen %s; that is not confirmed: run 3 or more "
+            "passes. Smaller changes cannot be seen in this run." % (lim, seen))
+        add_check("unsure")
+    elif lim > int(LIMITS["rise"]):
+        # 0.44.1 (RDM-06): the limit of this run is above the usual 8 %:
+        # nothing found is not the same as even
+        out["verdict"] = "nothing_found"
+        out["low_sensitivity"] = True
+        head = "nothing found above %d %%" % lim
+        text.append(
+            "No repeatable variation above %d %%; smaller changes cannot be "
+            "seen in this run. The passes agree only to about %.1f %%, and "
+            "MotionCal's limit (a rule of thumb) is 4 times the scatter."
+            % (lim, scatter))
+        add_check("unsure")
     else:
         out["verdict"] = "even"
         head = "even"
         text.append(
             "The load is even along %s: no part of the travel stands out by "
-            "%.0f %% of the usual reading or more (MotionCal's limit for this "
-            "run, a rule of thumb)%s." % (
-                A, thr, "" if scatter is None else
-                ", and the passes agree to about %.0f %%" % scatter))
+            "%d %% of the usual reading or more (MotionCal's limit for this "
+            "run, a rule of thumb), and the passes agree to about %.0f %%."
+            % (A, lim, scatter))
         add_check("even")
+    if not confirmed and out["verdict"] != "nothing_found":
+        out["verdict_seen"] = out["verdict"]
+        out["verdict"] = "unconfirmed"
+        head = "seen in %s, not confirmed: %s" % (
+            "1 pass" if passes == 1 else "2 passes", head)
+    if len(names) > 1 and not per_motor:
+        text.append("The lines of the single motors are drawn but not judged: that "
+                    "needs 3 passes or more.")
     if scatter is None:
         text.append("Only one pass was made, so there is nothing to compare it "
                     "with: take this as a first look, and use 3 passes for a "
@@ -873,6 +1119,247 @@ def _map_axis(axis, rec):
     out["headline"] = "%s (%s)" % (head, sc_text)
     out["text"] = text
     out["check"] = check
+    return out
+
+
+def _scatter(C):
+    """(scatter, C with each stroke's own median taken off). The scatter:
+    per bin half the range between the passes, the median of that over the
+    bins; None with one pass (0.44.1, RDM-06: after the level of each
+    stroke is taken off, so a pass that reads higher or lower as a whole
+    does not raise the limit)."""
+    import numpy as np
+    import warnings
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        Cl = C - np.nanmedian(C, axis=2)[:, :, None]
+        if C.shape[1] < 2:
+            return None, Cl
+        half = (np.nanmax(Cl, axis=1) - np.nanmin(Cl, axis=1)) / 2.0
+        cnt = np.sum(np.isfinite(Cl), axis=1)
+        half = half[cnt >= 2]
+        return (float(np.median(half)) if half.size else None), Cl
+
+
+def _threshold(scatter):
+    thr = max(LIMITS["rise"], LIMITS["noise"] * (scatter or 0.0))
+    if scatter is None:
+        thr = max(thr, 1.5 * LIMITS["rise"])
+    return thr
+
+
+def _base(line, tilt):
+    """(base, tilt) per direction: the line's own median plus the trend."""
+    import numpy as np
+    import warnings
+    base = np.zeros(line.shape)
+    for d in range(line.shape[0]):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            med = float(np.nanmedian(line[d])) if np.any(np.isfinite(line[d])) else 0.0
+        base[d] = med + tilt
+    return base, np.array([tilt] * line.shape[0])
+
+
+def _spots(line, Cl, base, base0, thr, centers, edges, travel):
+    """Places that stand out on one line (the motors' average or one motor):
+    "tight" where both directions reach the limit, or one does and the other
+    reaches half of it (0.44.1, RDM-03: "weaker" names that side); "one_way"
+    where one reaches it and the other stays under half. The side that
+    reaches the limit must do so in every pass (each pass against its own
+    level, half the limit at least). Each finding carries "bins" [a, b]."""
+    import numpy as np
+    import warnings
+    dirs = ("fwd", "back")
+    resid = line - base
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        every = np.nanmin(Cl - base0[:, None, :], axis=1)    # the weakest pass
+    every = np.where(np.isfinite(every), every, -1e9)
+    r_ok = np.where(np.isfinite(resid), resid, -1e9)
+    strong = (r_ok >= thr) & (every >= thr / 2.0)
+    found = []
+    # a group of neighbouring bins where either direction reaches the limit
+    # in every pass, judged as a whole: the bin edges cut a feature
+    # differently in the two directions
+    for a, b in _groups(strong[0] | strong[1]):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            seg = np.nanmean(resid[:, a:b + 1], axis=0)
+            rd = [float(np.nanmax(resid[d, a:b + 1])) for d in (0, 1)]
+        has = [bool(np.any(strong[d, a:b + 1])) for d in (0, 1)]
+        if not (has[0] and has[1]):
+            d = 0 if has[0] else 1
+            if rd[1 - d] < thr / 2.0:
+                sub = resid[d, a:b + 1]
+                found.append({
+                    "kind": "one_way", "dir": dirs[d],
+                    "at": round(float(centers[a:b + 1][int(np.nanargmax(sub))]), 1),
+                    "from": round(float(edges[a]), 1), "to": round(float(edges[b + 1]), 1),
+                    "rise": round(rd[d], 1), "bins": [a, b]})
+                continue
+        w = np.clip(seg, 0, None)
+        at = float(np.sum(w * centers[a:b + 1]) / np.sum(w)) if np.sum(w) > 0 else float(
+            np.mean(centers[a:b + 1]))
+        rise = float(np.nanmax(seg))
+        if min(rd) < thr or rise < thr:
+            rise = max(rd)              # (R3-4: never a size under the limit)
+        f = {"kind": "tight", "at": round(at, 1), "from": round(float(edges[a]), 1),
+             "to": round(float(edges[b + 1]), 1), "rise": round(rise, 1),
+             "wide": bool((edges[b + 1] - edges[a]) > LIMITS["wide"] * travel),
+             "rise_dir": {"fwd": round(rd[0], 1), "back": round(rd[1], 1)},
+             "bins": [a, b]}
+        if min(rd) < thr and max(rd) - min(rd) >= thr / 2.0 and \
+                int(round(min(rd))) < int(round(max(rd))):
+            # one side under the limit (but at half of it at least) and
+            # clearly below the other: two-way, with the weaker side named.
+            # Two sides close to each other (8 % and 8 %) are told plainly.
+            f["weaker"] = dirs[0 if rd[0] < rd[1] else 1]
+        found.append(f)
+    return found
+
+
+def _narrow(N, NP, lres, tilt, centers, edges, taken, tol=3.0, share=2.0 / 3.0):
+    """Narrow features (0.44.1, RDM-01; R3-2) from N [dir][pass][bin], the
+    hardest reading of each stroke over each bin and half a bin on each side,
+    and NP, where that reading was. The line (for the chart): the median over
+    the passes, less its own median along the travel (the hardest of a few
+    readings lies above the usual by itself) and less the trend.
+
+    A place counts when, in at least `share` of the strokes that ran over it
+    (two thirds; five sixths on one motor's own line) and at least 2, the hardest reading stands out from that stroke's
+    own usual by the limit (8 %, or 4 x the pass-to-pass scatter of this
+    statistic) AT THE SAME PLACE (within `tol` mm of the median place): a
+    dip narrower than the reading spacing is caught only in the strokes
+    where a reading lands in it, while a stray reading lands anywhere. Both
+    directions must show it (each in at least half of its strokes), it must
+    stand out by half the limit more than
+    the bin's median does (a wide feature lifts both alike), and no finding
+    above may cover it. Run only from 3 passes (the caller).
+    -> (findings, line [dir][bin], limit)."""
+    import numpy as np
+    import warnings
+    nb = len(centers)
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sc, Nl = _scatter(N)
+        nline = np.nanmedian(N, axis=1)
+        nline = nline - np.nanmedian(nline, axis=1)[:, None] - tilt[None, :]
+        E = Nl - tilt[None, None, :]                        # [dir][pass][bin]
+    if sc is None:
+        return [], nline, None
+    thr = _threshold(sc)
+    if sc > LIMITS["scatter"]:
+        return [], nline, thr
+    lr = np.where(np.isfinite(lres), lres, 0.0)
+    blocked = taken.copy()
+    blocked[1:] |= taken[:-1]
+    blocked[:-1] |= taken[1:]
+    cand = {}
+    for b in range(nb):
+        if blocked[b]:
+            continue
+        e, pz = E[:, :, b], NP[:, :, b]
+        m = int(np.sum(np.isfinite(e)))
+        if m < 2:
+            continue
+        hits = [(d, float(e[d, p]), float(pz[d, p])) for d in (0, 1)
+                for p in range(e.shape[1]) if np.isfinite(e[d, p]) and np.isfinite(pz[d, p])
+                and e[d, p] >= thr]
+        if not hits:
+            continue
+        at = float(np.median([h[2] for h in hits]))
+        close = [h for h in hits if abs(h[2] - at) <= tol]
+        k = len(close)
+        if k < max(2, int(math.ceil(share * m - 1e-9))):
+            continue
+        rd = []
+        for d in (0, 1):
+            vals = [h[1] for h in close if h[0] == d]
+            m_d = int(np.sum(np.isfinite(e[d])))
+            # both directions, each in at least half of its own strokes
+            rd.append(float(np.median(vals)) if vals and len(vals) >= max(1, int(math.ceil(m_d / 2.0)))
+                      else None)
+        if rd[0] is None or rd[1] is None:
+            continue
+        if max(rd) - float(np.max(lr[:, b])) < thr / 2.0:
+            continue                    # a wide feature, not a narrow one
+        cand[b] = (k, m, at, rd)
+    found = []
+    for a, b in _groups([i in cand for i in range(nb)]):
+        best = max(range(a, b + 1), key=lambda i: (cand[i][0] / float(cand[i][1]), max(cand[i][3])))
+        k, m, at, rd = cand[best]
+        found.append({"kind": "narrow", "at": round(at, 1),
+                      "from": round(float(edges[a]), 1), "to": round(float(edges[b + 1]), 1),
+                      "rise": round(max(rd), 1),
+                      "rise_dir": {"fwd": round(rd[0], 1), "back": round(rd[1], 1)},
+                      "strokes": [k, m], "wide": False, "bins": [a, b]})
+    return found, nline, thr
+
+
+def _resolution(usable, counts, edges, lo, hi, trim, passes):
+    """What the map can resolve (0.44.1): per stroke the spacing of the
+    readings used (median and largest gap, the ends of the used part
+    included), the bin width, readings per stroke and bin, the share of
+    stroke-and-bin cells with at least one reading, and the ends left out."""
+    import numpy as np
+    dirs = ("fwd", "back")
+    a, b = lo + trim, hi - trim
+    strokes = sorted(set(int(s) for u in usable.values() for s in u["st"].tolist()))
+    rows = []
+    for s in strokes:
+        meds, worst, ns = [], [], []
+        for u in usable.values():
+            ps = np.sort(u["pos"][u["st"] == s])
+            if len(ps) < 2:
+                continue
+            g = np.diff(ps)
+            meds.append(float(np.median(g)))
+            worst.append(float(max(np.max(g), ps[0] - a, b - ps[-1])))
+            ns.append(len(ps))
+        if meds:
+            rows.append({"stroke": s, "dir": dirs[s % 2], "readings": int(min(ns)),
+                         "median_mm": round(float(np.median(meds)), 2),
+                         "worst_mm": round(max(worst), 1)})
+    cover, per_bin = [], []
+    for K in counts.values():
+        cells = K[np.any(K > 0, axis=2)]                    # [stroke that ran][bin]
+        if cells.size:
+            cover.append(float(np.mean(cells > 0)))
+            per_bin.append(float(np.median(cells[cells > 0])))
+    # (R3-12: what is left out at the ends is where the readings used begin
+    # and end: the time trim, or the speeding up where that is longer)
+    used = [u["pos"] for u in usable.values() if len(u["pos"])]
+    if used:
+        first = min(float(np.min(x)) for x in used)
+        last = max(float(np.max(x)) for x in used)
+        a, b = first, last
+        trim = max(trim, first - lo, hi - last)
+    bin_mm = float(edges[1] - edges[0]) if len(edges) > 1 else 0.0
+    med = float(np.median([r["median_mm"] for r in rows])) if rows else None
+    worst = max([r["worst_mm"] for r in rows]) if rows else None
+    out = {"bin_mm": round(bin_mm, 1), "bins": int(len(edges) - 1),
+           "spacing_mm": {"median": None if med is None else round(med, 2),
+                          "worst": worst},
+           "per_bin": None if not per_bin else int(round(min(per_bin))),
+           "coverage": None if not cover else round(min(cover), 3),
+           "ends_mm": round(float(trim), 1), "from": round(a, 1), "to": round(b, 1),
+           "strokes": rows}
+    cap = ("Each point: the median of about %d readings per stroke over %.0f mm"
+           % (out["per_bin"] or 0, bin_mm))
+    if med is not None:
+        cap += " (a reading every %.1f mm, largest gap %.1f mm)" % (med, worst)
+    cap += "; the first and last %.0f mm of each stroke are left out. " % trim
+    if passes >= 3:
+        cap += ("Anything narrower than a point shows only as a narrow tight spot, and "
+                "a dip narrower than the reading spacing (about %.1f mm) can be missed."
+                % (med or 0.0))
+    else:
+        cap += "Narrow tight spots are looked for from 3 passes on."
+    if out["coverage"] is not None and out["coverage"] < 0.999:
+        cap += " %.0f %% of the points lack a reading in some stroke." % (
+            100.0 * (1.0 - out["coverage"]))
+    out["caption"] = cap
     return out
 
 
@@ -903,6 +1390,8 @@ def analyze(run_dir, meta):
            "skipped": dict(dm.get("skipped") or {}),
            "notes": list(dm.get("notes") or []),
            "restored": dm.get("restored"), "limits": dict(LIMITS),
+           # 0.44.1 (RDM-07): what stopped the test and what was done after it
+           "fault": dm.get("fault"), "unhomed": dm.get("unhomed"),
            "scale": "load = (median reading - reading) / median reading x 100, "
                     "per motor, with the median over the whole axis; the "
                     "lines are the average of the motors that turn"}
@@ -920,6 +1409,7 @@ def analyze(run_dir, meta):
         a = analyze_axis(axis, rec)
         a["other"] = plan.get("other")
         a["warmup"] = plan.get("warmup")
+        a["shortened"] = plan.get("shortened")
         for m in plan.get("motors") or []:
             if not m.get("ok"):
                 a["motors"][m["stepper"]] = {"driver": m.get("driver"), "ok": False,
@@ -1047,7 +1537,71 @@ def _run_current(ml, obj):
         return None
 
 
-def axis_plan(ml, axis, speed=None, grads=None, steppers=None, cut=0.0):
+def stall_reach(grads, i):
+    """Per mm of stroke along axis i (0 x, 1 y): how far the toolhead goes
+    along x, y and z when one motor (or motors that share one belt: same
+    gradient) stands still for the whole stroke and the others turn on, the
+    worst over the motors that turn. From the kinematics' own gradients, so
+    it holds for Cartesian (nothing), CoreXY and limited_corexy (half the
+    stroke on the other axis) and CoreXZ (half the stroke on Z) alike."""
+    import numpy as np
+    rows = []
+    for n in sorted(grads):
+        key = tuple(round(float(g), 9) for g in grads[n])
+        if key not in rows and any(abs(g) > 1e-12 for g in key):
+            rows.append(key)
+    worst = np.zeros(3)
+    if not rows:
+        return worst
+    G = np.array(rows, dtype=float)
+    cmd = G[:, i].copy()
+    for k in range(len(rows)):
+        if abs(cmd[k]) < 1e-9:
+            continue
+        dm = cmd.copy()
+        dm[k] = 0.0
+        d = np.linalg.lstsq(G, dm, rcond=None)[0]
+        worst = np.maximum(worst, np.abs(d))
+    return worst
+
+
+def _stall_cap(ml, i, lo, hi, grads, z):
+    """(lo, hi, shortened or None): the stroke, shortened about its middle
+    where a motor stalled for the whole of it would take the toolhead closer
+    than STALL_ROOM to an end of another axis (from where the stroke runs:
+    the middle of the other axis, at height z)."""
+    reach = stall_reach(grads, i)
+    axes = ml.info.get("axes") or {}
+    mid = _mid(ml)
+    full = hi - lo
+    cap, by = full, None
+    for j, name in enumerate("xyz"):
+        if j == i or reach[j] < 1e-6:
+            continue
+        a = axes.get(name) or {}
+        if "min" not in a or "max" not in a:
+            continue
+        at = mid[j] if j < 2 else z
+        if at is None:
+            continue
+        # (Z: down to the bed, never below Z = 0, whatever position_min says)
+        bottom = max(float(a["min"]), 0.0) if name == "z" else float(a["min"])
+        room = min(at - bottom, float(a["max"]) - at) - STALL_ROOM
+        c = max(0.0, room) / float(reach[j])
+        if c < cap - 1e-9:
+            cap, by = c, name
+    if by is not None and full - cap < 0.5:
+        by = None                       # (less than half a millimetre: not worth saying)
+    if by is None:
+        return lo, hi, None
+    c0 = (lo + hi) / 2.0
+    lo2, hi2 = c0 - cap / 2.0, c0 + cap / 2.0
+    return lo2, hi2, {"by_mm": round(full - cap, 1), "full": [round(lo, 1), round(hi, 1)],
+                      "axis": by.upper(), "reach": round(float(reach["xyz".index(by)]), 3),
+                      "room_mm": STALL_ROOM}
+
+
+def axis_plan(ml, axis, speed=None, grads=None, steppers=None, cut=0.0, z=None):
     """Everything about one axis before anything moves: the stroke, the
     speed, and per motor that turns what is read and what is switched."""
     i = "xy".index(axis)
@@ -1068,6 +1622,24 @@ def axis_plan(ml, axis, speed=None, grads=None, steppers=None, cut=0.0):
     if not turning:
         out["why"] = "no motor turns for a move along %s" % A
         return out
+    # 0.44.1: a stroke a stalled motor could not turn into a crash on
+    # another axis (one motor of a CoreXY standing while the other turns
+    # moves the toolhead along the other axis by half the stroke)
+    if z is None:
+        try:
+            z = float(ml._toolhead().get_position()[2])
+        except Exception:
+            z = None
+    lo, hi, short = _stall_cap(ml, i, lo, hi, grads, z)
+    if short:
+        out.update(lo=round(lo, 3), hi=round(hi, 3), shortened=short)
+        out["notes"].append(
+            "the %s stroke is %.0f mm shorter than the travel allows (%s %.0f to %.0f "
+            "instead of %.0f to %.0f): if one motor stalled for a whole stroke while "
+            "the other turned on, the toolhead would move along %s by %.0f %% of the "
+            "stroke, and it must stay %.0f mm inside the %s travel" % (
+                A, short["by_mm"], A, lo, hi, short["full"][0], short["full"][1],
+                short["axis"], 100 * short["reach"], STALL_ROOM, short["axis"]))
     vmax = float((ml.info.get("limits") or {}).get("max_velocity") or 0.0) or 100.0
     geo = {}
     for n in turning:
@@ -1164,6 +1736,16 @@ def axis_plan(ml, axis, speed=None, grads=None, steppers=None, cut=0.0):
     if not any_ok:
         out["why"] = _whys(out["motors"])
         return out
+    # 0.44.1 (R1-2): every motor that turns for the stroke must be read, or a
+    # stall of the one that is not would go unseen
+    unread = [m for m in out["motors"] if not m["ok"]]
+    if unread:
+        out["why"] = ("%s turn%s for a move along %s but cannot be read (%s), so a "
+                      "stall of %s could not be seen" % (
+                          " and ".join(m["stepper"] for m in unread),
+                          "s" if len(unread) == 1 else "", A, _whys(unread),
+                          "it" if len(unread) == 1 else "them"))
+        return out
     low = [m for m in out["motors"] if m["ok"] and not (m.get("current") or {}).get("ok", True)]
     if low:
         out["current_refused"] = out["why"] = "; ".join(
@@ -1206,22 +1788,231 @@ def cut_default(plans):
     return CUT_DEFAULT, ""
 
 
-def _stop_on_stall(rec, A):
-    """After a measured stroke (0.44.0, finding 17): a motor whose reading
-    fell to zero and stayed there to the end of the stroke has most likely
-    stalled; the strokes stop here (the caller's finally puts everything
-    back) instead of driving on with a lost position."""
+class _Stall(MechError):
+    """A suspected stall seen in the readings of a stroke (0.44.1, RDM-07)."""
+    def __init__(self, text, event=None):
+        MechError.__init__(self, text)
+        self.event = event or {}
+
+
+class _Shutdown(MechError):
+    """Klipper shut down while the drag map ran."""
+
+
+def _level(vals):
+    """(median, robust noise) of the readings above zero, or (None, None)
+    when there are fewer than 8 of them. The noise is 1.48 x the median
+    distance from the median (the standard deviation for normal noise)."""
+    v = sorted(float(x) for x in vals if x > 0)
+    if len(v) < 8:
+        return None, None
+    med = _median(v)
+    return med, 1.4826 * _median([abs(x - med) for x in v])
+
+
+def _credible(level, noise):
+    """A reading that sits well clear of zero: a run of zeros on it is a
+    stall, not noise (0.44.1). Single readings of a reading that hovers
+    near zero touch it by chance; that is an unusable reading, not a stall."""
+    return level is not None and level >= LIMITS["min_median"] and \
+        level >= STALL_SIGMAS * float(noise or 0.0)
+
+
+def stroke_stall(raw, v, pos=None, seen=None):
+    """The stall check of one stroke (0.44.1, RDM-07): run after every
+    stroke, the warm-up strokes too, before anything else is queued.
+
+    raw, v, pos: the readings of that stroke with the speed and position
+    each was taken at. seen: the level this motor read in an earlier stroke
+    (same SGT), when it was clear of zero, or None.
+
+    A suspected stall, at constant speed, on a reading that otherwise stands
+    clear of zero (_credible):
+      1. STALL_READINGS or more readings at zero one after the other;
+      2. STALL_READINGS or more one after the other below LOW_SHARE of the
+         running median of the stroke's readings so far that were not low
+         (once LOW_AFTER of them set it; before that, of `seen`): near a stall a TMC2209 falls to a low level of its
+         own, not always to zero (datasheet, StallGuard4);
+      3. a whole stroke at zero, or below LOW_SHARE of `seen`, on a motor
+         that read clear of zero before.
+    A reading at or near zero from the start, or one that touches zero here
+    and there, is an unusable reading (the analysis says "no map" and why),
+    not a stall.
+    -> None or {"at": position of the first reading of the run or None,
+    "persists": the run reaches the end of the stroke, "readings": its
+    length, "level": the level it fell from, "low": True for rule 2}."""
+    import bisect
+    if raw is None or v is None or not len(raw) or len(v) != len(raw):
+        return None
+    vmax = max(float(x) for x in v)
+    if vmax <= 0:
+        return None
+    keep = [k for k in range(len(raw)) if float(v[k]) >= 0.995 * vmax]
+    r = [float(raw[k]) for k in keep]
+    p = [float(pos[k]) for k in keep] if pos is not None and len(pos) == len(raw) else None
+    if len(r) < STALL_READINGS:
+        return None
+    if seen is not None and all(x <= LOW_SHARE * float(seen) for x in r):
+        return {"at": p[0] if p else None, "persists": True, "readings": len(r),
+                "level": round(float(seen), 1), "whole": True,
+                "low": any(x > 0 for x in r)}
+    if all(x <= 0 for x in r):
+        return None                     # never read anything here: no reading
+    low, srt = [], []                   # srt: the readings so far not taken as low
+    for x in r:
+        ref = _median(srt) if len(srt) >= LOW_AFTER else seen
+        low.append(x <= 0 or (ref is not None and ref > 0 and x < LOW_SHARE * ref))
+        if not low[-1]:
+            bisect.insort(srt, x)
+    runs = [(a, b) for a, b in _groups(low) if b - a + 1 >= STALL_READINGS]
+    if not runs:
+        return None
+    level, noise = _level([x for x, f in zip(r, low) if not f])
+    if level is None:
+        level, noise = (seen, 0.0) if seen is not None else (None, None)
+    if not _credible(level, noise):
+        return None
+    a, b = runs[0]
+    return {"at": p[a] if p else None, "persists": runs[-1][1] == len(r) - 1,
+            "readings": b - a + 1, "level": round(float(level), 1),
+            "low": any(r[k] > 0 for k in range(a, b + 1))}
+
+
+def stall_text(n, A, ev, during=""):
+    where = (" at about %s = %s mm" % (A, _fmt_mm(ev["at"]))
+             if ev.get("at") is not None else "")
+    how = (" and stayed there" if ev.get("persists") else
+           " for %d readings in a row" % ev.get("readings", STALL_READINGS))
+    if ev.get("whole"):
+        how = " for the whole stroke, after reading about %d before" % ev.get("level", 0)
+        where = ""
+    zero = ("near zero (under %.0f %% of its usual reading)" % (100 * LOW_SHARE)
+            if ev.get("low") else "zero")
+    return ("possible stall%s: the load reading of %s fell to %s%s%s, so the "
+            "motor may have lost steps and the printer's position may be off. "
+            "The test was stopped" % (" " + during if during else "", n, zero, where, how))
+
+
+def _stop_on_stall(rec, A, seen=None, stroke=None, during=""):
+    """After every stroke (0.44.0, finding 17; 0.44.1 every stroke and any
+    run of zeros on a credible reading): a suspected stall stops the test
+    with _Stall before anything else is queued. rec: {stepper: {"stroke",
+    "pos", "v", "raw"}}; the last stroke in it is checked (or `stroke`).
+    seen: {stepper: level read before at the same SGT}; without it the
+    earlier strokes in rec give it."""
     for n, m in sorted(rec.items()):
-        if not m.get("raw"):
+        raw = m.get("raw") or []
+        st = m.get("stroke") or [0] * len(raw)
+        last = stroke if stroke is not None else (st[-1] if st else None)
+        idx = [k for k, s in enumerate(st) if s == last]
+        if not idx:
+            if seen is not None and seen.get(n) is not None and stroke is not None:
+                raise MechError("%s gave no reading in this stroke, so it could not "
+                                "be checked for a stall" % n)
             continue
-        hit = stall_tail(m["raw"], m["v"], m.get("pos"), m.get("stroke"))
-        if hit is not None:
-            where = (" at about %s = %s mm" % (A, _fmt_mm(hit[1]))
-                     if hit[1] is not None else "")
-            raise MechError(
-                "possible stall: the load reading of %s fell to zero%s and "
-                "stayed there, so the motor may have lost steps. The test was "
-                "stopped; home the printer again (G28) before you print" % (n, where))
+        v, pos = m.get("v") or [], m.get("pos") or []
+        before = None
+        if seen is not None:
+            before = seen.get(n)
+        else:
+            earlier = [k for k, s in enumerate(st) if s != last]
+            if earlier:
+                vm = max(float(v[k]) for k in earlier)
+                lv, nz = _level([raw[k] for k in earlier if float(v[k]) >= 0.995 * vm])
+                before = lv if _credible(lv, nz) else None
+        ev = stroke_stall([raw[k] for k in idx], [v[k] for k in idx],
+                          [pos[k] for k in idx] if len(pos) == len(raw) else None, before)
+        if ev is None and before is not None:
+            vm = max(float(v[k]) for k in idx)
+            if sum(1 for k in idx if vm > 0 and float(v[k]) >= 0.995 * vm) < STALL_READINGS:
+                # read clear of zero before, next to nothing now: this stroke
+                # cannot be checked for a stall (the caller treats it so)
+                raise MechError("%s gave next to no reading in this stroke, so it "
+                                "could not be checked for a stall" % n)
+        if ev is not None:
+            ev = dict(ev, motor=n, during=during or None)
+            raise _Stall(stall_text(n, A, ev, during), ev)
+
+
+GAP_END_READS = 4       # 0.44.1 (R5-1): a stroke counts as checked only when its
+GAP_IN_READS = 6        # readings cover its constant-speed part: no gap longer than
+GAP_END_MM = 12.0       # this many reading spacings (and mm) at its ends or inside,
+GAP_IN_MM = 20.0        # and no more than FAIL_SHARE of the reads failed
+FAIL_SHARE = 1.0 / 3.0
+
+
+def stroke_gaps(pos, v, segs, i, failed=0):
+    """Why the readings of one motor in one stroke do not cover its constant-
+    speed part (0.44.1, R5-1), or None. pos, v: its placed readings of that
+    stroke; segs: the pieces of the move (_segments); failed: reads of it that
+    failed in that stroke. A stall in a part with no reading would be seen
+    only in the next stroke, from a position already lost."""
+    cruise = [(st[i], st[i] + r[i] * sv * mt) for pt, mt, sv, acc, st, r in segs
+              if not acc and sv > 0 and mt > 0 and abs(r[i]) > 1e-9]
+    if not cruise:
+        return None
+    c0 = min(min(a, b) for a, b in cruise)
+    c1 = max(max(a, b) for a, b in cruise)
+    vmax = max(sv for pt, mt, sv, acc, st, r in segs if not acc)
+    ps = sorted(float(p) for p, vv in zip(pos, v)
+                if float(vv) >= 0.995 * vmax and c0 - 1.0 <= float(p) <= c1 + 1.0)
+    total = len(pos) + int(failed)
+    if total and failed > FAIL_SHARE * total:
+        return "%d of %d reads failed in this stroke" % (failed, total)
+    if len(ps) < 2:
+        return "it gave next to no reading in this stroke"
+    gaps = [b - a for a, b in zip(ps, ps[1:])]
+    sp = _median(gaps)
+    end = max(ps[0] - c0, c1 - ps[-1])
+    if end > max(GAP_END_READS * sp, GAP_END_MM):
+        return ("its readings stop %.0f mm before an end of the constant-speed part"
+                % end)
+    if max(gaps) > max(GAP_IN_READS * sp, GAP_IN_MM):
+        return "its readings leave a gap of %.0f mm" % max(gaps)
+    return None
+
+
+def _note_levels(rec, stroke, seen):
+    """After a stroke without a stall: the level each motor read, where it
+    stood clear of zero (the "read before" of stroke_stall)."""
+    for n, m in rec.items():
+        st = m.get("stroke") or []
+        idx = [k for k, s in enumerate(st) if s == stroke]
+        if not idx:
+            continue
+        vm = max(float(m["v"][k]) for k in idx)
+        lv, nz = _level([m["raw"][k] for k in idx if float(m["v"][k]) >= 0.995 * vm])
+        if _credible(lv, nz):
+            seen[n] = lv
+
+
+def _is_shutdown(ml):
+    fn = getattr(getattr(ml, "printer", None), "is_shutdown", None)
+    try:
+        return bool(fn()) if callable(fn) else False
+    except Exception:
+        return False
+
+
+def _mark_unhomed(ml):
+    """X and Y marked as not homed after a suspected stall (0.44.1), with
+    exp_homing's helper, so that Klipper refuses a move until G28. That
+    helper switches the motors off (M84) where the kinematics cannot clear
+    the homed state; that is not done here: on some printers the Z axis
+    sinks with its motors off. Returns what was done, in words."""
+    from .. import exp_homing
+    try:
+        kin = ml._toolhead().get_kinematics()
+    except Exception:
+        kin = None
+    if getattr(kin, "clear_homing_state", None) is None:
+        return ("this Klipper cannot mark X and Y as not homed, so they still "
+                "show as homed")
+    try:
+        return exp_homing._unhome(ml, "xy")
+    except Exception:
+        logging.exception("MotionCal: drag map: clearing the homed state failed")
+        return "the homed state could not be cleared, so X and Y still show as homed"
 
 
 def _whys(motors):
@@ -1307,7 +2098,8 @@ def _default_cut(ml, axes, speed):
 
 def cmd_test_drag(ml, gcmd):
     """MOTIONCAL_TEST_DRAG [AXIS=X|Y|XY] [SPEED=100] [PASSES=3]
-    [CURRENT_CUT=25] CONFIRM=1"""
+    [CURRENT_CUT=0..50] CONFIRM=1. CURRENT_CUT left out: 0 when a motor is
+    read in StealthChop (TMC2209/2226, TMC2240 in StealthChop), else 25."""
     from .. import exp_stealth
     ml._need_info(gcmd)
     exp_stealth.refuse_if_busy(ml, gcmd)
@@ -1338,7 +2130,8 @@ def cmd_test_drag(ml, gcmd):
 
 COMMANDS = (("TEST_DRAG", cmd_test_drag,
              "Rail drag map: the motor load along X and Y at one constant speed "
-             "[AXIS=X|Y|XY] [SPEED=100] [PASSES=3] [CURRENT_CUT=25] CONFIRM=1"),)
+             "[AXIS=X|Y|XY] [SPEED=100] [PASSES=3] [CURRENT_CUT=0..50, default 0 on "
+             "TMC2209/2226 and TMC2240 in StealthChop, else 25] CONFIRM=1"),)
 
 
 def _set_field(ml, name, field, value):
@@ -1369,9 +2162,17 @@ def _restore_current(ml, name, obj, was):
         refused = e
         logging.exception("MotionCal: SET_TMC_CURRENT for %s refused", name)
     f = obj.fields
+    # 0.44.1: every field is tried, also after one that fails
+    bad = []
     for k, v in was["fields"].items():
-        if int(f.get_field(k)) != v:
-            _set_field(ml, name, k, v)
+        try:
+            if int(f.get_field(k)) != v:
+                _set_field(ml, name, k, v)
+        except Exception as e:
+            logging.exception("MotionCal: %s of %s not put back", k, name)
+            bad.append("%s (%s)" % (k, e))
+    if bad:
+        raise MechError("current fields not put back: %s" % ", ".join(bad))
     if refused is not None:
         # the driver is as it was. That is all there is in Klipper; Kalico
         # also remembers a run current of its own, which is now the lower one
@@ -1516,7 +2317,31 @@ def _write(path, data):
 
 def run(ml, gcmd, run_dir, center, meta):
     """The test itself, as test "drag" of a run. Whatever it changes in a
-    driver is put back when it ends, also when it fails or is stopped."""
+    driver is put back when it ends, also when it fails or is stopped.
+
+    Safety (0.44.1, RDM-07). Each stroke is one move from end to end of the
+    stroke, queued whole. Klipper puts a move into its motion queue as soon as
+    it is asked for it (here: get_last_move_time right after the move) and
+    sends its steps to the board up to about 0.7 s ahead; nothing short of an
+    emergency stop takes a queued move back. So a stall inside a stroke cannot
+    stop that stroke: the worst case after a stall is the rest of that stroke
+    at the test speed, at most the stroke length (the axis travel less
+    2 x MARGIN). A stalled motor falls behind, so along the stroke's own axis
+    the toolhead ends short of the stroke's end, not beyond it; on CoreXY,
+    where one motor can stall while the other turns on, the toolhead can drift
+    along the other axis by up to half of what is left of the stroke.
+    Splitting a stroke into short moves would not shorten that much: Klipper
+    and Kalico keep 0.7 to 2 s of motion queued to hold a constant speed, and
+    a queue that runs low brings the toolhead to a stop in the middle of the
+    measurement.
+    What comes after a stroke is decided by its readings: every stroke, the
+    warm-up too, is read and checked (stroke_stall) before the next move is
+    queued. After a suspected stall, a stroke that could not be checked, a
+    driver value that could not be put back, or a Klipper shutdown, nothing
+    else is moved: no short tuning move, no return to the centre, no next
+    axis. Every put-back is still tried, one by one. After a suspected stall
+    or an unchecked stroke X and Y are marked as not homed (_mark_unhomed),
+    so Klipper refuses the next move until the printer is homed."""
     axes = _axes_asked(gcmd)
     speed, passes, cut = _options(ml, gcmd)
     cut_why = None
@@ -1535,7 +2360,7 @@ def run(ml, gcmd, run_dir, center, meta):
         res["current_cut_why"] = cut_why
     plans = []
     for a in axes:
-        p = axis_plan(ml, a, speed, grads, steppers, cut=cut)
+        p = axis_plan(ml, a, speed, grads, steppers, cut=cut, z=z)
         if p.get("current_refused"):
             raise MechError("CURRENT_CUT=%.0f refused. %s: %s. Nothing moved"
                             % (cut, a.upper(), p["current_refused"]))
@@ -1583,6 +2408,10 @@ def run(ml, gcmd, run_dir, center, meta):
         changed = []            # (stepper, field, original value), in order
         ended = None            # how the strokes ended: None, "stopped" or "failed"
         cut_done = []           # motors whose current was lowered
+        err = None              # what ended the strokes early, if anything
+        # "unchecked": a stroke queued whose readings were not yet checked
+        state = {"unchecked": None}
+        seen = {m["stepper"]: None for m in motors}     # see stroke_stall
         from .. import exp_stealth
         hold = max([MODE_HOLD] + [exp_stealth.at1_hold(_clock(objs[m["stepper"]]))
                                   for m in motors])
@@ -1646,23 +2475,64 @@ def run(ml, gcmd, run_dir, center, meta):
                 plan_meta["stealth_tuned_first"] = fresh
 
             def stroke(s, forward, into, text):
+                # 0.44.1 (RDM-07): every stroke is read and checked for a
+                # stall before the next one is queued. A stroke is one move:
+                # once queued it runs to its end (see the notes on queuing
+                # in run()), so the check decides what comes after it.
+                if _is_shutdown(ml):
+                    raise _Shutdown("Klipper shut down during the drag map")
                 ml._stop_point()
                 ml.web.progress(min(1., done[0] / float(n_strokes)),
                                 "drag map %s: %s" % (A, text))
                 t0 = th.get_last_move_time()
                 ml._move(b_pt if forward else a_pt, p["speed"])
+                state["unchecked"] = text
                 t1 = th.get_last_move_time()
-                got = _sample_stroke(ml, motors, objs, t0, t1) if into is not None else None
+                got = _sample_stroke(ml, motors, objs, t0, t1)
                 th.wait_moves()
-                if got is not None:
-                    _place(got, _segments(ml, th, t0, t1), i, s, into)
-                    if into is rec:
-                        _stop_on_stall(rec, A)
+                segs = _segments(ml, th, t0, t1)
+                _place(got, segs, i, s, into)
+                _stop_on_stall(into, A, seen=seen, stroke=s, during=(
+                    "during the warm-up" if into is not rec else "in %s" % text))
+                # 0.44.1 (R5-1): the readings must cover the stroke, or a stall in
+                # the part not read would be seen one stroke late
+                for m in motors:
+                    n = m["stepper"]
+                    st_ = into[n]["stroke"]
+                    idx = [k for k, x in enumerate(st_) if x == s]
+                    why = stroke_gaps([into[n]["pos"][k] for k in idx],
+                                      [into[n]["v"][k] for k in idx],
+                                      [g for g in segs if g[0] >= t0 - 1e-3
+                                       and g[0] + g[1] <= t1 + 1e-3], i,
+                                      got[n]["failed"])
+                    if why:
+                        raise MechError("%s: %s, so it could not be checked for a stall"
+                                        % (n, why))
+                _note_levels(into, s, seen)
+                # 0.44.1 (R1-1): a motor without a level clear of zero (at this
+                # SGT) cannot show a stall: a motor that stalled in the first
+                # acceleration reads zero for the whole stroke, just like one
+                # that gives no usable reading. Such a stroke is unchecked.
+                blind = [m["stepper"] for m in motors if seen.get(m["stepper"]) is None]
+                if blind:
+                    sg2 = [n for n in blind if any(m["stepper"] == n and m["reg"] == "DRV_STATUS"
+                                                   for m in motors)]
+                    raise MechError(
+                        "the load reading of %s was at or near zero (or missing) "
+                        "for the whole stroke: either the driver gives no usable "
+                        "reading here, or the motor stalled from the start, and the "
+                        "two cannot be told apart%s" % (
+                            " and ".join(blind), (
+                                ". For a StallGuard2 driver a higher SGT lifts the "
+                                "reading: set driver_SGT for %s in printer.cfg higher "
+                                "and run the test again" % " and ".join(sg2)) if sg2 else ""))
+                state["unchecked"] = None
                 done[0] += 1
             # The warm-up: there and back once at least, not measured, so that
             # drivers and belts have settled. Where a StallGuard2 reading
             # sits at an end of its scale, SGT is shifted between these
-            # strokes until it does not (SGT_TRIES times at most).
+            # strokes until it does not (SGT_TRIES times at most). Every
+            # warm-up stroke is read for the stall check (0.44.1).
             shift = [m for m in motors if AUTO_SGT and m["reg"] == "DRV_STATUS"
                      and (m.get("fields") or {}).get("sgt") is not None]
             sgt = {m["stepper"]: int(m["fields"]["sgt"]) for m in shift}
@@ -1670,7 +2540,7 @@ def run(ml, gcmd, run_dir, center, meta):
             while True:
                 tmp = {m["stepper"]: {"stroke": [], "pos": [], "v": [], "raw": [],
                                       "failed": 0, "stealth_seen": 0} for m in motors}
-                stroke(0, w % 2 == 0, tmp if shift else None, "warm-up")
+                stroke(0, w % 2 == 0, tmp, "warm-up")
                 w += 1
                 if fresh:
                     th.dwell(hold)
@@ -1686,6 +2556,7 @@ def run(ml, gcmd, run_dir, center, meta):
                         changed.append((n, "sgt", int(m["fields"]["sgt"])))
                     _set_field(ml, n, "sgt", new)
                     sgt[n] = new
+                    seen[n] = None      # a level read at another SGT says nothing
                     moved = True
                 if moved:
                     tries += 1
@@ -1705,18 +2576,29 @@ def run(ml, gcmd, run_dir, center, meta):
                 stroke(s, s % 2 == 0, rec, "pass %d of %d, %s" % (
                     s // 2 + 1, passes, "there" if s % 2 == 0 else "back"))
         except BaseException as e:
-            ended = "stopped" if type(e).__name__ == "Stopped" else "failed"
+            err = e
+        # ---- the end of the axis: everything below runs, whatever happened
+        stopped = err is not None and type(err).__name__ == "Stopped"
+        stall = err if isinstance(err, _Stall) else None
+        shut = isinstance(err, _Shutdown) or _is_shutdown(ml)
+        unchecked = None if (stall or shut) else state["unchecked"]
+        if err is not None:
+            ended = "stopped" if stopped else "failed"
             if ended == "failed":
-                plan_meta["broke_off"] = "%s" % (e,)
+                plan_meta["broke_off"] = "%s" % (err,)
             plan_meta["ended"] = ended
-            raise
-        finally:
-            try:
-                th.wait_moves()
-            except Exception:
-                logging.exception("MotionCal: drag map: waiting for the moves failed")
-            ok = True
-            back_ok = []
+        try:
+            th.wait_moves()             # (no driver is written while it moves)
+        except Exception:
+            logging.exception("MotionCal: drag map: waiting for the moves failed")
+        failed = []                     # what could not be put back, in words
+        back_ok = []
+        if shut:
+            # nothing can be written now; a restart puts every driver back
+            failed = ["Klipper shut down during the drag map, so MotionCal "
+                      "could not put the drivers back"] if changed else []
+        else:
+            # every item is tried, also after one that fails (0.44.1)
             for name, field, orig in reversed(changed):
                 try:
                     if field == CURRENT:
@@ -1724,15 +2606,23 @@ def run(ml, gcmd, run_dir, center, meta):
                         back_ok.append(name)
                     else:
                         _set_field(ml, name, field, orig)
-                except Exception:
-                    ok = False
+                except Exception as e2:
                     logging.exception("MotionCal: restoring %s of %s failed", field, name)
-                    meta["errors"].append(
-                        "%s: %s was not put back to %s; restart Klipper to get the "
-                        "driver back to its printer.cfg values" % (
-                            name, "the run current" if field == CURRENT else field,
-                            "%.2f A" % orig["now"] if field == CURRENT else orig))
-            res["restored"] = ok if res["restored"] in (None, True) else False
+                    failed.append("%s: %s was not put back to %s (%s)" % (
+                        name, "the run current" if field == CURRENT else field,
+                        "%.2f A" % orig["now"] if field == CURRENT else orig, e2))
+        for f_ in failed:
+            meta["errors"].append(
+                "%s; restart Klipper (FIRMWARE_RESTART) to get the driver back to "
+                "its printer.cfg values" % f_)
+        ok = not failed
+        res["restored"] = ok if res["restored"] in (None, True) else False
+        # 0.44.1, the safety rule: after a suspected stall, a failed put-back,
+        # a stroke whose readings could not be checked, or a shutdown,
+        # MotionCal moves nothing more: no short tuning move, no return to
+        # the centre, no next axis.
+        may_move = not (stall or shut or unchecked or failed)
+        if may_move:
             # A motor that runs StealthChop anyway and stays in it has tuned
             # itself for the lower current. It gets the standstill and the
             # short move again at its own current, so that its next move does
@@ -1759,16 +2649,67 @@ def run(ml, gcmd, run_dir, center, meta):
                 th.wait_moves()
             except Exception:
                 logging.exception("MotionCal: drag map: moving back failed")
-            try:
-                payload = json.loads(json.dumps(data))
-                off = getattr(ml, "offload", None)
-                if off is not None:
-                    off(_write, _raw_path(run_dir), payload)
-                else:
-                    _write(_raw_path(run_dir), payload)
-            except Exception:
-                logging.exception("MotionCal: drag map: saving the readings failed")
-                meta["errors"].append("drag map: the readings could not be saved")
+        unhomed = None
+        if (stall or unchecked) and not shut:
+            unhomed = _mark_unhomed(ml)
+            res["unhomed"] = plan_meta["unhomed"] = unhomed
+        fault = None
+        if stall is not None:
+            fault = dict(stall.event, kind="stall")
+        elif shut:
+            fault = {"kind": "shutdown"}
+        elif unchecked:
+            fault = {"kind": "unchecked", "during": unchecked}
+        elif failed:
+            fault = {"kind": "restore"}
+        if fault is not None:
+            fault["failed"] = list(failed)
+            fault["moved_after"] = bool(may_move)
+            plan_meta["fault"] = fault
+            res["fault"] = dict(fault, axis=axis)
+        try:
+            payload = json.loads(json.dumps(data))
+            off = getattr(ml, "offload", None)
+            if off is not None and not shut:
+                off(_write, _raw_path(run_dir), payload)
+            else:
+                _write(_raw_path(run_dir), payload)
+        except Exception:
+            logging.exception("MotionCal: drag map: saving the readings failed")
+            meta["errors"].append("drag map: the readings could not be saved")
+        left = ("Nothing else was moved: the toolhead was left where the test "
+                "stopped.")
+        put = (" Not put back: %s. Restart Klipper (FIRMWARE_RESTART) to get "
+               "the drivers back to their printer.cfg values before you move "
+               "or print." % "; ".join(failed)) if failed and not shut else ""
+        if shut:
+            raise MechError(
+                "Klipper shut down during the drag map of %s.%s Nothing more was "
+                "moved or changed by MotionCal. A FIRMWARE_RESTART puts every "
+                "driver back to its printer.cfg values; then home the printer "
+                "(G28)." % (A, " Before that: %s." % str(stall).rstrip(".")
+                            if stall is not None else "")) \
+                from (err if not isinstance(err, _Shutdown) else None)
+        if stall is not None:
+            raise _Stall("%s. %s %s.%s Home the printer (G28) before you move or "
+                         "print." % (str(stall).rstrip("."), left,
+                                     unhomed[0].upper() + unhomed[1:], put),
+                         stall.event)
+        if unchecked and err is not None:
+            if not isinstance(err, Exception):
+                raise err
+            raise MechError(
+                "the drag map of %s stopped during a stroke (%s: %s) before its "
+                "readings were checked for a stall. %s %s.%s Home the printer "
+                "(G28) before you move or print." % (
+                    A, unchecked, err, left, unhomed[0].upper() + unhomed[1:], put)) from err
+        if failed:
+            raise MechError(
+                "the drag map of %s %s, and not everything could be put back. %s%s"
+                % (A, "was stopped" if stopped else "stopped on an error (%s)" % err
+                   if err is not None else "ended", left, put)) from err
+        if err is not None:
+            raise err
         for m in motors:
             r = rec[m["stepper"]]
             got = len(r["raw"])

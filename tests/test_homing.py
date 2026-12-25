@@ -892,8 +892,15 @@ class Runner(unittest.TestCase):
         self.assertIn("stops at once at every value", res["error"])
         self.assertEqual(ml.tmc.fields.vals["sgthrs"], 90)
         self.assertEqual(ml.world.pushes, 0)        # nothing ever reached the end
-        self.assertEqual(ml.rehomes, [(90, True)])
+        # 0.44.1 (audit S2 D1): the stall signal never stopped the axis at
+        # the end, so no closing home (it would stop at once and take the
+        # wrong place for the end); X and Y are no longer marked as homed
+        self.assertEqual(ml.rehomes, [])
+        self.assertIs(res["rehomed"], False)
+        self.assertNotIn("x", ml.th.homed)
+        self.assertNotIn("y", ml.th.homed)
         self.assertIn("no result", ml.msgs[-1])
+        self.assertIn("did not home again", ml.msgs[-1])
         a = hm.analyze({"homing": {"x": res}})["x"]
         self.assertIn("stops at once", a["headline"])
         ml = self.ml(voron02(), info(steps=400), model=(60, 80, 75))    # no window
@@ -901,6 +908,9 @@ class Runner(unittest.TestCase):
         self.assertEqual(res["status"], "empty")
         self.assertNotIn("error", res)
         self.assertIn("no working value found", ml.msgs[-1])
+        # 0.44.1: no trial stopped at the end on the signal here either
+        self.assertEqual(ml.rehomes, [])
+        self.assertIn("did not home again", ml.msgs[-1])
 
     def test_stop_from_the_dashboard_restores_and_reports(self):
         ml = self.ml(voron02(), info(steps=400))
@@ -1092,7 +1102,9 @@ class AfterReview(unittest.TestCase):
         self.assertEqual(ml.th.homed, "yz")
         self.assertEqual(h["unhomed"], "X is no longer marked as homed")
 
-    def test_3_without_clear_homing_state_the_motors_are_switched_off(self):
+    def test_3_without_clear_homing_state_the_motors_stay_on(self):
+        # 0.44.1 (review R1-8): never M84 (a belted Z would sink); the
+        # message says the axes still show as homed but must be homed
         ml = self.ml(voron02(), info(steps=400))
         old = OldKin(ml.th.kin.rails, ml.th.kin.steppers)
         ml.th.kin = old
@@ -1100,9 +1112,10 @@ class AfterReview(unittest.TestCase):
         h, meta = self.broken(ml)
         self.assertEqual(ml.gcode.scripts[-1], "SET_TMC_FIELD STEPPER=stepper_x "
                                                "FIELD=sgthrs VALUE=90")
-        self.assertIn("M84", ml.gcode.scripts)
-        self.assertEqual(ml.th.homed, "")
-        self.assertIn("the motors were switched off", h["unhomed"])
+        self.assertNotIn("M84", ml.gcode.scripts)
+        self.assertEqual(ml.th.homed, "xyz")
+        self.assertIn("X and Y still show as homed", h["unhomed"])
+        self.assertIn("position is lost: home them (G28)", h["unhomed"])
 
     def test_3_the_homing_move_is_built_before_the_position_is_shifted(self):
         ml = self.ml(voron02(), info(steps=400))
@@ -1207,11 +1220,13 @@ class AfterReview(unittest.TestCase):
         ml = self.ml(voron02(), info(kin="cartesian", steps=400))
         ml.stop_after = 7
         h, meta = self.broken(ml, exc=webapi.Stopped)
-        self.assertEqual(ml.th.homed, "xyz")
-        self.assertNotIn("unhomed", h)
+        # 0.44.1 (audit S2 S4): the tuned axis is no longer marked as homed
+        self.assertEqual(ml.th.homed, "yz")
+        self.assertEqual(h["unhomed"], "X is no longer marked as homed")
         self.assertIn("move it away from the end, wait a few seconds, then home "
                       "again", h["after"])
-        self.assertTrue(any("stopped. The carriage may be resting against the end"
+        self.assertTrue(any("stopped. X is no longer marked as homed. The "
+                            "carriage may be resting against the end"
                             in m for m in ml.msgs))
         # stopped before the first trial: nothing to do
         ml = self.ml(voron02(), info(steps=400))
@@ -2871,7 +2886,8 @@ class StartPlaces(unittest.TestCase):
             self.assertEqual(ml.th.path[-1][0], "trial")    # no motion after the stop
             self.assertEqual(ml.rehomes, [])
             self.assertEqual(ml.tmc.fields.vals["sgthrs"], 90)
-            self.assertEqual(ml.th.homed, "z" if kin == "corexy" else "xyz")
+            # 0.44.1 (audit S2 S4): Cartesian too: Y is no longer homed
+            self.assertEqual(ml.th.homed, "z" if kin == "corexy" else "xz")
             self.assertIn("Tested with X parked at 115", hm.place(h)["text"])
             if kin == "corexy":
                 self.assertIn("to the middle of both axes by hand", h["after"])

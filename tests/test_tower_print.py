@@ -362,10 +362,12 @@ class Request(unittest.TestCase):
         self.assertIn(text, str(c.exception))
 
     def test_temperature_limits(self):
+        # 0.44.1 (audit S3 C2): held 5 C below max_temp
         self.refused("above the extruder's max_temp of 285", nozzle_temp=290)
         self.refused("below min_extrude_temp", nozzle_temp=150)
         self.refused("must be above 0", nozzle_temp=0)
         self.refused("above the bed's max_temp of 115", bed_temp=120)
+        self.refused("too close to the extruder's max_temp of 285", nozzle_temp=283)
         self.refused("cannot be below 0", bed_temp=-1)
         self.refused("percentage", fan=120)
         self.refused("not a number", nozzle_temp="hot")
@@ -385,14 +387,16 @@ class Request(unittest.TestCase):
         self.refused("outside 0 to 100", start=line, chamber_temp=120)
         k = kinfo()
         k["limits"] = dict(k["limits"], chamber_max=60.0)
-        self.refused("outside 0 to 60", k=k, start=line, chamber_temp=70)
+        self.refused("outside 0 to 55", k=k, start=line, chamber_temp=70)
 
     def test_speed_accel_sizes(self):
         self.refused("your max_accel", accel=10500)
         self.refused("your max_accel", accel=50)
         self.refused("max_velocity", speed=600)
         self.refused("nozzle diameter", nozzle=3)
-        self.refused("nozzle diameter", nozzle=None)
+        # 0.44.1 (audit S3 C5): nothing typed takes the config's value
+        self.assertEqual(tp.check_request(request(nozzle=None), kinfo())["nozzle"], 0.4)
+        self.refused("nozzle diameter", k=kinfo(nozzle=None), nozzle=None)
         self.refused("filament diameter", filament=0.5)
         self.refused("layer height", layer_height=0.4)
         self.refused("line width", line_width=1.0)
@@ -487,8 +491,9 @@ class Options(unittest.TestCase):
         i = o["start"].index("MOTIONCAL_TOWER_BEGIN ACCEL=8000")
         self.assertEqual(o["start"][i - 2:i], ["G90", "M83"])
         self.assertEqual(o["start"][-1], tp.MARK_OBJECT)
-        self.assertEqual(o["end"], ["EXCLUDE_OBJECT_END NAME=" + tp.OBJECT_NAME,
-                                    "MOTIONCAL_TOWER_END HOLD=1", "PRINT_END",
+        # 0.44.1 (audit S3 C3): the object ends before the final lift
+        self.assertEqual(o["object_end"], ["EXCLUDE_OBJECT_END NAME=" + tp.OBJECT_NAME])
+        self.assertEqual(o["end"], ["MOTIONCAL_TOWER_END HOLD=1", "PRINT_END",
                                     "MOTIONCAL_TOWER_FINISH"])
         self.assertEqual(o["fan"], 0.5)                 # the material's fan, always
         # the reference band's "shaper off" starts with layer 2
@@ -526,7 +531,8 @@ class Options(unittest.TestCase):
         k = kinfo()
         s = tp.check_request(request(start=["G28", "M109 S{nozzle}", "{purge_line}"]), k)
         o = tp.gen_opts(s, k)
-        g = "\n".join(o["start"] + ["G1 X100 Y100 E1"] + o["end"]) + "\n"
+        g = "\n".join(o["start"] + ["G1 X100 Y100 E1"] + o["object_end"]
+                      + o["end"]) + "\n"
         out, notes = tp.finish_gcode(g, {"min_xy": [85, 85], "max_xy": [215, 215]}, s, k)
         self.assertNotIn(tp.MARK_PURGE, out)
         self.assertNotIn(tp.MARK_OBJECT, out)
@@ -1165,7 +1171,7 @@ class WayBack(unittest.TestCase):
         def run(cmd):
             seen.append(len(p.reactor.timers))
             real(cmd)
-        g.gcode.run_script_from_command = staticmethod(run)
+        g.gcode.run_script_from_command = run
         g.begin(Gcmd(ACCEL=6000))
         self.assertTrue(seen and all(n == 1 for n in seen))
 

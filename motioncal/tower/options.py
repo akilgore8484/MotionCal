@@ -34,10 +34,27 @@ _NUMBERS = {
 }
 _KNOWN = set(_NUMBERS) | {
     "bed", "nozzle", "filament", "line_width", "bands", "ticks", "start",
-    "end", "band_start", "after_first_layer", "z_max", "accel"}
+    "end", "band_start", "after_first_layer", "z_max", "accel",
+    "object_end"}
 
 
 MAX_BED = 10000.0            # mm; anything beyond is a mistake, not a bed
+# the generator's limits that depend on the nozzle, named so that the
+# service's own check (tower_print.check_request) uses the same (0.44.1)
+LAYER_PER_NOZZLE = 0.8       # layer height at most this part of the nozzle
+LINE_RATIO = (0.9, 1.75)     # line width as parts of the nozzle
+LINE_PER_LAYER = 1.1         # line width at least this many layer heights
+NOZZLE_RANGE = (0.2, 1.2)
+FILAMENT_RANGE = (1.0, 3.5)
+
+
+def limits():
+    """Every range check_request needs, from the tables above."""
+    return {"layer_height": _NUMBERS["layer_height"][1:3],
+            "speed": _NUMBERS["speed"][1:3],
+            "layer_per_nozzle": LAYER_PER_NOZZLE, "line_ratio": LINE_RATIO,
+            "line_per_layer": LINE_PER_LAYER, "nozzle": NOZZLE_RANGE,
+            "filament": FILAMENT_RANGE}
 
 
 def _cap(text):
@@ -125,18 +142,19 @@ def check(opts):
     if "bed" not in opts:
         raise TowerError("The tower print needs the bed size (bed).")
     o["bed"] = {"x": _span(opts["bed"], "x"), "y": _span(opts["bed"], "y")}
-    o["nozzle"] = _number(opts, "nozzle", "the nozzle diameter", 0.2, 1.2)
-    o["filament"] = _number(opts, "filament", "the filament diameter", 1., 3.5)
+    o["nozzle"] = _number(opts, "nozzle", "the nozzle diameter", *NOZZLE_RANGE)
+    o["filament"] = _number(opts, "filament", "the filament diameter",
+                            *FILAMENT_RANGE)
     for name, (default, lo, hi, what) in _NUMBERS.items():
         o[name] = _number(opts, name, what, lo, hi, default)
     nz = o["nozzle"]
-    if o["layer_height"] > 0.8 * nz + 1e-9:
+    if o["layer_height"] > LAYER_PER_NOZZLE * nz + 1e-9:
         raise TowerError("The layer height %g mm is too tall for a %g mm "
                          "nozzle (at most %g mm)."
-                         % (o["layer_height"], nz, round(0.8 * nz, 3)))
+                         % (o["layer_height"], nz, round(LAYER_PER_NOZZLE * nz, 3)))
     o["line_width"] = _number(opts, "line_width", "the line width",
-                              0.9 * nz, 1.75 * nz, 1.125 * nz)
-    if o["line_width"] < 1.1 * o["layer_height"]:
+                              LINE_RATIO[0] * nz, LINE_RATIO[1] * nz, 1.125 * nz)
+    if o["line_width"] < LINE_PER_LAYER * o["layer_height"]:
         raise TowerError("The line width %g mm is too narrow for a layer "
                          "height of %g mm."
                          % (o["line_width"], o["layer_height"]))
@@ -152,6 +170,10 @@ def check(opts):
     o["start"] = _lines(opts, "start")
     o["end"] = _lines(opts, "end")
     o["after_first_layer"] = _lines(opts, "after_first_layer")
+    # 0.44.1: written right after the last printed line, before the final
+    # retract and lift (EXCLUDE_OBJECT_END: an excluded object would drop
+    # the lift too, and the end lines would start at the top of the wall)
+    o["object_end"] = _lines(opts, "object_end")
     bs = opts.get("band_start")
     if bs is None:
         bs = [[] for _ in range(bands + 1)]

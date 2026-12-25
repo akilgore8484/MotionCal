@@ -662,18 +662,20 @@ class Check(unittest.TestCase):
 
     def test_a_homing_macro_that_changes_what_z_means(self):
         # [homing_override] with set_position_z and a lift: after it Klipper
-        # calls the toolhead's height 10, wherever it really is
+        # calls the toolhead's height 10, wherever it really is. 0.44.1: how
+        # far the nozzle is above the bed is then not known, so nothing more
+        # is moved (no travel back across the bed, no second homing)
         w = self.world()
         w.homing_sets_z = 10.
-        r = w.go()
-        self.assertEqual(r["verdict"], "none")
-        self.assertEqual(w.pos, [150., 120., 10.])       # back in X and Y only
-        # Z was moved once, for the lift: never "back down" by 20 mm from a
-        # height that is no longer the one the check knows
+        with self.assertRaises(Err) as cm:
+            w.go()
+        self.assertIn("homing moved Z", str(cm.exception))
+        self.assertEqual(w.scripts, ["G28 X Y"])
+        self.assertEqual(w.pos[:2], w.home)             # left where homing put it
         z_moves = [m for m in w.moves if m[0][2] != m[1][2]]
         self.assertEqual(z_moves, [((150., 120., 30.), (150., 120., 35.), 10.)])
-        self.assertTrue(any("also changed Z" in n and "not moved back down" in n
-                            for n in r["notes"]))
+        self.assertEqual(len(w.moves), 1)                # the lift, nothing after
+        self.assertEqual(steps.judge(w.meta["stepcheck"])["verdict"], "incomplete")
         # homing that lifts Z further (safe_z_home's z_hop) is left there too
         w = self.world()
         w.homing_z = 4.
@@ -686,12 +688,15 @@ class Check(unittest.TestCase):
         self.assertEqual(w.pos, [150., 120., 30.])
 
     def test_a_homing_that_leaves_z_unhomed(self):
+        # 0.44.1: Z not homed after homing X and Y: no travel back
         w = self.world()
         w.homing_unhomes_z = True
-        r = w.go()
-        self.assertEqual(r["verdict"], "none")
-        self.assertEqual(w.pos[:2], [150., 120.])
-        self.assertTrue(any("Z is not homed" in n for n in r["notes"]))
+        with self.assertRaises(Err) as cm:
+            w.go()
+        self.assertIn("Z is not homed after homing X and Y", str(cm.exception))
+        self.assertEqual(w.scripts, ["G28 X Y"])
+        self.assertEqual(w.pos[:2], w.home)
+        self.assertEqual(len(w.moves), 1)                # the lift only
 
     # ---- at the end of a print
     def test_end_of_print(self):

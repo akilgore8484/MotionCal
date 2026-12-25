@@ -17,6 +17,7 @@ error while the print is active: an error from a line of the print file ends
 the print, and a check must never cost a print. A refusal is a message.
 """
 import logging
+import math
 import os
 import re
 import time
@@ -34,6 +35,7 @@ TOLERANCE = 0.1                 # mm
 Z_HOP = 5.                      # mm
 Z_ROOM = 2.                     # mm kept below the top of Z when lifting
 Z_SPEED = 10.                   # mm/s (Klipper lowers it to max_z_velocity)
+MIN_LIFT = 1.                   # mm: the least lift with a print on the bed (0.44.1)
 SCATTER_PAST = 5                # earlier checks whose homing scatter counts
 CLEAR = 3.                      # "clearly larger": this many times the scatter
 SCAN_BYTES = 1 << 20            # of the print file after the command
@@ -434,61 +436,142 @@ def _file_left(ml):
 
 
 # ------------------------------------------------------------------ what homing does
-_Z_NAMES = ("PROBE", "Z_TILT", "QUAD_GANTRY", "MESH", "LEVEL", "SCREWS", "BEACON",
-            "CARTOGRAPHER", "TOUCH", "Z_OFFSET", "Z_ENDSTOP", "CALIBRATE",
-            "DOCK", "ATTACH")
+# 0.44.1 (MC-02): a line of the homing macro counts as harmless only when it
+# is one of these commands of Klipper or Kalico (none of them moves Z or
+# changes where Klipper takes Z to be), a move or homing that leaves Z alone,
+# or a macro whose lines are all harmless. Anything else (another plugin's
+# command, a macro that cannot be read) may move Z. Nothing is judged by its
+# name.
+_NO_Z = frozenset((
+    "G4|G17|G18|G19|G21|G90|G91|M73|M82|M83|M104|M105|M106|M107|M109|M114|"
+    "M115|M117|M118|M140|M190|M204|M220|M221|M400|SET_VELOCITY_LIMIT|"
+    "SET_TMC_CURRENT|SET_TMC_FIELD|INIT_TMC|DUMP_TMC|SAVE_GCODE_STATE|"
+    "RESPOND|SET_GCODE_VARIABLE|UPDATE_DELAYED_GCODE|SET_PIN|SET_LED|"
+    "SET_LED_TEMPLATE|SET_FAN_SPEED|SET_HEATER_TEMPERATURE|TEMPERATURE_WAIT|"
+    "SET_IDLE_TIMEOUT|SET_PRESSURE_ADVANCE|SET_INPUT_SHAPER|SET_RETRACTION|"
+    "GET_POSITION|QUERY_ENDSTOPS|QUERY_PROBE|STATUS|HELP|SET_DISPLAY_TEXT|"
+    "SET_DISPLAY_GROUP|SAVE_VARIABLE|SET_PRINT_STATS_INFO|CLEAR_PAUSE|"
+    "BED_MESH_CLEAR|BED_MESH_PROFILE|SET_SKEW|SKEW_PROFILE|"
+    "SET_FILAMENT_SENSOR|SET_EXTRUDER_ROTATION_DISTANCE|SET_GCODE_OFFSET|"
+    "SET_KINEMATIC_POSITION|RESTORE_GCODE_STATE|SET_STEPPER_ENABLE|"
+    "FORCE_MOVE|MANUAL_STEPPER|STEPPER_BUZZ").split("|"))
 _PARAM = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(\S*)")
+_RUNS = re.compile(r"([A-Z_]+)([^A-Z_]*)")
+_HOMING_CODE = re.compile(r"^G0*28(?:\.\d*)?$")
 
 
-def touches_z(lines, resolve, homing=("G28",), depth=0):
+def read_line(line):
+    """(command, {parameter: value}) of one line of G-code, read the way
+    Klipper reads it: a classic command (a letter and a number) takes its
+    parameters as runs of letters, so "G28 XZ" has the one parameter XZ and
+    "G28 X0Z0" has X and Z; other commands take NAME=value pairs."""
+    text = line.split(";", 1)[0].strip().upper()
+    text = re.sub(r"^N\d+\s*", "", text)
+    if not text:
+        return "", {}
+    runs = _RUNS.findall(text)
+    if not runs or not text.startswith(runs[0][0]):
+        return text.split()[0], {}
+    word, tail = runs[0]
+    if len(word) == 1 and tail[:1].isdigit():
+        return word + tail.strip(), {k: v.strip() for k, v in runs[1:]}
+    cmd = (word + tail).strip()
+    return cmd, {k.upper(): v for k, v in _PARAM.findall(text[len(word + tail):])}
+
+
+def _classic(cmd):
+    """"G1" for G1, G01 or G1.0; None for a command that is not classic."""
+    m = re.match(r"^([A-Z])0*(\d+)(?:\.0*)?$", cmd)
+    return (m.group(1) + m.group(2)) if m else None
+
+
+def _homes(cmd, homing):
+    return cmd in homing or bool(_HOMING_CODE.match(cmd))
+
+
+def _flag_on(v):
+    return str(v).strip() not in ("", "0")
+
+
+def touches_z(lines, resolve, homing=("G28",), depth=0, aliases=None,
+              on_home=None):
     """Why this G-code may move Z or change where Klipper thinks Z is ("" when
     nothing in it does). resolve(command, params) gives the lines of a macro,
-    None for a command that is not a macro."""
+    None for a command that is not a macro. aliases: {renamed command: the
+    command it was} (rename_existing). on_home(params, line): what a homing
+    line does besides homing (a [homing_override] it runs), "" for nothing."""
     if depth > 6:
         return "macros that call each other too deeply to follow"
-    for line in lines:
-        line = line.split(";", 1)[0].strip()
-        if not line:
+    aliases = aliases or {}
+    for raw in lines:
+        cmd, params = read_line(raw)
+        if not cmd:
             continue
-        cmd = line.split()[0].upper()
-        rest = line[len(cmd):]
-        m = _CLASSIC.match(line.upper())
-        code = (m.group(1) + m.group(2)) if m and not re.match(
-            r"^[A-Z_]{2,}", cmd) else None
-        if cmd in homing or cmd.split(".")[0] == "G28" or code == "G28":
-            axes = set(re.findall(r"\b([XYZ])", rest.upper()))
-            if "Z" in axes or not axes:
+        line = raw.split(";", 1)[0].strip()
+        base = aliases.get(cmd, cmd)
+        if _homes(cmd, homing) or _homes(base, homing):
+            # Klipper homes Z when Z is asked for, and every axis when none
+            # of X, Y and Z is (bare G28, G28 XZ)
+            asked = [a for a in "XYZ" if a in params]
+            if "Z" in asked or not asked:
                 return "it homes Z (%s)" % line
-            continue
-        if code in ("G0", "G1", "G2", "G3"):
-            if "Z" in dict(_WORD.findall(line.upper()[m.end():])):
-                return "it moves Z (%s)" % line
-            continue
-        params = {k.upper(): v for k, v in _PARAM.findall(rest)}
-        if cmd == "SET_KINEMATIC_POSITION":
-            if "Z" in params or not ("X" in params or "Y" in params):
-                return "it sets the Z position (%s)" % line
-            continue
-        if cmd == "RESTORE_GCODE_STATE":
-            if params.get("MOVE", "0") not in ("0", ""):
-                return "it moves back to a saved position (%s)" % line
-            continue
-        if cmd in ("FORCE_MOVE", "MANUAL_STEPPER", "STEPPER_BUZZ"):
-            if "z" in params.get("STEPPER", "z").lower():
-                return "it moves a Z motor (%s)" % line
-            continue
-        try:
-            inner = resolve(cmd, params)
-        except Exception as e:
-            return "the macro %s could not be read (%s)" % (cmd, e)
-        if inner is not None:
-            why = touches_z(inner, resolve, homing, depth + 1)
+            why = on_home(params, line) if on_home is not None else ""
             if why:
                 return why
             continue
-        if code is None and any(w in cmd for w in _Z_NAMES):
-            return "it runs %s, which may move Z" % cmd
+        if base == cmd:
+            try:
+                inner = resolve(cmd, params)
+            except Exception as e:
+                return "the macro %s could not be read (%s)" % (cmd, e)
+            if inner is not None:
+                why = touches_z(inner, resolve, homing, depth + 1, aliases, on_home)
+                if why:
+                    return why
+                continue
+        why = _builtin_z(_classic(base) or base, params, line)
+        if why:
+            return why
     return ""
+
+
+def _builtin_z(cmd, params, line):
+    """Why one command of Klipper's own may move Z ("" when it does not)."""
+    def has_z():
+        return any("Z" in k for k in params)
+    if cmd in ("G0", "G1", "G2", "G3"):
+        return "it moves Z (%s)" % line if has_z() else ""
+    if cmd == "G92":
+        return ("it changes where Klipper takes Z to be (%s)" % line
+                if has_z() or not params else "")
+    if cmd in ("M84", "M18"):
+        return "it switches the motors off, so Z is no longer homed (%s)" % line
+    if cmd == "SET_KINEMATIC_POSITION":
+        cleared = (params.get("CLEAR_HOMED") or params.get("CLEAR") or "").lower()
+        if "Z" in params or "z" in cleared or not ("X" in params or "Y" in params):
+            return "it sets the Z position (%s)" % line
+        return ""
+    if cmd == "SET_GCODE_OFFSET":
+        if ("Z" in params or "Z_ADJUST" in params) and _flag_on(params.get("MOVE", "0")):
+            return "it moves Z by a G-code offset (%s)" % line
+        return ""
+    if cmd == "RESTORE_GCODE_STATE":
+        if _flag_on(params.get("MOVE", "0")):
+            return "it moves back to a saved position (%s)" % line
+        return ""
+    if cmd in ("FORCE_MOVE", "MANUAL_STEPPER", "STEPPER_BUZZ"):
+        if "z" in params.get("STEPPER", "z").lower():
+            return "it moves a Z motor (%s)" % line
+        return ""
+    if cmd == "SET_STEPPER_ENABLE":
+        if "z" in params.get("STEPPER", "z").lower() and \
+                params.get("ENABLE", "0").strip() != "1":
+            return "it switches a Z motor off (%s)" % line
+        return ""
+    if cmd in _NO_Z:
+        return ""
+    return ("it runs %s, which is not a macro MotionCal can read, so it may "
+            "move Z" % cmd)
 
 
 def _quiet(*args, **kwargs):
@@ -517,38 +600,66 @@ def homing_plan(ml):
     try:
         for name, obj in printer.lookup_objects("gcode_macro"):
             parts = name.split(None, 1)
-            if len(parts) == 2 and hasattr(obj, "template"):
+            if len(parts) == 2:
                 macros[parts[1].upper()] = obj
     except Exception:
         macros = {}
     override = printer.lookup_object("homing_override", None)
-    names = ["G28"] + [str(getattr(m, "rename_existing", None) or "").upper()
-                       for m in macros.values()]
-    names = tuple(n for n in names if n)
+    # a renamed command is the command it was ([gcode_macro G28] with
+    # rename_existing: G28.1 -> G28.1 is Klipper's own G28)
+    aliases = {}
+    for name, m in macros.items():
+        old = str(getattr(m, "rename_existing", None) or "").strip().upper()
+        if old:
+            aliases[old] = name
+    homing = ("G28",)
+    o_axes = str(getattr(override, "axes", "XYZ") or "").upper() \
+        if override is not None else ""
 
     def resolve(cmd, params):
         m = macros.get(cmd)
         if m is None:
             return None
+        if not hasattr(m, "template"):
+            raise ValueError("MotionCal cannot see its lines")
         return _render(m.template, getattr(m, "variables", None), params)
+
+    inside = []
+
+    def override_z(params):
+        """Why [homing_override] may touch Z when it runs for these axes."""
+        start = list(getattr(override, "start_pos", None) or [None] * 3)
+        if len(start) > 2 and start[2] is not None:
+            return ("it sets the Z position before homing "
+                    "(set_position_z in [homing_override])")
+        inside.append(1)
+        try:
+            # inside the override every G28 is Klipper's own homing
+            return touches_z(_render(override.template, None, params), resolve,
+                             homing, 1, aliases, None)
+        finally:
+            inside.pop()
+
+    def on_home(params, line):
+        # a G28 reached through a renamed command runs [homing_override]
+        # when it asks for an axis the override is for. (A plain G28 met
+        # inside the G28 macro, or inside the override it runs, is refused by
+        # Klipper as a recursive macro call: no motion.)
+        if override is None or inside:
+            return ""
+        if not any(a in params for a in o_axes):
+            return ""
+        return override_z(params)
     asked = {"X": "", "Y": ""}
     out = {"macro": False, "z": ""}
     try:
         if "G28" in macros:
             out["macro"] = True
             lines = resolve("G28", asked)
-        elif override is not None and any(
-                a in str(getattr(override, "axes", "XYZ")).upper() for a in "XY"):
+            out["z"] = touches_z(lines, resolve, homing, 0, aliases, on_home)
+        elif override is not None and any(a in o_axes for a in "XY"):
             out["macro"] = True
-            start = list(getattr(override, "start_pos", None) or [None] * 3)
-            if len(start) > 2 and start[2] is not None:
-                out["z"] = ("it sets the Z position before homing "
-                            "(set_position_z in [homing_override])")
-                return out
-            lines = _render(override.template, None, asked)
-        else:
-            return out
-        out["z"] = touches_z(lines, resolve, names)
+            out["z"] = override_z(asked)
     except Exception as e:
         logging.exception("MotionCal: reading the homing macro failed")
         out["z"] = "MotionCal could not read what the homing macro does (%s)" % (e,)
@@ -631,7 +742,7 @@ def info(ml):
            "tolerance": TOLERANCE, "z_hop": Z_HOP, "sensorless": _sensorless(ml),
            "history": list(reversed(checks[-SHOWN:])), "stale": stale,
            "motors": {}, "homing_macro": False, "in_print_why": "",
-           "homing_z": ""}
+           "homing_z": "", "min_lift": MIN_LIFT}
     if why:
         return out
     try:
@@ -660,12 +771,87 @@ def _flag(gcmd, name):
 
 
 def _options(gcmd):
-    return {"tolerance": gcmd.get_float("TOLERANCE", TOLERANCE, minval=0.01, maxval=5.),
-            "z_hop": gcmd.get_float("Z_HOP", Z_HOP, minval=0., maxval=50.)}
+    out = {"tolerance": gcmd.get_float("TOLERANCE", TOLERANCE, minval=0.01, maxval=5.),
+           "z_hop": gcmd.get_float("Z_HOP", Z_HOP, minval=0., maxval=50.)}
+    for k, v in out.items():
+        # (0.44.1, R5-2: Klipper's get_float takes "nan" and its range checks
+        # let it through)
+        if not math.isfinite(v):
+            raise gcmd.error("MotionCal: %s=%s is not a usable number" % (k.upper(), v))
+    return out
+
+
+def _unusable(gcmd):
+    """Why a parameter of this line is not a usable number ("" = all fine):
+    nan or inf anywhere (TRAVEL_SPEED included). With IN_PRINT=1 the command
+    wrapper leaves this to the check, which answers with a message."""
+    from .. import incsave
+    bad = incsave.non_finite_param(gcmd)
+    return "%s=%s is not a usable number" % bad if bad else ""
 
 
 def _homed(ml):
     return ml._toolhead().get_status(ml._now())["homed_axes"]
+
+
+def _zmax(ml):
+    """The top of the Z axis (mm), None when it is not known."""
+    try:
+        v = ((ml.info or {}).get("axes") or {}).get("z", {}).get("max")
+        v = None if v is None else float(v)
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return v if v is not None and math.isfinite(v) else None
+
+
+def lift_plan(ml, z_hop, start_z, homed):
+    """How far the check lifts Z before homing X and Y: (lift in mm, why it
+    is less than z_hop, or "")."""
+    if "z" not in homed:
+        return 0., "Z is not homed"
+    zmax = _zmax(ml)
+    if zmax is None:
+        return 0., "the top of Z is not known"
+    lift = max(0., min(float(z_hop), zmax - Z_ROOM - float(start_z)))
+    if lift < 0.05:
+        lift = 0.
+    if lift < z_hop - 0.05:
+        return lift, "there is no more room below the top of Z"
+    return lift, ""
+
+
+def _bed_refusal(ml, gcmd):
+    """Why the check is not made with a print on the bed (IN_PRINT=1; "" =
+    go). 0.44.1 (MC-01): the nozzle is first lifted at least MIN_LIFT clear
+    of the print, so Z must be homed, its top known and the room there; and
+    homing X and Y must leave Z alone."""
+    opts = _options(gcmd)
+    homed = _homed(ml)
+    if "z" not in homed:
+        return ("Z is not homed, so MotionCal cannot lift the nozzle clear of "
+                "the print before homing X and Y. Put the line before anything "
+                "in the end G-code that switches the motors off")
+    zmax = _zmax(ml)
+    if zmax is None:
+        return ("the top of the Z axis is not known (position_max of "
+                "stepper_z), so MotionCal cannot tell how far it can lift the "
+                "nozzle clear of the print")
+    if opts["z_hop"] < MIN_LIFT:
+        return ("Z_HOP=%g is too small: with a print on the bed the check "
+                "first lifts the nozzle at least %g mm clear of it"
+                % (opts["z_hop"], MIN_LIFT))
+    z = float(ml._toolhead().get_position()[2])
+    lift, _ = lift_plan(ml, opts["z_hop"], z, homed)
+    if lift < MIN_LIFT:
+        return ("there is only %.1f mm of room above the nozzle (Z is at %.1f "
+                "mm, the top of Z at %.1f mm, and %g mm stay free below the "
+                "top), and with a print on the bed the check first lifts the "
+                "nozzle at least %g mm clear of it"
+                % (max(0., zmax - Z_ROOM - z), z, zmax, Z_ROOM, MIN_LIFT))
+    plan = homing_plan(ml)
+    if plan["z"]:
+        return _macro_why(plan["z"])
+    return ""
 
 
 def _print_refusal(ml, gcmd, state):
@@ -686,10 +872,7 @@ def _print_refusal(ml, gcmd, state):
     why = _file_left(ml)
     if why:
         return why
-    plan = homing_plan(ml)
-    if plan["z"]:
-        return _macro_why(plan["z"])
-    return ""
+    return _bed_refusal(ml, gcmd)
 
 
 def command(ml, gcmd):
@@ -707,6 +890,12 @@ def command(ml, gcmd):
             raise
         logging.exception("MotionCal: print state not read")
         state = "idle"
+    if in_print:
+        why = _unusable(gcmd)
+        if why:
+            ml._msg(gcmd, "lost-steps check not made: %s. Nothing was moved and "
+                    "the %s goes on." % (why, "print" if state != "idle" else "macro"))
+            return
     if state == "idle" and in_print:
         # 0.44.0 (finding 16): IN_PRINT=1 stands in an end macro, which may
         # run with no print active (by hand, after a cancel). The line must
@@ -752,15 +941,22 @@ def command(ml, gcmd):
 
 
 def _idle(ml, gcmd):
-    """No print active: like every test that moves (homed, CONFIRM=1)."""
+    """No print active: like every test that moves (homed, CONFIRM=1).
+    IN_PRINT=1 still means a print may be on the bed (an end macro run by
+    hand, or after a cancel): the same rules as during a print apply."""
     ml._need_info(gcmd)
     _options(gcmd)
     why = _cannot(ml)
     if why:
-        raise gcmd.error("MotionCal: " + why)
-    if ml.web.task is not None:
-        raise gcmd.error("MotionCal: refused while %s is running" % ml.web.task)
+        raise gcmd.error(why if why.startswith("MotionCal") else "MotionCal: " + why)
+    # (0.44.1: also refused when the command waited behind another test)
+    from .. import exp_stealth
+    exp_stealth.refuse_if_busy(ml, gcmd)
     if ml._guard(gcmd):
+        if _flag(gcmd, "IN_PRINT"):
+            why = _bed_refusal(ml, gcmd)
+            if why:
+                raise gcmd.error("MotionCal: %s. Nothing was moved" % why)
         ml._execute(gcmd, ["drivers", TEST])
 
 
@@ -780,26 +976,42 @@ def _travel(ml, xyz, speed):
     ml._toolhead().wait_moves()
 
 
+class _ZMoved(MechError):
+    """Z is not where the check left it, or no longer homed: how far the
+    nozzle is above the bed (and a print) is not known."""
+
+
+def _check_z(ml, top, after):
+    """Raise _ZMoved unless Z is homed and at least at `top`."""
+    homed = _homed(ml)
+    if "z" not in homed:
+        raise _ZMoved("Z is not homed after %s, so MotionCal does not know "
+                      "how far the nozzle is above the bed. The toolhead was "
+                      "left where it stands; home all axes (G28) before "
+                      "moving it" % after)
+    z = float(ml._toolhead().get_position()[2])
+    if z < top - 0.01:
+        raise _ZMoved("%s (it is at %.2f mm, the check had lifted it to %.2f "
+                      "mm). The toolhead was left where it stands" % (
+                          "homing moved Z" if after.startswith("homing") else
+                          "Z did not reach the height it was lifted to", z, top))
+    return z
+
+
 def _home_and_return(ml, start, top, in_print):
     """Home X and Y and come back above the starting point. Returns the Z
-    the toolhead is at afterwards."""
+    the toolhead is at afterwards. 0.44.1: when homing changed Z (lowered
+    it, or left it unhomed), nothing more is moved, with or without a print:
+    the travel back would cross the bed at a height nobody checked."""
     th = ml._toolhead()
     ml.gcode.run_script_from_command(HOMING)
     th.wait_moves()
     homed = _homed(ml)
     if not ("x" in homed and "y" in homed):
         raise MechError("X and Y are not homed after %s" % HOMING)
-    z = float(th.get_position()[2])
-    if in_print and ("z" not in homed or z < top - 0.01):
-        raise _ZMoved("homing moved Z (it is at %.2f mm, the check had lifted "
-                      "to %.2f mm). The toolhead was left where homing put it"
-                      % (z, top))
+    z = _check_z(ml, top, "homing X and Y")
     _travel(ml, [start[0], start[1], z], ml.travel_speed)
     return z
-
-
-class _ZMoved(MechError):
-    pass
 
 
 def run(ml, gcmd, run_dir, center, meta):
@@ -822,25 +1034,26 @@ def run(ml, gcmd, run_dir, center, meta):
                                   ][-SCATTER_PAST:] for a in "xy"},
            "state": "running"}
     meta[TEST] = raw
-    zmax = ((ml.info or {}).get("axes") or {}).get("z", {}).get("max")
-    lift = 0.
-    if "z" in homed and zmax is not None:
-        lift = max(0., min(opts["z_hop"], float(zmax) - Z_ROOM - start[2]))
-    if lift < 0.05:
-        lift = 0.
+    lift, short = lift_plan(ml, opts["z_hop"], start[2], homed)
+    if in_print and lift < MIN_LIFT:
+        # (refused before the run too; this is the last word before anything
+        # moves, with the position the toolhead really has now)
+        raw["state"], raw["why"] = "failed", (
+            "the nozzle could not be lifted at least %g mm clear of the print "
+            "(%s)" % (MIN_LIFT, short or "Z_HOP is too small"))
+        raise MechError("%s. Nothing was moved" % raw["why"])
     top = start[2] + lift
     raw["lift"] = round(lift, 3)
-    if lift < opts["z_hop"] - 0.05:
-        raw["notes"].append(
-            "Z was lifted by %.1f mm instead of %.1f mm: %s."
-            % (lift, opts["z_hop"], "Z is not homed" if "z" not in homed else
-               "there is no more room below the top of Z"))
+    if short:
+        raw["notes"].append("Z was lifted by %.1f mm instead of %.1f mm: %s."
+                            % (lift, opts["z_hop"], short))
     left_alone = False
     try:
         if lift:
             ml._msg(gcmd, "lost-steps check: lifting Z by %.1f mm, then homing "
                     "X and Y twice" % lift)
             _travel(ml, [start[0], start[1], top], Z_SPEED)
+            _check_z(ml, top, "the lift")
         th.wait_moves()
         raw["counts"].append(_counts(motors))
         for k in range(2):
@@ -857,12 +1070,14 @@ def run(ml, gcmd, run_dir, center, meta):
     except webapi.Stopped:
         raw["state"] = "stopped"
         raise
-    except _ZMoved as e:
-        left_alone = True
-        raw["state"], raw["why"] = "failed", str(e)
-        raise
     except Exception as e:
+        # 0.44.1: after a failure MotionCal moves nothing more of its own.
+        # Whatever went wrong (a failed home, Z changed, a move refused), the
+        # way back has not been checked.
+        left_alone = True
         raw["state"], raw["why"] = "failed", "%s" % (e,)
+        if not isinstance(e, _ZMoved):
+            raw["notes"].append(_left_note(ml))
         raise
     finally:
         if not left_alone:
@@ -872,40 +1087,51 @@ def run(ml, gcmd, run_dir, center, meta):
     return raw
 
 
+def _left_note(ml):
+    try:
+        homed = _homed(ml)
+    except Exception:
+        homed = ""
+    if not ("x" in homed and "y" in homed):
+        return ("X and Y are not homed, so the toolhead was not moved back. "
+                "Home the printer.")
+    return ("After the failure MotionCal moved nothing more: the toolhead was "
+            "left where it stopped.")
+
+
 def _put_back(ml, start, top, in_print, raw):
-    """Back to where the check began. During a print Z stays lifted: the
-    nozzle is not put back onto the print."""
+    """Back to where the check began, after a check that finished or was
+    stopped from the dashboard. During a print Z stays lifted: the nozzle is
+    not put back onto the print."""
     try:
         th = ml._toolhead()
         th.wait_moves()
         homed = _homed(ml)
         pos = [float(v) for v in th.get_position()[:3]]
-        if "x" in homed and "y" in homed:
-            if abs(pos[0] - start[0]) > 1e-6 or abs(pos[1] - start[1]) > 1e-6:
-                if in_print and pos[2] < top - 0.01:
-                    raw["notes"].append("The toolhead was not moved back: Z "
-                                        "is lower than the check had lifted it.")
-                    return
-                _travel(ml, [start[0], start[1], pos[2]], ml.travel_speed)
-        else:
+        if not ("x" in homed and "y" in homed):
             raw["notes"].append("X and Y are not homed, so the toolhead was "
                                 "not moved back. Home the printer.")
             return
+        if "z" not in homed or pos[2] < top - 0.01:
+            # (cannot happen after _home_and_return; kept as the last word
+            # before a travel across the bed)
+            raw["notes"].append("The toolhead was not moved back: Z is %s." % (
+                "not homed" if "z" not in homed else
+                "lower than the check had lifted it"))
+            return
+        if abs(pos[0] - start[0]) > 1e-6 or abs(pos[1] - start[1]) > 1e-6:
+            _travel(ml, [start[0], start[1], pos[2]], ml.travel_speed)
         if in_print:
             return
-        if "z" in homed:
-            if abs(pos[2] - top) > 0.01:
-                # homing moved Z, or changed what Klipper takes Z to be: the
-                # start height no longer means the same place
-                raw["notes"].append(
-                    "Homing X and Y also changed Z (it is at %.2f mm, the "
-                    "check had left it at %.2f mm), so Z was not moved back "
-                    "down." % (pos[2], top))
-            elif abs(pos[2] - start[2]) > 1e-6:
-                _travel(ml, [start[0], start[1], start[2]], Z_SPEED)
-        else:
-            raw["notes"].append("Z is not homed after homing X and Y, so Z "
-                                "was not moved back.")
+        if abs(pos[2] - top) > 0.01:
+            # homing moved Z up, or changed what Klipper takes Z to be: the
+            # start height no longer means the same place
+            raw["notes"].append(
+                "Homing X and Y also changed Z (it is at %.2f mm, the "
+                "check had left it at %.2f mm), so Z was not moved back "
+                "down." % (pos[2], top))
+        elif abs(pos[2] - start[2]) > 1e-6:
+            _travel(ml, [start[0], start[1], start[2]], Z_SPEED)
     except Exception as e:
         logging.exception("MotionCal: lost-steps check: moving back failed")
         raw["notes"].append("Moving back to the starting point failed (%s)." % (e,))

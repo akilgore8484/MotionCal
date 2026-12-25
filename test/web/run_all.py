@@ -104,6 +104,8 @@ UNITS = (
        U("mock2", [T("history_view")]),
        # 0.41.0: also the level rule, the sweep maps and the mounting tilt; writes its own runs into the copy
        U("mock3", [T("belts_view", args=("", "{data}"))]),
+       # 0.44.1: the dashboard's part of the point release (belt rating words, trends, recovery list, ...)
+       U("mock3", [T("d0441_view", args=("{data}",))]),
        # 0.41.0: the line about lost samples on the shaper and belt cards; writes its own run into the copy
        U("mock3", [T("capture_view", args=("{data}",))]),
        U("mock3", [T("run_files")]),

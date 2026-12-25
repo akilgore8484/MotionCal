@@ -78,6 +78,20 @@ FOOT = 0.15                      # mm the first layer's faces are drawn inward
 BED_EDGE = 15.0                  # mm kept free around the piece
 FACE_SPEED = 40.0                # mm/s, the lines whose faces are measured
 FILL_SPEED = 80.0                # mm/s, everything else above layer 1
+# 0.44.1: the tower's rule of thumb (tower/plan.py FLOW_HINT, mm3/s) for what
+# a standard hotend melts; only a warning is worded from it
+FLOW_HINT = 12.0
+FLOW_WORDS = ("The fill lines ask for %.0f mm3 of plastic per second (at %s "
+              "mm/s). That is more than many standard hotends melt (about %g "
+              "mm3/s); a hotend that cannot keep up leaves thin walls, which "
+              "spoil the measurement. A high-flow hotend handles it.")
+
+
+def square_flow(geo, vmax=None):
+    """mm3/s of the fastest printed lines (FILL_SPEED, held to max_velocity)."""
+    from ..tower.gcode import bead_area
+    speed = FILL_SPEED if not vmax else min(FILL_SPEED, float(vmax))
+    return bead_area(geo["line_width"], geo["layer_height"]) * speed
 PROFILE = "motioncal"            # the default name of the skew profile
 PROFILE_OK = re.compile(r"[A-Za-z0-9_.\-]{1,40}")    # used with fullmatch
 ACCEL = 3000.0                   # mm/s2, the most this print accelerates with
@@ -585,6 +599,8 @@ def build(geo, o):
             for p in dash[1:]:
                 wr.line(p, FACE_SPEED)
     top += geo["tick_layers"] * h
+    # 0.44.1 (audit S3 C3): the object ends before the retract and the lift
+    wr.raw(list(o.get("object_end") or []))
     wr.retract()
     up = top + 5.
     if o.get("z_max"):
@@ -689,7 +705,8 @@ def _setup(kinfo, settings, raw=None):
     out = {"file": FILE_NAME, "presets": shown["presets"], "last": shown.get("last"),
            "bed": bed, "has_bed": shown["has_bed"], "chamber": shown["chamber"],
            "nozzle": k.get("nozzle"), "filament": k.get("filament"),
-           "limits": lim, "gcode_dir": folder, "size_default": default,
+           "limits": dict(lim, **tp.temp_tops(lim)), "gcode_dir": folder,
+           "size_default": default,
            "size_max": most, "size_min": MIN_SIZE, "problems": problems,
            "exclude_object": bool(k.get("exclude_object")),
            "z_max": k.get("z_max")}
@@ -829,19 +846,26 @@ def make_file(kinfo, settings, req, version="", when=None, raw=None):
     head += ["G90", "M83", "MOTIONCAL_SQUARE_BEGIN" + (" KEEP=1" if check else "")]
     if has_obj:
         head.append("EXCLUDE_OBJECT_START NAME=%s" % OBJECT_NAME)
-    tail = (["EXCLUDE_OBJECT_END NAME=%s" % OBJECT_NAME] if has_obj else []) + [
-        "MOTIONCAL_SQUARE_END HOLD=1"] + list(end_f) + ["MOTIONCAL_TOWER_FINISH"]
+    tail = ["MOTIONCAL_SQUARE_END HOLD=1"] + list(end_f) + ["MOTIONCAL_TOWER_FINISH"]
     o = {"bed": bed, "filament": filament, "fan": fan / 100.,
          "first_speed": min(30., vmax), "travel_speed": min(150., vmax),
          "accel": lim.get("max_accel"),
          "corner_speed": lim.get("square_corner_velocity") or 5.,
-         "z_max": k.get("z_max"), "before": head, "after": tail}
+         "z_max": k.get("z_max"), "before": head, "after": tail,
+         "object_end": (["EXCLUDE_OBJECT_END NAME=%s" % OBJECT_NAME]
+                        if has_obj else [])}
     from ..tower.errors import TowerError
     try:
         text, summary = build(geo, o)
     except TowerError as e:
         raise tp.Refused(str(e).replace("tower", "square").rstrip("."))
     tp.check_footprint(summary, bed)
+    # 0.44.1 (audit S3 C6): the volumetric flow of the fastest lines, against
+    # the tower's rule of thumb for a standard hotend (a warning only)
+    flow = square_flow(geo, vmax)
+    summary["flow_mm3_s"] = round(flow, 2)
+    if flow > FLOW_HINT:
+        notes.append(FLOW_WORDS % (flow, _n(min(FILL_SPEED, vmax)), FLOW_HINT))
     if "MOTIONCAL_SQUARE_BEGIN" not in text or "MOTIONCAL_SQUARE_END" not in text:
         raise tp.Refused("the generated file lacks its begin or end line; "
                          "nothing was written")

@@ -451,6 +451,9 @@ def build_print(tris, o):
             factor = mid if i == lay["flat"] else 1.
             wr.line(pts[k], o["speed"], z=z0 + h * run / total, factor=factor)
     # ---- finish ---------------------------------------------------------
+    # 0.44.1 (audit S3 C3): the object ends before the retract and the lift,
+    # so that excluding it cannot drop them
+    wr.raw(o.get("object_end") or [])
     wr.retract()
     up = lay["top"] + END_LIFT
     if o["z_max"] is not None:

@@ -77,6 +77,28 @@ MAX_LINE = 200
 # Klipper's default when a config gives no damping ratio (shaper_defs.py)
 DEFAULT_DAMPING = 0.1
 CHAMBER_CEILING = 100.0     # only when the config names no chamber limit
+# 0.44.1 (audit S3 C2): a target at max_temp makes Klipper shut down as soon
+# as the reading passes it (heaters.py: the sensor's min/max check), which
+# ordinary overshoot does. Targets are held this many degrees below it.
+TEMP_MARGIN = 5.0
+# 0.44.1 (audit S3 C5): the nozzle and filament diameter must be the ones in
+# [extruder]; a typed value that differs by more than this is refused
+NOZZLE_SAME, FILAMENT_SAME = 0.005, 0.01
+
+
+def temp_tops(lim):
+    """The highest nozzle, bed and chamber temperature MotionCal writes:
+    max_temp less TEMP_MARGIN (None where the config gives no max_temp; the
+    chamber falls back to CHAMBER_CEILING). For the page's presets too."""
+    lim = lim or {}
+
+    def top(v):
+        return None if v is None else float(v) - TEMP_MARGIN
+    cmax = lim.get("chamber_max")
+    return {"nozzle_top": top(lim.get("nozzle_max")),
+            "bed_top": top(lim.get("bed_max")),
+            "chamber_top": top(cmax) if cmax is not None else CHAMBER_CEILING,
+            "temp_margin": TEMP_MARGIN}
 
 MARK_PURGE = "; MOTIONCAL_PURGE_LINE_HERE"
 MARK_DEFINE = "; MOTIONCAL_OBJECT_DEFINE_HERE"
@@ -570,6 +592,34 @@ def _num(v, what):
     return f
 
 
+def _same_as_config(typed, config, what, option, tol):
+    """The nozzle or filament diameter for the print: the config's value
+    ([extruder] `option`). A typed value that differs from it by more than
+    `tol` is refused with both named; nothing typed takes the config's. When
+    the config's value is not known, the typed one is used as before."""
+    cfg = None
+    if config is not None:
+        try:
+            cfg = float(config)
+        except (TypeError, ValueError):
+            cfg = None
+        if cfg is not None and not (math.isfinite(cfg) and cfg > 0):
+            cfg = None
+    if typed in (None, ""):
+        if cfg is None:
+            raise Refused("the %s is missing" % what)
+        return cfg
+    v = _num(typed, what)
+    if cfg is not None and abs(v - cfg) > tol:
+        raise Refused(
+            "the %s %s mm is not the one in your config ([extruder] %s: %s "
+            "mm). Klipper works out extrusion limits with the config's value, "
+            "so the print must use it. If the printer really has %s mm now, "
+            "change %s in printer.cfg first and restart Klipper"
+            % (what, _g(v), option, _g(cfg), _g(v), option))
+    return cfg if cfg is not None else v
+
+
 def _g(v):
     """A number for G-code: no exponent, no trailing zeros."""
     s = "%.4f" % float(v)
@@ -618,9 +668,14 @@ def check_temps(nozzle, bed, chamber, fan, info, wants_chamber):
     if nmax is None:
         raise Refused("the config gives no max_temp for the extruder, so "
                       "MotionCal will not write a nozzle temperature")
-    if nozzle > nmax:
-        raise Refused("nozzle %s C is above the extruder's max_temp of %s C "
-                      "in your config" % (_g(nozzle), _g(nmax)))
+    if nozzle > nmax - TEMP_MARGIN + 1e-9:
+        raise Refused("nozzle %s C is %s the extruder's max_temp of "
+                      "%s C in your config: Klipper shuts down when the measured "
+                      "temperature passes max_temp, and a heater overshoots its "
+                      "target a little. At most %s C (%s below max_temp)"
+                      % (_g(nozzle), "above" if nozzle > nmax else "too close to",
+                         _g(nmax), _g(nmax - TEMP_MARGIN),
+                         _g(TEMP_MARGIN)))
     if nmin is not None and nozzle < nmin:
         raise Refused("nozzle %s C is below min_extrude_temp (%s C): Klipper "
                       "would refuse to extrude" % (_g(nozzle), _g(nmin)))
@@ -630,19 +685,27 @@ def check_temps(nozzle, bed, chamber, fan, info, wants_chamber):
     if bed > 0 and bmax is None:
         raise Refused("the config has no [heater_bed], so the bed temperature "
                       "must be 0")
-    if bmax is not None and bed > bmax:
-        raise Refused("bed %s C is above the bed's max_temp of %s C in your "
-                      "config" % (_g(bed), _g(bmax)))
+    if bmax is not None and bed > 0 and bed > bmax - TEMP_MARGIN + 1e-9:
+        raise Refused("bed %s C is %s the bed's max_temp of %s C in "
+                      "your config: Klipper shuts down when the measured "
+                      "temperature passes max_temp, and a heater overshoots its "
+                      "target a little. At most %s C (%s below max_temp)"
+                      % (_g(bed), "above" if bed > bmax else "too close to",
+                         _g(bmax), _g(max(0., bmax - TEMP_MARGIN)),
+                         _g(TEMP_MARGIN)))
     if not 0 <= fan <= 100:
         raise Refused("the part fan is a percentage from 0 to 100")
     if wants_chamber:
         cmax = lim.get("chamber_max")
-        top = cmax if cmax is not None else CHAMBER_CEILING
-        if not 0 <= chamber <= top:
+        top = cmax - TEMP_MARGIN if cmax is not None else CHAMBER_CEILING
+        if not 0 <= chamber <= top + 1e-9:
             raise Refused("chamber %s C is outside 0 to %s C%s" % (
-                _g(chamber), _g(top),
-                "" if cmax is not None else " (the config names no chamber "
-                "limit; MotionCal stops at %s)" % _g(CHAMBER_CEILING)))
+                _g(chamber), _g(max(0., top)),
+                " (%s below the chamber's max_temp of %s C in your config: "
+                "Klipper shuts down when the measured temperature passes it)"
+                % (_g(TEMP_MARGIN), _g(cmax)) if cmax is not None else
+                " (the config names no chamber limit; MotionCal stops at %s)"
+                % _g(CHAMBER_CEILING)))
     return nozzle, bed, chamber, fan
 
 
@@ -667,21 +730,50 @@ def check_request(req, info):
     bands, notes = band_plan(picks.get("x"), picks.get("y"),
                              info.get("shaper_types") or (), info.get("shaper_now"),
                              info.get("shaper_max_damping"))
-    nozzle_d = _num(req.get("nozzle"), "nozzle diameter")
-    if not 0.2 <= nozzle_d <= 1.2:      # the generator's own limits
-        raise Refused("a nozzle diameter of %s mm is outside 0.2 to 1.2 mm" % _g(nozzle_d))
-    filament = _num(req.get("filament"), "filament diameter")
-    if not 1.0 <= filament <= 3.5:
-        raise Refused("a filament diameter of %s mm is outside 1.0 to 3.5 mm" % _g(filament))
+    # 0.44.1 (audit S3 C4): the same limits as the generator
+    # (tower/options.py), so that what passes here is never refused there
+    from .tower import options as gen
+    gl = gen.limits()
+    # 0.44.1 (audit S3 C5): the nozzle and filament diameter are the ones
+    # in [extruder]. Klipper checks extrusion against the config's
+    # filament_diameter, so a different typed value would over- or
+    # under-extrude without Klipper noticing. A different value is refused
+    # with the config's named (not silently replaced: the printer may have
+    # a new nozzle that printer.cfg does not know of yet).
+    nozzle_d = _same_as_config(req.get("nozzle"), info.get("nozzle"),
+                               "nozzle diameter", "nozzle_diameter",
+                               NOZZLE_SAME)
+    lo, hi = gl["nozzle"]
+    if not lo <= nozzle_d <= hi:      # the generator's own limits
+        raise Refused("a nozzle diameter of %s mm is outside %s to %s mm"
+                      % (_g(nozzle_d), _g(lo), _g(hi)))
+    filament = _same_as_config(req.get("filament"), info.get("filament"),
+                               "filament diameter", "filament_diameter",
+                               FILAMENT_SAME)
+    lo, hi = gl["filament"]
+    if not lo <= filament <= hi:
+        raise Refused("a filament diameter of %s mm is outside %s to %s mm"
+                      % (_g(filament), _g(lo), _g(hi)))
     layer = _num(req.get("layer_height") or DEFAULTS["layer_height"], "layer height")
-    if not 0.05 <= layer <= 0.8 * nozzle_d + 1e-9:
+    lo, hi = gl["layer_height"]
+    top = min(hi, gl["layer_per_nozzle"] * nozzle_d)
+    if not lo - 1e-9 <= layer <= top + 1e-9:
         raise Refused("a layer height of %s mm does not work with a %s mm "
-                      "nozzle (0.05 mm up to 80 %% of the nozzle)" % (_g(layer), _g(nozzle_d)))
+                      "nozzle (%s mm up to %s mm: at most %d %% of the nozzle "
+                      "and %s mm)" % (_g(layer), _g(nozzle_d), _g(lo), _g(top),
+                                      round(100 * gl["layer_per_nozzle"]),
+                                      _g(hi)))
     width = _num(req.get("line_width") or round(nozzle_d * DEFAULTS["line_ratio"], 3),
                  "line width")
-    if not 0.9 * nozzle_d - 1e-9 <= width <= 2.0 * nozzle_d + 1e-9:
+    r0, r1 = gl["line_ratio"]
+    if not r0 * nozzle_d - 1e-9 <= width <= r1 * nozzle_d + 1e-9:
         raise Refused("a line width of %s mm does not work with a %s mm nozzle "
-                      "(90 %% to 200 %% of the nozzle)" % (_g(width), _g(nozzle_d)))
+                      "(%d %% to %d %% of the nozzle)" % (
+                          _g(width), _g(nozzle_d), round(100 * r0), round(100 * r1)))
+    if width < gl["line_per_layer"] * layer - 1e-9:
+        raise Refused("a line width of %s mm is too narrow for a layer height "
+                      "of %s mm (at least %s times the layer height)"
+                      % (_g(width), _g(layer), _g(gl["line_per_layer"])))
     xsec = lim.get("max_extrude_cross_section")
     if xsec and width * layer > xsec:
         raise Refused("line width x layer height (%s mm2) is above the "
@@ -689,9 +781,12 @@ def check_request(req, info):
                       % (_g(width * layer), _g(xsec)))
     speed = _num(req.get("speed") or DEFAULTS["speed"], "wall speed")
     vmax = lim.get("max_velocity")
-    if speed < 10 or (vmax and speed > vmax):
-        raise Refused("a wall speed of %s mm/s is outside 10 to %s mm/s (your "
-                      "max_velocity)" % (_g(speed), _g(vmax or 0)))
+    s0, s1 = gl["speed"]
+    if speed < s0 or speed > s1 or (vmax and speed > vmax):
+        top = min(s1, vmax) if vmax else s1
+        raise Refused("a wall speed of %s mm/s is outside %s to %s mm/s%s" % (
+            _g(speed), _g(s0), _g(top),
+            " (your max_velocity)" if vmax and vmax < s1 else ""))
     amax = lim.get("max_accel")
     accel = req.get("accel")
     if accel in (None, ""):
@@ -821,10 +916,11 @@ def gen_opts(s, info):
     start += ["G90", "M83", "MOTIONCAL_TOWER_BEGIN ACCEL=%s" % _g(s["accel"])]
     if info.get("exclude_object"):
         start.append(MARK_OBJECT)
-    end = []
-    if info.get("exclude_object"):
-        end.append("EXCLUDE_OBJECT_END NAME=%s" % OBJECT_NAME)
-    end.append("MOTIONCAL_TOWER_END HOLD=1")
+    # 0.44.1 (audit S3 C3): EXCLUDE_OBJECT_END goes before the final retract
+    # and lift (object_end), not with the end lines after them
+    object_end = (["EXCLUDE_OBJECT_END NAME=%s" % OBJECT_NAME]
+                  if info.get("exclude_object") else [])
+    end = ["MOTIONCAL_TOWER_END HOLD=1"]
     end += list(s["end_filled"])
     end.append("MOTIONCAL_TOWER_FINISH")
     msg = bool(info.get("display_status"))
@@ -853,6 +949,7 @@ def gen_opts(s, info):
             "brim": DEFAULTS["brim"], "ref_height": REF_HEIGHT,
             "bands": len(s["bands"]), "ticks": True, "flow": 1.0,
             "fan": s["fan"] / 100.0, "start": start, "end": end,
+            "object_end": object_end,
             "band_start": band_start, "after_first_layer": after, **extra}
 
 
@@ -1183,7 +1280,10 @@ def setup_info(kinfo, settings, plan=None):
            "ref_height": REF_HEIGHT, "model_height": MODEL_HEIGHT,
            "model_xy": MODEL_XY, "nozzle": k.get("nozzle"),
            "filament": k.get("filament"), "bed": k.get("bed"),
-           "bed_note": k.get("bed_note") or "", "limits": lim,
+           "bed_note": k.get("bed_note") or "",
+           # 0.44.1: nozzle_top / bed_top / chamber_top / temp_margin, the
+           # highest temperatures the file may ask for (page presets follow)
+           "limits": dict(lim, **temp_tops(lim)),
            "shaper_types": k.get("shaper_types") or [],
            "shaper_now": k.get("shaper_now") or {},
            "gcode_dir": k.get("gcode_dir"), "exclude_object": bool(k.get("exclude_object")),

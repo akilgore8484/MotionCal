@@ -42,6 +42,10 @@ class Stop(unittest.TestCase):
             def get_step_dist(self):
                 return 0.01
 
+            def calc_position_from_coord(self, c):
+                # 0.44.1: the limits test reads the kinematics' gradients
+                return c[0] if self.n == "stepper_x" else c[1]
+
         class Kin:
             def get_steppers(self):
                 return [Stepper("stepper_x"), Stepper("stepper_y")]

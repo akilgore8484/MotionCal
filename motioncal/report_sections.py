@@ -9,6 +9,7 @@ correction off and on).
 from .report import chart, esc, fmt, table
 from . import shaper_pick
 from .analysis import vibrations as _vib
+from .analysis.hints import belt_hints_shown
 
 
 def _pct(x, nd=0):
@@ -600,19 +601,32 @@ def _belt_rating_html(r):
     if not rt:
         return ""
     out = ["<p class='sub'>%s</p>" % esc(rt.get("text") or "")]
+    if rt.get("from_stored"):
+        # 0.44.1: as the page says it, with what was read again and who
+        # worked it out
+        lacks = [str(x) for x in rt.get("stored_lacks") or []]
+        out.append("<p class='muted' data-rating-stored>Rated from the curves "
+                   "stored with this run%s%s.</p>" % (
+                       " (by MotionCal %s, rating rules version %s)" % (
+                           esc(rt["computed_by"]), esc(rt.get("version")))
+                       if rt.get("computed_by") else "",
+                       "; " + esc("; ".join(lacks)) if lacks else ""))
     rows = []
     for t in rt.get("terms") or []:
         v = t.get("value")
         val = "-" if v is None else ("%g %s" % (round(v, 2), t.get("unit") or "")).strip()
+        # 0.44.1: one decimal, as on the page and in the sum line
         eff = ("shown, not scored" if t.get("shown_only")
-               else "-%.0f" % -t["effect"] if t.get("effect") else "0")
+               else "-%.1f" % -t["effect"] if t.get("effect") else "0")
         rows.append([esc(t.get("label")), esc(val), esc(eff), esc(t.get("text"))])
     if rows:
         # the owner: users need the rating, not how it is made; the terms
         # stay available, folded away
         out.append("<details><summary>How this rating is worked out</summary>"
-                   "%s</details>" % table(["Term", "Value", "Points",
-                                           "What it says"], rows))
+                   "%s%s</details>" % (
+                       table(["Term", "Value", "Points", "What it says"], rows),
+                       "<p class='muted' data-rating-sum>%s</p>"
+                       % esc(rt["sum"]) if rt.get("sum") else ""))
     return "".join(out)
 
 
@@ -882,7 +896,8 @@ def sec_belts(res):
                        or "without a partner" in n):
                 continue        # the old score's remarks; the rating has its own
             p.append("<p class='warn'>%s</p>" % esc(n))
-        p.append(_hints(r.get("hints")))
+        # 0.44.1: beside a rating, the stored hints that follow it
+        p.append(_hints(belt_hints_shown(r)))
     return "".join(p)
 
 

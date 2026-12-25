@@ -5,6 +5,136 @@ MotionCal's README up to 0.40.2. For what MotionCal is and how to install it
 see [README.md](../README.md), [install.md](install.md) and
 [commands.md](commands.md).
 
+# MotionCal 0.44.1
+
+0.44.1 is a safety release. It closes every path found where MotionCal could
+keep moving after a fault or move where it should not, from an outside
+engineering review and from our own review of every part of MotionCal that
+moves the printer. Update from the update manager in Mainsail or Fluidd, then
+reload the dashboard page.
+
+## Safety
+
+* **Rail drag map stops at once on a possible stall.** Every stroke, the
+  warm-up stroke too, is checked before the next one is sent. A reading that
+  falls to zero, or suddenly to a small part of its level, stops the test:
+  no return to the middle, no next axis, every driver setting put back, X and
+  Y marked as not homed. The same when a driver setting cannot be put back or
+  Klipper shuts down. Until now a stall still led to a return move at travel
+  speed, and a stall in the warm-up stroke went unnoticed. A stroke counts
+  as checked only when every motor shows a usable level and its readings
+  cover the stroke; otherwise the test stops the same way (a dead reading
+  and a stall cannot be told apart).
+* **Rail drag map needs every motor of the axis read.** On CoreXY with one
+  driver that gives no load reading, the axis is refused before anything
+  moves. A StallGuard2 driver that reads zero is refused with "set
+  driver_SGT higher in printer.cfg" instead of being searched.
+* **Rail drag map strokes stay clear of the other axis.** On CoreXY (and
+  other printers where two motors share a move) a stroke is shortened where
+  needed so that, if one motor stood still for a whole stroke, the toolhead
+  would stay at least 10 mm inside the other axis. On CoreXZ the nozzle stays
+  at least 10 mm above Z 0, and the X test is refused when Z is too low.
+* **Lost-steps check in the end G-code** (`IN_PRINT=1`) runs only when Z is
+  homed, the top of Z is known and the nozzle can be lifted at least 1 mm.
+  Otherwise it says why, moves nothing and the print goes on. Near the top of
+  Z it used to home X and Y and travel back at print height across the print.
+  A homing macro that may move Z, or that calls a command MotionCal cannot
+  read into, also stops it. A bad number in its options gets a message too;
+  it never ends the print. Not for prints made one object after the other.
+* **Travel to a test point raises Z first** and lowers it only after the
+  move, so the nozzle never crosses the bed low on a printer that homes Z at
+  a corner without a Z hop.
+* **Z backlash checks where the probe lands.** A place where the probe (not
+  only the nozzle) would stand outside the bed mesh area is refused; the
+  default place puts the probe over the middle of the mesh. Unreadable probe
+  offsets are refused instead of taken as zero.
+* **Sensorless homing tune:** when no trial stopped at the end on the stall
+  signal (dead or stuck signal), there is no closing home any more: the axes
+  are marked as not homed and the message says what to check. Stop on a
+  Cartesian printer also marks the axis as not homed. MotionCal never
+  switches the motors off to clear the homed state (a gantry could sink).
+* **Limits test** homes again often enough that, even if every stroke one
+  way lost all its steps, the carriage stays at least 5 mm inside the travel
+  on every axis, including the sideways drift on CoreXY when one motor loses
+  steps, and never below Z 0. If a stroke cannot be shown to fit, the test is
+  refused before moving. On a 300 mm axis it homes about every 3 strokes, so
+  the test takes longer.
+* **StealthChop test** makes no move after a fault (a setting not put back,
+  an error, a shutdown); it says where the toolhead was left.
+* **Driver values Klipper would refuse are never applied or saved:** the
+  TMC2660 limit on HSTRT plus HEND, and TOFF 1 with a too short blank time.
+  Chopper fields are written in an order that never breaks the chip's limit
+  in between.
+* **A test command typed while another test runs is refused**, also when
+  Klipper held it back until that test (or a long command such as an
+  analysis) ended; it used to start minutes later. Dashboard buttons are not
+  affected.
+  `MOTIONCAL_COLLECT` and the dashboard run several measurements in one go; a macro of your own that runs several MotionCal tests one after the other needs `G4 P2500` and `M400` between them.
+* **Shaper tower and square print:** a nozzle or bed temperature within 5 °C
+  of max_temp is refused (Klipper shuts down when the reading passes it); a
+  nozzle or filament diameter that differs from printer.cfg is refused; the
+  final lift comes after the object ends, so excluding the object keeps it.
+* After a test that ends in a sweep, Klipper's G-code position is brought up
+  to date, so the next relative jog lands where it should.
+
+## Waiting list
+
+* A value Discard cannot put back stays listed as still in use, and Save is
+  refused until it is back (press Discard again, or restart Klipper). The
+  same for a driver tune or an apply that could not put a setting back: the
+  test stops and the setting is listed.
+* Save compares every waiting value with what the printer runs now. When
+  they differ (a value tried after it was queued), both are shown and Save
+  waits for your choice.
+* With TMC autotune switched off, a value that was only tried is never
+  saved as part of the driver settings.
+* A refused StealthChop, homing or extruder apply puts back what it had
+  already written.
+* StealthChop values are refused while PWM autoscale is off (pwm_ofs would
+  then set the standstill current directly).
+
+## Rail drag map results
+
+* A tight spot on one motor alone is found and named with that motor; both
+  motor lines are drawn on the chart.
+* Narrow tight spots (a few mm wide) that the 10 mm steps used to average
+  away are found when they repeat.
+* High one way and smaller but clear the other way now reads as both ways
+  with the weaker side named; it used to read "even".
+* When the run could only see large changes, the result says "nothing found
+  above N %" and that smaller changes cannot be seen, never "even, nothing to
+  do". A slow drift between passes no longer raises that limit.
+* The result says how finely the travel was read.
+* With 1 or 2 passes nothing is confirmed: what is seen is reported as "not
+  confirmed, run 3 or more passes". Checks per motor and for narrow spots
+  need 3 passes.
+* The help gives the real default current cut (0 % on TMC2209/2226 and
+  TMC2240 in StealthChop, 25 % on the others).
+
+## Belts
+
+No rating changes.
+
+* At rating 100 the sentence says the belts match; a cause is named only
+  when it costs at least half a point. The breakdown adds up to the number.
+* A gap that cost little says why (small peaks, the end of the sweep,
+  reading uncertainty) instead of calling it small.
+* Tips and hints no longer give tension advice that contradicts the rating.
+* Repeat runs are paired by their own numbers; a missing partner is named,
+  and with no complete pair there is no rating.
+* The largest change of a single peak between runs is shown.
+* Trends follow the same main peak as the rating and start a new line when
+  the main resonance changes (not when a retension moves every peak
+  together).
+* A rating worked out from stored curves says so in the report and console,
+  with the version that worked it out.
+
+## Smaller fixes
+
+* The ⓘ on the Overview's Phase correction card sits in its heading again.
+* Sensor connections are always closed when a later sensor fails to start.
+* A temperature above max_temp is called "above", not "too close to".
+
 # MotionCal 0.44.0
 
 0.44.0 fixes everything a full code review of 0.43.1 found, and changes the

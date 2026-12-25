@@ -255,7 +255,10 @@ class OneNumber(unittest.TestCase):
                     self.assertIn(r["verdict"], ("Check tension", "Check the belts"))
                 else:
                     self.assertEqual(r["verdict"], want, r["score"])
-                self.assertTrue(r["sum"].endswith("= %d" % r["score"]))
+                # 0.44.1: "= 96" or "= 96.2, rounded to 96"
+                self.assertTrue(r["sum"].endswith("= %d" % r["score"])
+                                or r["sum"].endswith(", rounded to %d"
+                                                     % r["score"]), r["sum"])
                 seen.add(r["score"])
         for edge in (85, 84, 70, 69, 55, 54):
             self.assertIn(edge, seen)

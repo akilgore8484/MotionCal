@@ -38,6 +38,11 @@ async def main():
             secs = await pg.evaluate("""s=>[...document.querySelectorAll(s+' h2.sec')]
                 .filter(h=>!h.querySelector('.hbtn')).map(h=>h.textContent.trim().slice(0,40))""", sec)
             check(secs == [], tab + ": every section heading has an ⓘ %s" % (secs or ""))
+            # 0.44.1: no card's ⓘ stands on a line of its own above the card's heading (the Phase correction card
+            # on the Overview had it there since 0.44.0, because its heading sits inside a part of the card)
+            alone = await pg.evaluate("""s=>[...document.querySelectorAll(s+' .card')]
+                .filter(c=>c.querySelector(':scope > .hbtn')&&c.querySelector('h2')).map(c=>c.id||c.dataset.help)""", sec)
+            check(alone == [], tab + ": every card's ⓘ sits in its heading %s" % (alone or ""))
             n = await pg.locator(sec + " .hbtn").count()
             # open the tab's own help and every card's help, check each says something
             await pg.click(sec + " > .tabhelp .hbtn")
@@ -84,6 +89,29 @@ async def main():
         await pg.click('#st .helpbox .hx')
         await pg.wait_for_timeout(1500)
         check(await pg.locator('#st .helpbox').count() == 0, "× closes it for good")
+        # 0.44.1: the Phase correction card: the ⓘ is in its heading (on the same line), the panel opens under the
+        # heading, and both come back when the card's part with the heading is drawn anew
+        await pg.click("nav button[data-tab=overview]")
+        await pg.wait_for_timeout(1200)
+        mot = await pg.evaluate("""()=>{const c=document.getElementById('motors'),h=c.querySelector('h2'),b=h&&h.querySelector('.hbtn[data-hkey="motors"]');
+            if(!b)return null;const rb=b.getBoundingClientRect(),rh=h.getBoundingClientRect();
+            return {front:c.querySelectorAll(':scope > .hbtn').length,inHead:rb.top>=rh.top-1&&rb.bottom<=rh.bottom+1,heading:h.textContent}}""")
+        check(bool(mot) and mot["front"] == 0 and mot["inHead"] and mot["heading"].startswith("Phase correction"),
+              "Phase correction: the ⓘ sits in the heading, not on a line above it %s" % mot)
+        await pg.evaluate("()=>{const b=document.querySelector('#motors .hbtn[data-hkey=\"motors\"]');if(b)b.click()}")
+        await pg.wait_for_timeout(300)
+        nxt = await pg.evaluate("()=>{const h=document.querySelector('#motors h2');const n=h&&h.nextElementSibling;return n?n.dataset.helpbox||n.className:null}")
+        check(nxt == "motors", "Phase correction: the panel opens right under the heading (%s)" % nxt)
+        await pg.evaluate("()=>{const m=document.getElementById('motMain');m.dataset.sig='';renderMotors();}")
+        await pg.wait_for_timeout(600)
+        again = await pg.evaluate("""()=>[document.querySelectorAll('#motors h2 .hbtn[data-hkey="motors"]').length,
+            document.querySelectorAll('#motors .helpbox[data-helpbox="motors"]').length,document.querySelectorAll('#motors > .hbtn').length]""")
+        check(again == [1, 1, 0], "Phase correction: button and open panel come back once after the heading is drawn anew %s" % again)
+        if SHOTS:
+            await pg.locator("#motors").screenshot(path="%s/help-motors.png" % SHOTS)
+        await pg.evaluate("()=>{const b=document.querySelector('#motors .hbtn[data-hkey=\"motors\"]');if(b)b.click()}")
+        await pg.wait_for_timeout(300)
+        check(await pg.locator('#motors .helpbox').count() == 0, "Phase correction: the ⓘ closes its panel again")
         # every test dialog: About this test, and an ⓘ on each option that opens text
         acts = await pg.evaluate("[...document.querySelectorAll('[data-act]')].map(b=>b.dataset.act)")
         for a in acts:

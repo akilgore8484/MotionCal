@@ -684,7 +684,8 @@ class Set(Base):
         self.assertEqual(self.pending(), [])
 
     def test_after_a_measured_tune_the_first_before_is_kept(self):
-        self.ml.cmd_MOTIONCAL_DRIVER_APPLY(Gcmd(stepper="stepper_x", toff=1, hstrt=4,
+        # (0.44.1: toff 4, as toff 1 with this driver's tbl 1 is now refused)
+        self.ml.cmd_MOTIONCAL_DRIVER_APPLY(Gcmd(stepper="stepper_x", toff=4, hstrt=4,
                                                 hend=3, queue=1, autotune_off=1))
         self.assertEqual(self.pending()[0]["before"], {"toff": 1, "hstrt": 7, "hend": 7})
         dr.cmd_set(self.ml, Gcmd(stepper="stepper_x", confirm=1, queue=1,
@@ -693,8 +694,9 @@ class Set(Base):
         self.assertEqual(len(p), 1)
         self.assertEqual(p[0]["before"], {"toff": 1, "hstrt": 7, "hend": 7,
                                           "semin": 2})
-        # 0.44.0 (finding 26): both changes are kept, the newer toff wins
-        self.assertEqual(p[0]["tuned"], {"toff": 3, "hstrt": 4, "hend": 3,
+        # 0.44.0 (finding 26): both changes are kept (0.44.1: with toff 4 the
+        # proposal leaves toff alone, so the applied toff stays)
+        self.assertEqual(p[0]["tuned"], {"toff": 4, "hstrt": 4, "hend": 3,
                                          "semin": 0})
 
     def test_included_file_blocks_a_save(self):

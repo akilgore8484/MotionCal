@@ -37,8 +37,8 @@ if _PKG not in sys.path:
 
 import numpy as np  # noqa: E402
 
-from motioncal import (__version__, cfgsave, discovery, kinematics, memory,  # noqa: E402
-                       motion, runs, sensors, shaper_save)
+from motioncal import (__version__, cfgsave, discovery, drivercalc,  # noqa: E402
+                       kinematics, memory, motion, runs, sensors, shaper_save)
 from motioncal.phase import outcomes  # noqa: E402
 from motioncal.analysis import survey  # noqa: E402
 
@@ -551,6 +551,11 @@ class MotionCal:
                 self._msg(gcmd, "in use now and waiting to be saved")
             else:
                 self._msg(gcmd, "applied until the next restart (not saved)")
+                for ax, (t, f, d) in picks.items():
+                    self._pending_superseded(
+                        gcmd, "shaper:" + ax, lambda q, t=t, f=f, d=d: (
+                            self._shaper_text(q.get("pick")),
+                            self._shaper_text([t, f, d])), ax + " input shaper")
             return
         self._shaper_cfg_set(picks)
         rec = shaper_save.finish(self.data_dir, rec, shaper_save.SAVING, now=now)
@@ -895,41 +900,152 @@ class MotionCal:
                                  "with toff), so a new toff can only be saved, not "
                                  "tried until restart" % name)
         try:
-            for f in live_fields:
+            for f in self._write_order(live_fields, tuned, before):
                 self.gcode.run_script_from_command(
                     "SET_TMC_FIELD STEPPER=%s FIELD=%s VALUE=%d" % (name, f, tuned[f]))
         except Exception as e:
-            self._driver_put_back(name, before, live_fields)
-            raise ValueError("Klipper refused the setting for %s: %s" % (name, e))
+            left = self._driver_put_back(name, before, live_fields)
+            raise ValueError("Klipper refused the setting for %s: %s%s" % (
+                name, e, ("." + left) if left else ""))
         now = self._live_driver(fields, sec_settings)
         bad = ["%s: asked for %d, the driver has %s" % (f, tuned[f], now.get(f))
                for f in live_fields if now.get(f) != tuned[f]]
         if bad:
-            self._driver_put_back(name, before, live_fields)
-            raise ValueError("the %s driver did not take the setting (%s)"
-                             % (name, "; ".join(bad)))
+            left = self._driver_put_back(name, before, live_fields)
+            raise ValueError("the %s driver did not take the setting (%s)%s"
+                             % (name, "; ".join(bad), ("." + left) if left else ""))
+        # (R2-2) what was tried, and the driver as it stands when queued
+        if will_save:
+            self._driver_queued(name, now, live_fields)
+        else:
+            self._driver_tried(name, before, live_fields)
         return section, {f: before.get(f) for f in tuned}, now
+
+    @staticmethod
+    def _field_now(fields, f):
+        """A driver field as Klipper holds it, None when it has none."""
+        try:
+            if fields.lookup_register(f, None) is None:
+                return None
+            return int(fields.get_field(f))
+        except Exception:
+            return None
+
+    @staticmethod
+    def _write_order(fields, want, now):
+        """0.44.1 (S1 4): the order to write driver fields one at a time in,
+        so that hstrt + hend never goes above both the old and the new sum in
+        between (a TMC limit). The chopper fields follow exp_tests.write_order
+        (helper E's rule: of hstrt/hend the one going down first); other
+        fields keep their places."""
+        from motioncal import exp_tests
+        out = list(fields)
+        if "hstrt" not in out or "hend" not in out:
+            return out
+        known = {}
+        for f, v in (now or {}).items():
+            try:
+                known[f] = int(v)
+            except (TypeError, ValueError):
+                pass
+        pair = [f for f in exp_tests.write_order(known, want) if f in ("hstrt", "hend")]
+        slots = [k for k, f in enumerate(out) if f in ("hstrt", "hend")]
+        for k, f in zip(slots, pair):
+            out[k] = f
+        return out
+
+    def _fields_now(self, name, fields):
+        """{field: value} as Klipper holds it for this driver ({} if unread)."""
+        try:
+            _, obj = self._driver_of(name)
+        except Exception:
+            return {}
+        out = {}
+        for f in fields:
+            v = self._field_now(obj, f)
+            if v is not None:
+                out[f] = v
+        return out
 
     def _driver_put_back(self, name, before, fields):
         """0.44.0 (K "also noticed"): after a refused or failed setting, the
         fields of `name` go back to what they were (best effort, logged), so
-        "NOT changed" is true."""
-        for f in fields:
+        "NOT changed" is true. 0.44.1: every field is tried; one that could
+        not be put back is kept with the failed put-backs (Save refuses,
+        Discard tries again, the dashboard shows it). Returns "" or a
+        sentence that says what is still changed."""
+        failed, reasons = {}, []
+        todo = [f for f in fields if (before or {}).get(f) is not None]
+        for f in self._write_order(todo, before, self._fields_now(name, todo)):
             v = (before or {}).get(f)
             if v is None or (f == "toff" and not self.has_enable_pin(name)):
                 continue
             try:
                 self.gcode.run_script_from_command(
                     "SET_TMC_FIELD STEPPER=%s FIELD=%s VALUE=%d" % (name, f, int(v)))
-            except Exception:
+            except Exception as e:
                 logging.exception("MotionCal: putting back %s %s failed", name, f)
+                failed[f] = v
+                reasons.append("%s (%s)" % (f, e))
+        if not failed:
+            return ""
+        reason = "could not put back %s" % ", ".join(reasons)
+        try:
+            self._note_undo_failed({"key": "driver:" + name, "kind": "driver",
+                                    "stepper": name, "tuned": dict(failed),
+                                    "before": dict(failed)}, reason)
+        except Exception:
+            logging.exception("MotionCal: noting a failed put-back failed")
+        return (" %s: %s. So the driver is NOT as it was; Save is refused until it "
+                "is: press Discard to try again, or restart Klipper"
+                % (name, reason))
 
-    def _driver_commit(self, name, tuned, hits):
+    def _note_undo_failed(self, item, reason):
+        """Keep a change that could not be put back (0.44.1, MC-04). R2-3: one
+        record per setting; a second failure on the same one is merged into
+        it, and of each field the oldest value (the one to go back to) wins."""
+        lst = getattr(self, "_undo_failed", None)
+        if lst is None:
+            lst = self._undo_failed = []
+        key = item.get("key")
+        old = next((e for e in lst if e.get("key") == key), None)
+        item = dict(item)
+        if old is not None and item.get("kind") == "driver":
+            ob, nb = old["item"].get("before") or {}, item.get("before") or {}
+            before = dict(nb)
+            before.update(ob)
+            tuned = dict(item.get("tuned") or {})
+            tuned.update(old["item"].get("tuned") or {})
+            item["before"], item["tuned"] = before, tuned
+            if old.get("reason") and old["reason"] not in reason:
+                reason = "%s; %s" % (old["reason"], reason)
+        elif old is not None:
+            item = dict(old["item"])        # the first value to go back to
+            reason = "%s; %s" % (old.get("reason"), reason)
+        if item.get("kind") == "driver":
+            item["title"] = "%s driver %s" % (item.get("stepper"),
+                                              ", ".join(sorted(item.get("before") or {})))
+        lst[:] = [e for e in lst if e.get("key") != key]
+        lst.append({"key": key, "kind": item.get("kind"),
+                    "title": item.get("title") or key, "before": item.get("before"),
+                    "reason": reason, "time": time.time(), "item": item})
+        self._pending_cache = None
+
+    def _driver_commit(self, name, tuned, hits, keep=False):
         """Queue a driver's values for SAVE_CONFIG; with hits, switch its
-        autotune section off first. Returns (section, want, backup or None)."""
+        autotune section off first. Returns (section, want, backup or None).
+        0.44.1 (R2-2): with hits the other fields are saved as they were
+        before any try (refused when a try changed them, unless keep)."""
         section, fields = self._driver_of(name)
         sec_settings = self._settings_now().get(section.lower()) or {}
         live = self._live_driver(fields, sec_settings)
+        if hits:
+            why = self._autotune_stale({"kind": "driver", "autotune_off": True,
+                                        "stepper": name, "tuned": tuned})
+            if why and not keep:
+                raise ValueError("%s: %s. Restart Klipper to undo the tries (or put "
+                                 "them back by hand), then save again" % (name, why[0]))
+            live = dict(live, **self._autotune_base(name, tuned))
         if hits and "toff" not in tuned and not live.get("toff", 1) \
                 and not self.has_enable_pin(name):
             # 0.44.0 (finding 28): Klipper switches this driver with toff, so
@@ -1046,7 +1162,14 @@ class MotionCal:
                 raise ValueError("give STEPPER=")
             cfgsave.check_chopper(tuned["toff"], tuned["hstrt"], tuned["hend"])
             for name in names:
-                self._driver_of(name)
+                section, fields = self._driver_of(name)
+                # 0.44.1 (helper E): the datasheet's and Klipper's start-up
+                # rules for this driver (TMC2660 sum, toff 1 with a short tbl)
+                why = drivercalc.chopper_problem(
+                    section.split()[0], tuned["toff"], tuned["hstrt"], tuned["hend"],
+                    self._field_now(fields, "tbl"), self._field_now(fields, "chm"))
+                if why:
+                    raise ValueError("%s: %s" % (name, why))
                 plans[name] = self._driver_precheck(name, tuned, save or queue, at_off)
         except ValueError as e:
             raise gcmd.error("MotionCal: %s; nothing changed" % e)
@@ -1056,11 +1179,11 @@ class MotionCal:
         rec = cfgsave.begin(self.data_dir, "driver", gcmd.get("REQ", ""), {},
                             save, title, notes if save else [])
 
-        def fail(message):
+        def fail(message, head=None):
             cfgsave.finish(self.data_dir, rec, cfgsave.FAILED, (), message)
             self._cfg_cache = None
-            return gcmd.error("MotionCal: driver settings NOT %s. %s" % (
-                "saved" if save else "changed", message))
+            return gcmd.error("MotionCal: %s. %s" % (head or "driver settings NOT %s" % (
+                "saved" if save else "changed"), message))
 
         now, before = {}, {}
         try:
@@ -1069,10 +1192,24 @@ class MotionCal:
                 now[section] = {"driver_" + f: live.get(f) for f in cfgsave.CHOPPER}
         except ValueError as e:
             # the motors set before the one that failed go back too
+            left = ""
             for done, b in before.items():
-                self._driver_put_back(done, b, list(tuned))
-            raise fail("%s." % (str(e)[:1].upper() + str(e)[1:]))
-        self._msg(gcmd, "%s now (read back from the driver)" % title)
+                left += self._driver_put_back(done, b, list(tuned))
+            text = str(e)[:1].upper() + str(e)[1:]
+            head = None
+            if left or "NOT as it was" in text:
+                # (R2-7) a refused change whose undo failed too: not "NOT changed"
+                head = ("driver settings NOT set as asked, and NOT all put back "
+                        "as they were")
+            raise fail("%s.%s" % (text, ("" if not left else left + ".")), head)
+        self._msg(gcmd, "%s now (as Klipper last sent it to the driver)" % title)
+        for name in names:
+            if (save or queue) and not self.has_enable_pin(name):
+                # (R2-7) toff is this driver's on/off switch: it is not
+                # written now, only saved (a try may only keep the same toff)
+                self._msg(gcmd, "%s: toff %d is saved only and applies after the "
+                          "restart (Klipper switches this driver with toff, so it is "
+                          "not changed while running)" % (name, tuned["toff"]))
         if not save:
             if queue:
                 for name in names:
@@ -1086,6 +1223,11 @@ class MotionCal:
             self._cfg_cache = None
             self._msg(gcmd, "in use now and waiting to be saved" if queue
                       else "applied until the next restart (not saved)")
+            if not queue:
+                for name in names:
+                    self._pending_superseded(
+                        gcmd, "driver:" + name,
+                        lambda q: self._driver_stale(q, tuned), name + " driver")
             return
         want, backups = {}, []
         try:
@@ -1189,6 +1331,10 @@ class MotionCal:
             self._cfg_cache = None
             self._msg(gcmd, "in use now and waiting to be saved" if queue
                       else "applied until the next restart (not saved)")
+            if not queue:
+                self._pending_superseded(gcmd, "limits", lambda q: (
+                    "%d mm/s^2" % int(q.get("accel") or 0), "%d mm/s^2" % accel),
+                    "max_accel")
             return
         self.inc.cfg.set("printer", "max_accel", str(accel))
         cfgsave.finish(self.data_dir, rec, cfgsave.SAVING)
@@ -1202,14 +1348,246 @@ class MotionCal:
 
     # -- one save for everything that is waiting ---------------------------------
     def cfg_pending(self):
-        """Changes in use now that wait to be saved (cached 1 s)."""
+        """Changes in use now that wait to be saved (cached 1 s). 0.44.1: an
+        item that a temporary change has since replaced in the printer carries
+        "live_differs" ({"queued", "live"}); a change that Discard could not
+        put back follows as kind "undo_failed" (MC-04), with "failed_kind",
+        "reason" and "before"."""
         now = time.monotonic()
         c = getattr(self, "_pending_cache", None)
         if c is None or now - c[0] > 1.:
-            items = [{"key": i.get("key"), "kind": i.get("kind"), "title": i.get("title")}
-                     for i in cfgsave.pending_load(self.data_dir)]
+            items = []
+            waiting = cfgsave.pending_load(self.data_dir)
+            stale = {}
+            if getattr(self.web, "task", None) is None:
+                # (R2-1) compared with the printer; not while a test runs, as
+                # tests change driver values and limits for a while
+                try:
+                    stale = {i.get("key"): i["live_differs"]
+                             for i in self._stale_items(waiting)}
+                except Exception:
+                    logging.exception("MotionCal: comparing the waiting list failed")
+            else:
+                stale = {i.get("key"): i["live_differs"] for i in waiting
+                         if isinstance(i.get("live_differs"), dict)}
+            for i in waiting:
+                e = {"key": i.get("key"), "kind": i.get("kind"), "title": i.get("title")}
+                if stale.get(i.get("key")):
+                    e["live_differs"] = dict(stale[i.get("key")])
+                items.append(e)
+            items += self.cfg_undo_failed()
             c = self._pending_cache = (now, items)
         return c[1]
+
+    # -- 0.44.1 (MC-04): changes Discard could not put back --------------------
+    # Kept in memory only: a Klipper restart returns every one of them to what
+    # printer.cfg says, and a restart also starts this object afresh.
+    def cfg_undo_failed(self):
+        out = []
+        for e in getattr(self, "_undo_failed", None) or []:
+            out.append({"key": "undo:%s" % e.get("key"), "kind": "undo_failed",
+                        "failed_kind": e.get("kind"), "failed_key": e.get("key"),
+                        "title": "%s: NOT put back (%s)" % (e.get("title"), e.get("reason")),
+                        "reason": e.get("reason"), "before": e.get("before"),
+                        "time": e.get("time")})
+        return out
+
+    def _undo_failed_text(self):
+        return "; ".join("%s (%s)" % (e.get("title"), e.get("reason"))
+                         for e in getattr(self, "_undo_failed", None) or [])
+
+    # -- 0.44.1 (MC-05): a temporary change over a waiting one -----------------
+    @staticmethod
+    def _shaper_text(pick):
+        try:
+            t, f = pick[0], float(pick[1])
+            d = pick[2] if len(pick) > 2 else None
+            return "%s %.1f Hz%s" % (str(t).upper(), f, "" if d is None else
+                                     " damping %.3f" % float(d))
+        except Exception:
+            return str(pick)
+
+    @staticmethod
+    def _driver_stale(item, tuned):
+        """(waiting text, in-use text) for the fields both name; equal texts
+        when none of them differs."""
+        q = item.get("tuned") if isinstance(item.get("tuned"), dict) else {}
+        both = [f for f in tuned if f in q]
+        return (", ".join("%s %s" % (f, q[f]) for f in both),
+                ", ".join("%s %s" % (f, tuned[f]) for f in both))
+
+    def _pending_superseded(self, gcmd, key, texts, label):
+        """After a change that was only applied (no QUEUE, no SAVE): when an
+        item of the same key waits with another value, say so with both
+        values and mark the item, so that Save refuses to write the waiting
+        value without an explicit choice. texts(item) gives (waiting, in use)
+        as plain text; the same text twice means the same value."""
+        try:
+            items = cfgsave.pending_load(self.data_dir)
+            hit = [i for i in items if i.get("key") == key]
+            if not hit:
+                return
+            queued, live = texts(hit[0])
+            if not queued or queued == live:
+                if hit[0].pop("live_differs", None) is not None:
+                    cfgsave.pending_store(self.data_dir, items)
+                    self._pending_cache = None
+                return
+            hit[0]["live_differs"] = {"queued": queued, "live": live,
+                                      "label": label, "time": time.time()}
+            cfgsave.pending_store(self.data_dir, items)
+            self._pending_cache = None
+        except Exception:
+            logging.exception("MotionCal: marking a replaced waiting change failed")
+            return
+        self._msg(gcmd, "%s: %s is waiting to be saved, but the printer now runs "
+                  "%s. Save would write %s: send the new value again with QUEUE=1 "
+                  "to save it instead, or save with KEEP_QUEUED=1 to keep %s"
+                  % (label, queued, live, queued, queued))
+
+    def _live_mismatch(self, i):
+        """0.44.1 (R2-1): {queued, live, label} when a waiting item's values are
+        not what the printer runs now, whatever changed them (a try from any
+        card or the console, a merge); None when they match or cannot be
+        compared for this kind. An item that cannot be read counts as a
+        mismatch."""
+        kind = i.get("kind")
+        try:
+            if kind in ("driver", "stealth", "homing"):
+                if kind == "driver":
+                    name, want = i["stepper"], dict(i.get("tuned") or {})
+                    if "toff" in want and not self.has_enable_pin(name):
+                        want.pop("toff")    # (not written until the restart)
+                elif kind == "stealth":
+                    name, want = i["stepper"], dict(i.get("values") or {})
+                else:
+                    name = i.get("driver_stepper") or i["stepper"]
+                    want = {i["field"]: i["value"]}
+                want = {f: int(v) for f, v in want.items()}
+                now = self._fields_now(name, list(want))
+                diff = [f for f in want if now.get(f) != want[f]]
+                if not diff:
+                    return None
+                return {"label": "%s driver" % name,
+                        "queued": ", ".join("%s %s" % (f, want[f]) for f in diff),
+                        "live": ", ".join("%s %s" % (f, now.get(f, "unknown"))
+                                          for f in diff)}
+            if kind == "limits":
+                got = float(self._toolhead().get_status(
+                    self.reactor.monotonic()).get("max_accel", 0))
+                if abs(got - float(i.get("accel") or 0)) > 0.5:
+                    return {"label": "max_accel",
+                            "queued": "%d mm/s^2" % int(i.get("accel") or 0),
+                            "live": "%d mm/s^2" % int(round(got))}
+                return None
+            if kind == "shaper":
+                t, f, d = (list(i["pick"]) + [None])[:3]
+                bad = shaper_save.differences(
+                    shaper_save.asked({i["axis"]: (t, f, d)}), self.shaper_now())
+                if bad:
+                    now = (self.shaper_now() or {}).get(str(i["axis"]).lower())
+                    return {"label": "%s input shaper" % i["axis"],
+                            "queued": self._shaper_text(i["pick"]),
+                            "live": shaper_save.describe(now) if now else "off"}
+                return None
+        except Exception as e:
+            logging.exception("MotionCal: comparing a waiting change failed")
+            return {"label": i.get("title") or i.get("key"), "queued": "the waiting value",
+                    "live": "what the printer runs could not be read (%s)" % (e,)}
+        return None
+
+    def _stale_items(self, items):
+        """Waiting items whose values the printer no longer runs, each with
+        "live_differs". The comparison with the printer decides for the kinds
+        it covers; for other kinds the mark set at a temporary change does."""
+        out = []
+        for i in items:
+            if i.get("kind") in ("driver", "stealth", "homing", "limits", "shaper"):
+                d = self._live_mismatch(i)
+            else:
+                d = i.get("live_differs") if isinstance(i.get("live_differs"), dict) \
+                    else None
+            for extra in self._autotune_stale(i):
+                d = dict(d or {"label": "%s driver" % i.get("stepper"), "queued": "",
+                               "live": ""})
+                d.setdefault("autotune", []).append(extra)
+            if d:
+                out.append(dict(i, live_differs=d))
+        return out
+
+    @staticmethod
+    def _stale_text(i):
+        d = i["live_differs"]
+        parts = []
+        if d.get("queued") or d.get("live"):
+            parts.append("%s waiting, %s in use" % (d.get("queued"), d.get("live")))
+        parts += d.get("autotune") or []
+        return "%s: %s" % (d.get("label") or i.get("title"), "; ".join(parts))
+
+    # -- 0.44.1 (R2-2): driver values with TMC autotune switched off ----------
+    # With AUTOTUNE_OFF the save keeps what autotune set by saving every other
+    # driver field as Klipper holds it at the save. A value that was only
+    # tried must not pass for one of those: the first value of each field a
+    # try changed is kept (_drv_orig), and the driver as it was when it was
+    # queued (_drv_snap). Memory only: a restart ends both, with the list.
+    def _driver_tried(self, name, before, fields):
+        """Note the value a field had before MotionCal first tried another
+        one (no QUEUE, no SAVE). For other modules too."""
+        orig = getattr(self, "_drv_orig", None)
+        if orig is None:
+            orig = self._drv_orig = {}
+        rec = orig.setdefault(name, {})
+        for f in fields:
+            if f not in rec and (before or {}).get(f) is not None:
+                rec[f] = int(before[f])
+
+    def _driver_queued(self, name, now, fields):
+        """The driver as it stands when a change is queued or saved."""
+        snap = getattr(self, "_drv_snap", None)
+        if snap is None:
+            snap = self._drv_snap = {}
+        if name not in snap:
+            snap[name] = {f: v for f, v in (now or {}).items() if v is not None}
+        else:
+            for f in fields:
+                if (now or {}).get(f) is not None:
+                    snap[name][f] = now[f]
+
+    def _autotune_base(self, name, tuned):
+        """{field: value} the save should keep for the fields not tuned:
+        the value before any try, else the value at the queue."""
+        out = {}
+        enable = self.has_enable_pin(name)
+        for src in (getattr(self, "_drv_snap", {}) or {}).get(name) or {}, \
+                (getattr(self, "_drv_orig", {}) or {}).get(name) or {}:
+            for f, v in src.items():
+                # (toff of a driver without an enable pin reads 0 while its
+                # motor is off: it is read at the save, as before)
+                if f not in tuned and (f != "toff" or enable):
+                    out[f] = v
+        return out
+
+    def _autotune_stale(self, i):
+        """Sentences for an autotune-off driver item whose other fields are
+        not what they were (a try before or after it was queued)."""
+        if i.get("kind") != "driver" or not i.get("autotune_off"):
+            return []
+        name, tuned = i.get("stepper"), i.get("tuned") or {}
+        base = self._autotune_base(name, tuned)
+        if not base:
+            return []
+        try:
+            now = self._fields_now(name, list(base))
+        except Exception:
+            now = {}
+        enable = self.has_enable_pin(name)
+        bad = ["%s %s (it was %s)" % (f, now.get(f, "unknown"), base[f])
+               for f in sorted(base) if (f != "toff" or enable)
+               and now.get(f) != base[f]]
+        if not bad:
+            return []
+        return ["with TMC autotune switched off the save keeps the driver's other "
+                "values, and these were changed only to try them: %s" % ", ".join(bad)]
 
     help_MOTIONCAL_SAVE_PENDING = (
         "Save every change made with QUEUE=1 in one SAVE_CONFIG (one restart). "
@@ -1222,6 +1600,19 @@ class MotionCal:
     def cmd_MOTIONCAL_SAVE_PENDING(self, gcmd):
         self._apply_guard(gcmd)
         items = cfgsave.pending_load(self.data_dir)
+        if not items and getattr(self, "_undo_failed", None):
+            msg = ("These could not be put back and are still in use: %s. Press "
+                   "Discard again to retry, or restart Klipper (a restart returns "
+                   "them to what printer.cfg says)" % self._undo_failed_text())
+            try:
+                # (R2-7) the dashboard's result box says why, like any refusal
+                cfgsave.finish(self.data_dir, cfgsave.begin(
+                    self.data_dir, "batch", gcmd.get("REQ", ""), {}, True,
+                    "failed put-back"), cfgsave.FAILED, (), msg + ". Nothing was saved.")
+                self._cfg_cache = None
+            except Exception:
+                logging.exception("MotionCal: the refusal was not written down")
+            raise gcmd.error("MotionCal: nothing saved. " + msg)
         if not items:
             raise gcmd.error("MotionCal: nothing is waiting to be saved")
         drivers = [i for i in items if i.get("kind") == "driver"]
@@ -1229,6 +1620,31 @@ class MotionCal:
         shapers = [i for i in items if i.get("kind") == "shaper"]
         plans = {}
         try:
+            # 0.44.1 (MC-04): a change Discard could not put back is still in
+            # use; nothing is saved until it is back or Klipper restarted
+            if getattr(self, "_undo_failed", None):
+                raise ValueError(
+                    "these could not be put back and are still in use: %s. Press "
+                    "Discard again to retry, or restart Klipper (a restart returns "
+                    "them to what printer.cfg says), then save"
+                    % self._undo_failed_text())
+            # 0.44.1 (MC-05): a waiting value the printer no longer runs is
+            # saved only on an explicit choice
+            # 0.44.1 (R2-1): compared with what the printer runs now, so a
+            # change from any card, the console or a merge is caught too
+            stale = self._stale_items(items)
+            keep = bool(gcmd.get_int("KEEP_QUEUED", 0))
+            if stale and not keep:
+                raise ValueError(
+                    "the printer now runs other values than the waiting ones (%s). "
+                    "Send the value in use again with QUEUE=1 to save that, or save "
+                    "with KEEP_QUEUED=1 to save the waiting values (values that were "
+                    "only tried are not saved)" % "; ".join(
+                        self._stale_text(i) for i in stale))
+            if stale:
+                self._msg(gcmd, "saving the waiting values although the printer runs "
+                          "others now (KEEP_QUEUED=1): %s" % "; ".join(
+                              self._stale_text(i) for i in stale))
             for d in drivers:
                 plans[d["stepper"]] = self._driver_precheck(
                     d["stepper"], d["tuned"], True, d.get("autotune_off"))
@@ -1263,7 +1679,7 @@ class MotionCal:
         want, backups = {}, []
         try:
             for d in drivers:
-                section, w, b = self._driver_commit(d["stepper"], d["tuned"],
+                section, w, b = self._driver_commit(d["stepper"], d["tuned"], keep=keep, hits=
                                                     plans[d["stepper"]][1])
                 want[section] = w
                 if b:
@@ -1341,69 +1757,97 @@ class MotionCal:
                        "next restart and are still waiting." % (e, back))
 
     help_MOTIONCAL_DISCARD_PENDING = ("Undo the changes made with QUEUE=1: put the "
-                                      "driver, shaper and limits back as they were")
+                                      "driver, shaper and limits back as they were. "
+                                      "Also tries again what an earlier Discard "
+                                      "could not put back")
+
+    def _put_back_pending(self, i):
+        """Put one waiting change back as it was before; raises on failure.
+        Returns what to say."""
+        b = i.get("before")
+        kind = i.get("kind")
+        name = i.get("title") or i.get("key")
+        if kind == "driver":
+            fields = [f for f in (i.get("tuned") or cfgsave.CHOPPER)
+                      if f != "toff" or self.has_enable_pin(i["stepper"])]
+            for f in fields:
+                if (b or {}).get(f) is None:
+                    raise ValueError("the earlier %s is unknown" % f)
+            for f in self._write_order(fields, b, self._fields_now(i["stepper"], fields)):
+                self.gcode.run_script_from_command(
+                    "SET_TMC_FIELD STEPPER=%s FIELD=%s VALUE=%d"
+                    % (i["stepper"], f, int(b[f])))
+            # the queued state is gone with it (R2-2)
+            (getattr(self, "_drv_snap", None) or {}).pop(i["stepper"], None)
+        elif kind == "stealth":
+            from motioncal import exp_stealth
+            exp_stealth.put_back(self, i)
+        elif kind == "extruder":
+            from motioncal import exp_extruder
+            exp_extruder.put_back(self, i)
+        elif kind == "homing":
+            from motioncal import exp_homing
+            exp_homing.pending_discard(self, i)
+        elif kind == "limits":
+            if not b:
+                raise ValueError("the earlier max_accel is unknown")
+            self.gcode.run_script_from_command("SET_VELOCITY_LIMIT ACCEL=%d" % int(b))
+        elif kind == "shaper":
+            ax = i["axis"]
+            if b and isinstance(b.get("custom"), dict):
+                # Kalico's custom shaper or smoother, put back whole
+                self.gcode.run_script_from_command(
+                    "SET_INPUT_SHAPER SHAPER_TYPE_%s=%s %s" % (
+                        ax, b["type"], " ".join(
+                            "%s_%s=%s" % (k, ax, v)
+                            for k, v in sorted(b["custom"].items()))))
+            elif b:
+                self.gcode.run_script_from_command(
+                    "SET_INPUT_SHAPER SHAPER_TYPE_%s=%s SHAPER_FREQ_%s=%.1f "
+                    "DAMPING_RATIO_%s=%.3f" % (ax, b["type"], ax, b["freq"],
+                                               ax, b["damping"]))
+            else:
+                self.gcode.run_script_from_command(
+                    "SET_INPUT_SHAPER SHAPER_FREQ_%s=0" % ax)
+        elif isinstance(i.get("undo"), list):
+            # any other kind: the commands it wrote down for the way back
+            for line in i["undo"]:
+                self.gcode.run_script_from_command(str(line))
+        elif kind == "motor":
+            # MotionCal's own record of the motor: dropping it is the undo
+            return "dropped: %s (nothing in the printer to put back)" % name
+        else:
+            raise ValueError("MotionCal has no way back for this kind of change")
+        return "put back: %s" % name
 
     def cmd_MOTIONCAL_DISCARD_PENDING(self, gcmd):
         self._apply_guard(gcmd)
         items = cfgsave.pending_load(self.data_dir)
-        if not items:
+        again = list(getattr(self, "_undo_failed", None) or [])
+        if not items and not again:
             self._msg(gcmd, "nothing is waiting to be saved")
             return
-        left = []
-        for i in items:
-            b = i.get("before")
+        # the earlier failures first, so that their (older) values win a merge
+        self._undo_failed = []
+        for i in [e["item"] for e in again] + items:
             try:
-                if i.get("kind") == "driver":
-                    fields = [f for f in (i.get("tuned") or cfgsave.CHOPPER)
-                              if f != "toff" or self.has_enable_pin(i["stepper"])]
-                    for f in fields:
-                        if (b or {}).get(f) is None:
-                            raise ValueError("the earlier %s is unknown" % f)
-                        self.gcode.run_script_from_command(
-                            "SET_TMC_FIELD STEPPER=%s FIELD=%s VALUE=%d"
-                            % (i["stepper"], f, int(b[f])))
-                elif i.get("kind") == "stealth":
-                    from motioncal import exp_stealth
-                    exp_stealth.put_back(self, i)
-                elif i.get("kind") == "extruder":
-                    from motioncal import exp_extruder
-                    exp_extruder.put_back(self, i)
-                elif i.get("kind") == "homing":
-                    from motioncal import exp_homing
-                    exp_homing.pending_discard(self, i)
-                elif i.get("kind") == "limits":
-                    self.gcode.run_script_from_command(
-                        "SET_VELOCITY_LIMIT ACCEL=%d" % int(b))
-                elif i.get("kind") == "shaper":
-                    ax = i["axis"]
-                    if b and isinstance(b.get("custom"), dict):
-                        # Kalico's custom shaper or smoother, put back whole
-                        self.gcode.run_script_from_command(
-                            "SET_INPUT_SHAPER SHAPER_TYPE_%s=%s %s" % (
-                                ax, b["type"], " ".join(
-                                    "%s_%s=%s" % (k, ax, v)
-                                    for k, v in sorted(b["custom"].items()))))
-                    elif b:
-                        self.gcode.run_script_from_command(
-                            "SET_INPUT_SHAPER SHAPER_TYPE_%s=%s SHAPER_FREQ_%s=%.1f "
-                            "DAMPING_RATIO_%s=%.3f" % (ax, b["type"], ax, b["freq"],
-                                                       ax, b["damping"]))
-                    else:
-                        self.gcode.run_script_from_command(
-                            "SET_INPUT_SHAPER SHAPER_FREQ_%s=0" % ax)
-                elif isinstance(i.get("undo"), list):
-                    # any other kind: the commands it wrote down for the way back
-                    for line in i["undo"]:
-                        self.gcode.run_script_from_command(str(line))
-                self._msg(gcmd, "put back: %s" % (i.get("title") or i.get("key")))
+                self._msg(gcmd, self._put_back_pending(i))
             except Exception as e:
-                left.append("%s (%s)" % (i.get("title") or i.get("key"), e))
+                logging.info("MotionCal: putting back %s failed: %s", i.get("key"), e)
+                self._note_undo_failed(i, str(e))
+        # (0.44.1, MC-04) the waiting list is emptied either way, so Save can
+        # never write the tuned values of a change that is half back; what
+        # failed is kept apart and blocks Save until it is back or Klipper
+        # restarted
         cfgsave.pending_clear(self.data_dir)
+        still = self._undo_failed
         self._pending_cache = None
-        if left:
-            raise gcmd.error("MotionCal: could not put back: %s. A Klipper restart "
-                             "returns everything to what printer.cfg says."
-                             % "; ".join(left))
+        if still:
+            raise gcmd.error(
+                "MotionCal: could not put back: %s. These stay in use, and Save is "
+                "refused until they are back. Press Discard again to retry, or "
+                "restart Klipper: a restart returns everything to what printer.cfg "
+                "says." % self._undo_failed_text())
         self._msg(gcmd, "the printer is back to what it was; nothing was saved")
 
     def _cfg_after_restart(self):
@@ -1568,7 +2012,8 @@ class MotionCal:
         self.web.note(text)
         if self.web.task is not None:
             self.web.stage = text.split("\n")[0][:160]
-        gcmd.respond_info("MotionCal: " + text)
+        gcmd.respond_info(text if text.startswith("MotionCal") else
+                          "MotionCal: " + text)
 
     def _toolhead(self):
         return self.printer.lookup_object("toolhead")
@@ -1652,6 +2097,13 @@ class MotionCal:
             raise gcmd.error("MotionCal: refused while a print is active")
         if not moves:
             return True
+        if getattr(self.web, "seq", None) is None:
+            # 0.44.1 (S1 5): every test that moves refuses while another
+            # runs, and when it waited behind one (Klipper holds a console
+            # command back until the running one ends). The parts of the
+            # Everything sequence pass this check once, at its start.
+            from motioncal import exp_stealth
+            exp_stealth.refuse_if_busy(self, gcmd)
         homed = self._toolhead().get_status(self._now())["homed_axes"]
         if not all(a in homed for a in "xyz"):
             raise gcmd.error("MotionCal: home all axes first (G28)")
@@ -1695,7 +2147,23 @@ class MotionCal:
         return [gcmd.get_float("X", cx), gcmd.get_float("Y", cy), z]
 
     def _move(self, xyz, speed):
-        self._toolhead().manual_move([_num(x) for x in xyz], _num(speed))
+        """Travel to xyz. 0.44.1 (S1 1): never across the bed while low. A
+        travel that also raises Z goes up first and then across; one that
+        lowers Z goes across first and then down. A travel in Z alone, or
+        across at the same height, is one move. Full coordinates every time
+        (None keeps the axis where it is)."""
+        th = self._toolhead()
+        cur = list(th.get_position())
+        n = max(3, len(xyz))
+        want = [cur[i] if i >= len(xyz) or xyz[i] is None else xyz[i]
+                for i in range(min(n, len(cur)))]
+        across = any(abs(float(want[i]) - float(cur[i])) > 1e-6 for i in (0, 1))
+        dz = float(want[2]) - float(cur[2])
+        if across and dz > 1e-6:
+            th.manual_move([_num(cur[0]), _num(cur[1]), _num(want[2])], _num(speed))
+        elif across and dz < -1e-6:
+            th.manual_move([_num(want[0]), _num(want[1]), _num(cur[2])], _num(speed))
+        th.manual_move([_num(x) for x in want[:3]], _num(speed))
 
     # -- run lifecycle -----------------------------------------------------------
     def _new_run(self, tests, gcmd):
@@ -1927,7 +2395,14 @@ class MotionCal:
             self._watch_start()
             try:
                 stopped = self._execute_tests(gcmd, tests, run_dir, meta)
-            finally:
+            except Exception:
+                try:
+                    self._watch_stop(gcmd, meta)
+                except Exception:
+                    logging.exception("MotionCal: main loop record not kept")
+                self._analyze_after_fault(gcmd, run_dir, meta)
+                raise
+            else:
                 self._watch_stop(gcmd, meta)
             if stopped:
                 result = "stopped from the dashboard; analysing what was recorded"
@@ -2077,7 +2552,7 @@ class MotionCal:
             logging.exception("MotionCal run failed")
             self._save_meta(run_dir, meta)
             self._msg(gcmd, "stopped: %s. Raw data recorded so far is kept in %s"
-                      % (e, run_dir))
+                      % (str(e).rstrip(". "), run_dir))
             if isinstance(e, MotionCalError):
                 raise gcmd.error("MotionCal: %s" % e)
             raise
@@ -2087,7 +2562,21 @@ class MotionCal:
             if shaping_off:
                 self._toolhead().wait_moves()
                 shaper.enable_shaping()
+            self._resync_gcode()
         return False
+
+    def _resync_gcode(self):
+        """0.44.1 (S1 2): a sweep ends with the toolhead's own moves, which
+        Klipper's G-code position does not follow; without this the next
+        relative move (a jog, G91 in a macro) lands up to ~19 mm off. No
+        motion."""
+        try:
+            gm = self.printer.lookup_object("gcode_move", None)
+            if gm is not None and hasattr(gm, "reset_last_position"):
+                gm.reset_last_position()
+        except Exception:
+            logging.exception("MotionCal: the G-code position was not brought "
+                              "up to date")
 
     # -- analysis in a background process ----------------------------------------
     def _background(self, func, *args):
@@ -2126,6 +2615,30 @@ class MotionCal:
             logging.error("MotionCal analysis failed:\n%s", res)
             raise MotionCalError("analysis failed: %s" % res.strip().splitlines()[-1])
         return res
+
+    def _analyze_after_fault(self, gcmd, run_dir, meta):
+        """0.44.1 (R4-1): a drag map stopped by a fault (stall, unchecked
+        stroke, failed put-back) still gets its results, with the fault in
+        them, so the dashboard shows this run and not the one before. Called
+        after every restoration and the unhome; no motion. An analysis that
+        fails is logged and said, and never hides the fault itself."""
+        try:
+            if not (meta.get("drag") or {}).get("fault"):
+                return
+            if self.printer.is_shutdown():
+                return
+            self._memory_back()
+            meta["finished"] = time.time()
+            self._save_meta(run_dir, meta)
+            self._analyze(gcmd, run_dir)
+        except Exception as e:
+            logging.exception("MotionCal: analysing the stopped drag map failed")
+            try:
+                self._msg(gcmd, "the drag map's results could not be worked out (%s); "
+                          "re-run with MOTIONCAL_ANALYZE RUN=%s"
+                          % (e, os.path.basename(run_dir)))
+            except Exception:
+                pass
 
     def _analyze(self, gcmd, run_dir):
         self._msg(gcmd, "analysing (Klipper stays responsive)...")
@@ -2228,7 +2741,7 @@ class MotionCal:
         self._msg(gcmd, "accelerometer check (hold still 1 s, then short X and Y "
                   "moves)")
         th.dwell(.3)
-        clients = [(n, sensors.start_client(o)) for n, o in chips]
+        clients = sensors.start_clients(chips)
         th.dwell(1.0)
         for _, c in clients:
             c.finish_measurements()
@@ -2237,7 +2750,7 @@ class MotionCal:
         self._set_limits(min(vmax, 150.), accel)
         th.dwell(.2)
         t0 = th.get_last_move_time()
-        clients = [(n, sensors.start_client(o)) for n, o in chips]
+        clients = sensors.start_clients(chips)
         th.dwell(.2)
         for axis in (0, 1):
             for _ in range(3):
@@ -2284,7 +2797,7 @@ class MotionCal:
         try:
             self._set_limits(min(vmax, max(100., xy_speed)), accel)
             th.wait_moves()
-            clients = [(n, sensors.start_client(o)) for n, o in chips]
+            clients = sensors.start_clients(chips)
             th.dwell(.6)
             plan = {}
             for ax, i, dist, speed in (("x", 0, 20., xy_speed),
@@ -2370,7 +2883,7 @@ class MotionCal:
                     self._set_limits(vmax, min(accel, 5000.))
                     self._move(center, self.travel_speed)
                     th.wait_moves()
-                    clients = [(n, sensors.start_client(o)) for n, o in chips]
+                    clients = sensors.start_clients(chips)
                     t_start = th.get_last_move_time()
                     th.dwell(.1)
                     segs = []
@@ -2765,7 +3278,7 @@ class MotionCal:
         # of a bed map must run at the printer's own limits again
         limits = self._save_limits()
         try:
-            clients = [(n, sensors.start_client(o)) for n, o in chips]
+            clients = sensors.start_clients(chips)
             # for the service's live drawing of this sweep
             self.recording = {"id": "%s-%s-%d%s" % (os.path.basename(run_dir),
                                                     axis, repeat,
@@ -2978,7 +3491,7 @@ class MotionCal:
             self._set_limits(vmax, min(accel, 5000.))
             self._move(p0, self.travel_speed)
             th.dwell(SETTLE)
-            clients = [(n, sensors.start_client(o)) for n, o in chips]
+            clients = sensors.start_clients(chips)
             th.dwell(.1)
             self._set_limits(vmax, accel)
             self._move(p1, v * un)
@@ -3091,6 +3604,7 @@ class MotionCal:
             sensors.end_clients()
             self.web.end(outcome, meta["run_id"])
             self._restore_limits(saved)
+            self._resync_gcode()
             meta["finished"] = time.time()
             self._watch_stop(gcmd, meta)
             reports = os.path.join(self.data_dir, "reports")

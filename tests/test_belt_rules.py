@@ -818,10 +818,13 @@ class TheStartingCases(unittest.TestCase):
                          direct["without_level"]["text"])
         line = [x for x in runs.summary_lines({}, {"belts": {"adxl345": r}})
                 if x.startswith("Belts")]
-        # 0.44.0: the rating and nothing of the old score
-        self.assertEqual(len(line), 1)
+        # 0.44.0: the rating and nothing of the old score; 0.44.1: and the
+        # rating's own sum line, as on the page and in the report
+        self.assertEqual(len(line), 2)
         self.assertTrue(line[0].startswith("Belts (adxl345): Excellent, rating "))
         self.assertNotIn("compatibility", line[0])
+        self.assertEqual(line[1], "Belts (adxl345), how the rating is worked "
+                         "out: %s" % r["rating"]["sum"])
         r.pop("rating")                 # a result stored without one: as before
         line = [x for x in runs.summary_lines({}, {"belts": {"adxl345": dict(
             r, freqs=None)}}) if x.startswith("Belts")]

@@ -7,7 +7,8 @@ Reading it changes nothing.
 
 cmd_set(): puts the proposed settings into the driver and onto MotionCal's
 waiting list, through the same path as the measured driver tune
-(MOTIONCAL_DRIVER_APPLY): read back from the driver, saved with SAVE_CONFIG
+(MOTIONCAL_DRIVER_APPLY): checked against Klipper's record of what it last
+sent to the driver, saved with SAVE_CONFIG
 on request, TMC autotune switched off only when asked. MotionCal sets
 nothing at Klipper's start by itself.
 
@@ -866,6 +867,14 @@ def cmd_set(ml, gcmd):
             cfgsave.check_chopper(t.get("toff", fl.get("toff")),
                                   t.get("hstrt", fl.get("hstrt")),
                                   t.get("hend", fl.get("hend")))
+            # 0.44.1 (audit S2 S1/S2): Klipper's TMC2660 start-up limit and
+            # toff 1 with a short blank time
+            why = drivercalc.chopper_problem(
+                d.get("type"), t.get("toff", fl.get("toff")),
+                t.get("hstrt", fl.get("hstrt")), t.get("hend", fl.get("hend")),
+                t.get("tbl", fl.get("tbl")), fl.get("chm"))
+            if why:
+                raise ValueError("%s: %s" % (name, why))
             tuned[name] = t
             plans[name] = ml._driver_precheck(name, t, save or queue, at_off)
             clash = ml._in_includes(ml._config_files(), d["section"],
@@ -911,7 +920,7 @@ def cmd_set(ml, gcmd):
             if put_back is not None:
                 put_back(done, b, list(tuned[done]))
         raise fail("%s." % (str(e)[:1].upper() + str(e)[1:]))
-    ml._msg(gcmd, "%s now (read back from the driver)" % title)
+    ml._msg(gcmd, "%s now (as Klipper last sent it to the driver)" % title)
     for name in tuned:
         if "toff" in tuned[name] and not ml.has_enable_pin(name):
             # (K7) toff is this driver's on/off switch: not written now

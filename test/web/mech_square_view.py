@@ -438,7 +438,8 @@ async def main():
         await pg.click("#sqWrite")
         await pg.wait_for_function("() => /max_temp/.test(document.querySelector('#sqFileErr').textContent)", timeout=15000)
         check("what the printer refuses is said in the dialog, which stays open",
-              "Not written." in await text(pg, "#sqFileErr") and "above the extruder's max_temp" in await text(pg, "#sqFileErr")
+              "Not written." in await text(pg, "#sqFileErr") and ("above the extruder's max_temp" in await text(pg, "#sqFileErr")
+                                                                   or "too close to the extruder's max_temp" in await text(pg, "#sqFileErr"))
               and await pg.locator("#sqDlg[open]").count() == 1 and not os.path.exists(os.path.join(GCODES, "MotionCal_square.gcode")),
               await text(pg, "#sqFileErr"))
         await pg.screenshot(path=os.path.join(SHOTS, "dialog.png"))

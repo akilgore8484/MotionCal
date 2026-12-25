@@ -364,14 +364,110 @@ def _note_belt_captures(r, runs_a, runs_b):
             cap = x[3].get("_capture")
             if cap is None:
                 continue
-            label = "belt %s%s" % (name, ", run %d" % (n + 1)
+            run = int(x[3].get("_repeat") or n + 1)     # 0.44.1: its number
+            label = "belt %s%s" % (name, ", run %d" % run
                                    if len(recs) > 1 else "")
-            caps.append((label, dict(cap, belt=name, run=n + 1)))
+            caps.append((label, dict(cap, belt=name, run=run)))
     if caps:
         r["captures"] = [c for _, c in caps]
         notes = capture_notes(caps)
         if notes:
             r["capture_notes"] = notes
+
+
+def _repeat_of(info, path):
+    """A belt recording's repeat number: as it says itself, else from its
+    file name (<prefix>_<axis>_<sensor>_r<n>.npz; no suffix is run 1)."""
+    try:
+        k = int(info.get("repeat"))
+        if k >= 1:
+            return k
+    except (TypeError, ValueError):
+        pass
+    m = re.search(r"_r(\d+)\.npz$", os.path.basename(path))
+    return int(m.group(1)) if m else 1
+
+
+SWEEP_KEYS = ("mode", "carrier", "hz_per_sec", "accel_per_hz", "fmin", "fmax",
+              "sweeping_accel", "sweeping_period")
+
+
+def _sweep_key(info):
+    """What makes two belt recordings comparable: how they were swept and
+    where (0.44.1). Numbers to 3 decimals, the test point to 1 mm."""
+    ex = excitation(info)
+    key = []
+    for k in SWEEP_KEYS:
+        v = ex.get(k)
+        key.append(round(float(v), 3) if isinstance(v, (int, float))
+                   and not isinstance(v, bool) else v)
+    return tuple(key)
+
+
+POINT_SAME_MM = 1.0     # two belt recordings' test points this close: one point
+
+
+def _point_of(info):
+    pt = excitation(info).get("point")
+    try:
+        return tuple(float(c) for c in pt) if pt else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _same_point(p, q):
+    if p is None or q is None:
+        return p is q
+    return len(p) == len(q) and all(abs(a - b) <= POINT_SAME_MM
+                                    for a, b in zip(p, q))
+
+
+def _same_sweeps(runs_a, runs_b):
+    """0.44.1 (BELT-03): the recordings of one sensor as combine() should get
+    them: each with its repeat number in info["_repeat"], in repeat order,
+    and only those made with the sweep settings most of them share (ties:
+    belt A's first run's). Returns (runs_a, runs_b, notes, dropped): a
+    recording made otherwise is left out and named (dropped: {"A"/"B":
+    {number: why}}, for combine's note). When one belt has no recording
+    made with those settings, both lists come back empty: the two belts
+    cannot be compared."""
+    allr = [("A", x) for x in runs_a] + [("B", x) for x in runs_b]
+    for name, x in allr:
+        if not x[3].get("_repeat"):
+            x[3]["_repeat"] = _repeat_of(x[3], "")
+    # groups of like recordings: the same settings, the test point within
+    # POINT_SAME_MM (a tolerance, not a rounding: 150.4 and 150.6 mm are
+    # one point)
+    groups = []         # [settings, point, [indices]]
+    which = []
+    for i, (_, x) in enumerate(allr):
+        k, pt = _sweep_key(x[3]), _point_of(x[3])
+        for g, (gk, gp, members) in enumerate(groups):
+            if gk == k and _same_point(gp, pt):
+                members.append(i)
+                which.append(g)
+                break
+        else:
+            groups.append((k, pt, [i]))
+            which.append(len(groups) - 1)
+    # the most recordings; ties: the group of belt A's first run
+    ref = max(range(len(groups)), key=lambda g: (len(groups[g][2]),
+                                                 g == which[0]))
+    keep_a, keep_b, notes = [], [], []
+    dropped = {"A": {}, "B": {}}
+    for (name, x), g in zip(allr, which):
+        if g == ref:
+            (keep_a if name == "A" else keep_b).append(x)
+        else:
+            dropped[name][x[3]["_repeat"]] = ("recorded with other sweep "
+                                             "settings than the rest")
+            notes.append("run %d of belt %s was recorded with other sweep "
+                         "settings than the rest and was left out"
+                         % (x[3]["_repeat"], name))
+    if not keep_a or not keep_b:
+        return [], [], notes, dropped
+    order = lambda recs: sorted(recs, key=lambda x: x[3]["_repeat"])
+    return order(keep_a), order(keep_b), notes, dropped
 
 
 def _note_different_sweeps(by_chip):
@@ -613,7 +709,7 @@ def analyze_belts(run_dir, meta, klipper_path=None):
         info = load_info(path)          # one recording at a time (0.42.2)
         if info["axis"] in ("a", "b"):
             by.setdefault(info["chip"], {}).setdefault(info["axis"], []).append(
-                (int(info.get("repeat") or 1), path, info))
+                (_repeat_of(info, path), path, info))
     out = {}
     for chip, d in by.items():
         if "a" not in d or "b" not in d:
@@ -625,7 +721,8 @@ def analyze_belts(run_dir, meta, klipper_path=None):
         method = "klipper"
         for k, recs in d.items():
             u = np.array((1., 1., 0.) if k == "a" else (1., -1., 0.)) / math.sqrt(2)
-            for _, path, info in sorted(recs, key=lambda x: x[0]):
+            for rep, path, info in sorted(recs, key=lambda x: x[0]):
+                info["_repeat"] = rep       # 0.44.1: paired by this number
                 data = t = xyz = table = None
                 memory.give_back()      # before the next one is read (0.42.4)
                 data, _ = load_npz(path)
@@ -658,11 +755,32 @@ def analyze_belts(run_dir, meta, klipper_path=None):
                 table = on_path = None
                 spectra.setdefault(k, []).append((f, total, along, info))
         runs_a, runs_b = spectra["b"], spectra["a"]     # belt A, belt B
-        ia = runs_a[0][3]
-        fmin = float(ia.get("fmin") or 5.)
-        fmax = float(ia.get("fmax") or 135.)
-        r = belts.combine([(x[0], x[1]) for x in runs_a],
-                          [(x[0], x[1]) for x in runs_b], fmin=fmin, fmax=fmax)
+        # 0.44.1 (BELT-03): the runs are paired by their own repeat numbers,
+        # and only recordings made with the same sweep settings are compared
+        all_a, all_b = runs_a, runs_b
+        runs_a, runs_b, odd, dropped = _same_sweeps(runs_a, runs_b)
+        if not runs_a:
+            # the two belts were swept differently: shown, not rated
+            runs_a, runs_b = all_a[:1], all_b[:1]
+            ia = runs_a[0][3]
+            fmin = float(ia.get("fmin") or 5.)
+            fmax = float(ia.get("fmax") or 135.)
+            r = belts.incomplete(
+                runs_a[0][:2], runs_b[0][:2], fmin, fmax,
+                "No rating: belt A and belt B were swept with different "
+                "settings, so the two belts cannot be compared like for "
+                "like. Run the test again.")
+            odd = []
+        else:
+            ia = runs_a[0][3]
+            fmin = float(ia.get("fmin") or 5.)
+            fmax = float(ia.get("fmax") or 135.)
+            r = belts.combine([(x[0], x[1]) for x in runs_a],
+                              [(x[0], x[1]) for x in runs_b], fmin=fmin,
+                              fmax=fmax,
+                              ids_a=[x[3]["_repeat"] for x in runs_a],
+                              ids_b=[x[3]["_repeat"] for x in runs_b],
+                              dropped=dropped)
         r["labels"] = {"a": "+X-Y", "b": "+X+Y"}
         from .analysis import hints
         top = max(float(np.max(r["psd_a"])), float(np.max(r["psd_b"]))) \
@@ -676,16 +794,27 @@ def analyze_belts(run_dir, meta, klipper_path=None):
                 w = slow_sweep(x[3])
                 if w:
                     slow.append("belt %s%s: %s" % (
-                        name, ", run %d" % (n + 1) if len(recs) > 1 else "", w))
-        r["notes"] = slow + list(r.get("notes") or [])
+                        name, ", run %d" % x[3]["_repeat"] if len(recs) > 1
+                        else "", w))
+        # a recording left out for its settings is said once: in left_out
+        # where its partner run was left out with it, else here
+        lo = r.get("left_out") or ""
+        odd = [n for n in odd if n.split(" was recorded", 1)[0] + " was left "
+               "out:" not in lo]
+        r["notes"] = odd + slow + list(r.get("notes") or [])
         _note_belt_captures(r, runs_a, runs_b)
         r["spectrum"] = method
         r["sweep"] = excitation(ia)
         if not r["sweep"].get("point"):     # recordings before 0.23.0
             pt = meta.get("belt_center") or meta.get("center")
             r["sweep"]["point"] = [round(float(c), 1) for c in pt] if pt else None
-        fa, _, la, _ = runs_a[0]
-        fb, _, lb, _ = runs_b[0]
+        # the first pair of runs that belong together (both lists are in
+        # repeat order; without a common number, each belt's first)
+        both = [k for k in (r.get("repeat_ids") or [])]
+        pick = lambda recs: next((x for x in recs if x[3]["_repeat"] in both),
+                                 recs[0]) if both else recs[0]
+        fa, _, la, _ = pick(runs_a)
+        fb, _, lb, _ = pick(runs_b)
         n = min(len(fa), len(fb))
         sel = (fa[:n] >= fmin) & (fa[:n] <= fmax)
         r["directional"] = {"similarity": belts.similarity(la[:n][sel], lb[:n][sel]),
@@ -1084,13 +1213,19 @@ def summary_lines(meta, res):
     for chip, b in (res.get("belts") or {}).items():
         rt = b.get("rating")
         if rt:          # 0.44.0: the rating, and nothing of the old score
-            lines.append("Belts (%s): %s%s. %s" % (
+            lines.append("Belts (%s): %s%s%s. %s" % (
                 chip, rt.get("verdict"),
                 ", rating %.0f of 100%s" % (
                     rt["score"], " (mean of %d runs)" % b["repeats"]
                     if (b.get("repeats") or 1) > 1 else "")
                 if rt.get("score") is not None else "",
+                # 0.44.1: said as on the page and in the report
+                ", rated from the curves stored with this run"
+                if rt.get("from_stored") else "",
                 rt.get("text") or ""))
+            if rt.get("sum") and rt.get("score") is not None:
+                lines.append("Belts (%s), how the rating is worked out: %s"
+                             % (chip, rt["sum"]))
             continue
         if b.get("health") is None:       # the runs disagree: no rating
             lines.append("Belts (%s): %s%s" % (

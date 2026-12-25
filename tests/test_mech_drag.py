@@ -688,7 +688,18 @@ class Verdicts(Whole, unittest.TestCase):
 
     def test_passes_that_do_not_agree_give_no_verdict(self):
         # the reading wanders by a third within a minute: nothing repeats
+        # 0.44.1 (RDM-06): the level each stroke reads as a whole no longer counts
+        # as scatter; what is left still raises the limit well above 8 %, and the
+        # result says that nothing smaller can be seen (never "even")
         sim = Sim(load=lambda ax, pos, d, t: 0.3 * math.sin(t / 3.1))
+        res = self.go(sim, AXIS="X")
+        r = res["axes"]["x"]
+        self.assertIn(r["verdict"], ("no_verdict", "nothing_found"), r["text"])
+        self.assertGreater(r["threshold"], 12.)
+        self.assertNotIn("even", drag.summary_lines(res)[0])
+        self.assertEqual(r["findings"], [])
+        # passes whose shape differs (a ripple that lies elsewhere every stroke): no verdict
+        sim = Sim(load=lambda ax, pos, d, t: 0.2 * math.sin(pos / 15. + t * 1.3))
         res = self.go(sim, AXIS="X")
         r = res["axes"]["x"]
         self.assertEqual((r["status"], r["verdict"]), ("unsure", "no_verdict"), r["text"])
@@ -701,7 +712,9 @@ class Verdicts(Whole, unittest.TestCase):
         res = self.go(sim, AXIS="X", PASSES=1)
         r = res["axes"]["x"]
         self.assertIsNone(r["scatter"])
-        self.assertEqual(r["verdict"], "tight_spot")
+        # 0.44.1 (R3): one pass confirms nothing: seen, not a verdict
+        self.assertEqual((r["verdict"], r["verdict_seen"]), ("unconfirmed", "tight_spot"))
+        self.assertIn("seen in 1 pass, not confirmed", r["headline"])
         self.assertIn("one pass", r["headline"])
         self.assertIn("first look", r["text"][-1])
 
@@ -717,12 +730,14 @@ class Verdicts(Whole, unittest.TestCase):
 
 class Readings(Whole, unittest.TestCase):
     def test_a_reading_at_zero_gives_no_map_and_says_why(self):
+        # 0.44.1 (R1-1): zero from the start cannot be told from a motor stalled from the
+        # first acceleration: the test stops after the first stroke and says why
         sim = Sim(base=0., noise=0.)
-        res = self.go(sim, AXIS="X")
+        res = self.go(sim, expect=mech.MechError, AXIS="X")
+        self.assertEqual(len([m for m in sim.th.moves if abs(m["b"][0] - m["a"][0]) > 200.]), 1)
+        self.assertEqual(self.meta["drag"]["fault"]["kind"], "unchecked")
         r = res["axes"]["x"]
         self.assertEqual((r["status"], r["headline"]), ("no_data", "no map"))
-        self.assertIn("did not change", r["text"][0])
-        self.assertEqual(r["text"][0].count("did not change"), 1)    # said once for both
         self.assertEqual(drag.summary_lines(res), ["Rail drag X: no map"])
 
     def test_a_reading_at_the_top_of_its_scale(self):
@@ -751,25 +766,27 @@ class Readings(Whole, unittest.TestCase):
         self.assertIsNone(drag.sgt_step([0] * 10 + [300] * 30, [5.] * 10 + [60.] * 30, 0))
 
     def test_stallguard2_reading_at_zero_is_lifted_by_sgt_for_the_measurement(self):
-        # with the printer's SGT (0) the reading sits at zero; each step lifts it by 60
-        sim = Sim(kind="tmc5160", corexy=False, base=-150., tcoolthrs=40,
+        # 0.44.1 (R1-1): a reading AT zero cannot be told from a stall, so SGT is not
+        # searched from there: the test stops and says to set a higher SGT
+        sim = Sim(kind="tmc5160", corexy=False, base=-150., tcoolthrs=40)
+        self.go(sim, expect=mech.MechError, AXIS="X")
+        self.assertIn("set driver_SGT for stepper_x in printer.cfg higher", " ".join(self.meta["errors"]) +
+                      self.meta["drag"]["axes"]["x"].get("broke_off", ""))
+        self.assertFalse([h for h in sim.drivers["stepper_x"].history if h[1] == "sgt"])
+        # a reading low but clear of its noise is lifted: 60 -> 180 with SGT 2
+        sim = Sim(kind="tmc5160", corexy=False, base=60., tcoolthrs=40,
                   load=spot("x", 180., 30., 0.3))
         res = self.go(sim, AXIS="X")                 # (go() checks that SGT is back)
         r = res["axes"]["x"]
         self.assertEqual(r["verdict"], "tight_spot", r["text"])
         m = r["motors"]["stepper_x"]
-        # lifted until the usual reading is well clear of zero (150 or more): 90 is not
-        self.assertEqual((m["sgt_was"], m["sgt"]), (0, 6))
+        self.assertEqual((m["sgt_was"], m["sgt"]), (0, 2))
         self.assertGreaterEqual(m["median_raw"], drag.SG_LOW)
-        self.assertTrue(any("SGT was set from 0 to 6" in n and "same SGT" in n for n in r["notes"]))
-        self.assertEqual([h[1:] for h in sim.drivers["stepper_x"].history],
-                         [("sgt", 4), ("sgt", 6), ("sgt", 0)])
+        self.assertTrue(any("SGT was set from 0 to 2" in n and "same SGT" in n for n in r["notes"]))
+        self.assertEqual([h[1:] for h in sim.drivers["stepper_x"].history], [("sgt", 2), ("sgt", 0)])
         self.assertEqual(sim.drivers["stepper_y"].history, [])
-        # SGT was changed between warm-up strokes, at a standstill (the pretend
-        # printer refuses a driver write while it moves); the warm-up went on
-        # until the toolhead was back at the start with nothing left to change
         strokes = [mv for mv in sim.th.moves if abs(mv["b"][0] - mv["a"][0]) > 200.]
-        self.assertEqual(len(strokes), 4 + 6)
+        self.assertEqual(len(strokes), 2 + 6)
 
     def test_sgt_is_left_alone_when_the_reading_is_in_range(self):
         sim = Sim(kind="tmc5160", corexy=False, tcoolthrs=40, sgt=2)
@@ -780,34 +797,35 @@ class Readings(Whole, unittest.TestCase):
         self.assertFalse(any("SGT" in n for n in res["axes"]["x"]["notes"]))
 
     def test_sgt_search_gives_up_and_says_so(self):
-        sim = Sim(kind="tmc5160", corexy=False, base=-5000., tcoolthrs=40)
+        # a low reading that SGT hardly moves: SGT_TRIES changes, then the map as it is
+        sim = Sim(kind="tmc5160", corexy=False, base=60., tcoolthrs=40)
+        sim.drivers["stepper_x"].sgt_gain = 1.
         res = self.go(sim, AXIS="X")
-        r = res["axes"]["x"]
-        self.assertEqual(r["headline"], "no map")
-        self.assertIn("did not change", r["text"][0])
         self.assertEqual(sim.drivers["stepper_x"].fields.values["sgt"], 0)
         self.assertEqual(len([h for h in sim.drivers["stepper_x"].history if h[1] == "sgt"]),
                          drag.SGT_TRIES + 1)
+        self.assertTrue(any("SGT was set from 0 to 12" in n for n in res["axes"]["x"]["notes"]))
 
     def test_sgt_search_can_be_switched_off(self):
-        sim = Sim(kind="tmc5160", corexy=False, base=-150., tcoolthrs=40)
+        sim = Sim(kind="tmc5160", corexy=False, base=60., tcoolthrs=40)
         drag.AUTO_SGT = False
         try:
             res = self.go(sim, AXIS="X")
         finally:
             drag.AUTO_SGT = True
-        self.assertEqual(res["axes"]["x"]["headline"], "no map")
+        self.assertEqual(res["axes"]["x"]["motors"]["stepper_x"]["median_raw"], 60.)
         self.assertEqual(sim.scripts, [])
 
     def test_a_driver_that_does_not_answer(self):
+        # 0.44.1 (R1-1): a motor that turns and gives no reading cannot be checked for a
+        # stall: the test stops after the first stroke, nothing more moves
         sim = Sim()
         sim.drivers["stepper_y"].answers = False
-        res = self.go(sim, AXIS="X")
-        r = res["axes"]["x"]
-        self.assertEqual(r["verdict"], "even")          # from the motor that answers
-        self.assertFalse(r["motors"]["stepper_y"]["ok"])
-        self.assertTrue(any("stepper_y" in n and "left out" in n for n in r["notes"]))
-        self.assertTrue(any("readings failed" in n for n in res["notes"]))
+        res = self.go(sim, expect=mech.MechError, AXIS="X")
+        self.assertIn("stepper_y", self.meta["drag"]["axes"]["x"]["broke_off"])
+        self.assertEqual(self.meta["drag"]["fault"]["kind"], "unchecked")
+        self.assertEqual(len([m for m in sim.th.moves if abs(m["b"][0] - m["a"][0]) > 200.]), 1)
+        self.assertIn("x", res["axes"])
 
     def test_only_the_constant_speed_part_is_used(self):
         sim = Sim()
@@ -830,7 +848,8 @@ class Readings(Whole, unittest.TestCase):
         res = self.go(sim, AXIS="X")
         self.assertEqual(res["axes"]["x"]["verdict"], "tight_spot")
         self.assertGreater(res["axes"]["x"]["motors"]["stepper_x"]["samples"], 400)
-        self.assertEqual(sim.th.flushes, 6)             # once per measured stroke
+        # once per stroke: 0.44.1 reads the 2 warm-up strokes too (stall check)
+        self.assertEqual(sim.th.flushes, 8)
         # without a lag Klipper is not asked for anything extra
         sim = Sim()
         self.go(sim, AXIS="X")
@@ -900,7 +919,13 @@ class Safety(Whole, unittest.TestCase):
         before = snapshot(sim)
         sim.refuse = ("stepper_x", "en_spreadcycle", 1)     # only the way back fails
         meta = {"errors": [], "warnings": [], "tests": ["drivers", "drag"]}
-        drag.run(sim, Gcmd(CONFIRM=1, AXIS="X"), self.dir, list(sim.th.pos), meta)
+        # 0.44.1 (RDM-07): a failed put-back raises a clear error once every
+        # put-back was tried, and nothing moves after it (no return to the centre)
+        with self.assertRaises(mech.MechError) as cm:
+            drag.run(sim, Gcmd(CONFIRM=1, AXIS="X"), self.dir, list(sim.th.pos), meta)
+        self.assertIn("not put back", str(cm.exception))
+        self.assertIn("Nothing else was moved", str(cm.exception))
+        self.assertNotEqual(sim.th.pos[:2], [150., 152.5])
         now = snapshot(sim)
         self.assertEqual(now["stepper_y"], before["stepper_y"])        # fully put back
         self.assertEqual(now["stepper_x"]["semin"], 5)                 # what could be, was
@@ -1140,13 +1165,13 @@ class Current(Whole, unittest.TestCase):
     def test_order_for_an_sgt_search(self):
         # StallGuard2: at the lower current the reading is higher by itself (less loss in the
         # motor); the search must see it as it will be measured, so the current comes first
-        sim = Sim(kind="tmc5160", corexy=False, base=-150., tcoolthrs=0, en_pwm_mode=1)
+        sim = Sim(kind="tmc5160", corexy=False, base=60., tcoolthrs=0, en_pwm_mode=1)
         res = self.go(sim, AXIS="X", CURRENT_CUT=25)
         d = sim.drivers["stepper_x"]
         self.assertEqual([h[1:] for h in d.history],
-                         [("en_pwm_mode", 0), ("tcoolthrs", 0xfffff), ("@current", 0.6), ("sgt", 4),
-                          ("sgt", 6), ("sgt", 0), ("@current", 0.8), ("tcoolthrs", 0), ("en_pwm_mode", 1)])
-        self.assertEqual(res["axes"]["x"]["motors"]["stepper_x"]["sgt"], 6)
+                         [("en_pwm_mode", 0), ("tcoolthrs", 0xfffff), ("@current", 0.6), ("sgt", 2),
+                          ("sgt", 0), ("@current", 0.8), ("tcoolthrs", 0), ("en_pwm_mode", 1)])
+        self.assertEqual(res["axes"]["x"]["motors"]["stepper_x"]["sgt"], 2)
         self.assertEqual(sim.drivers["stepper_y"].history, [])      # the other axis's motor is not touched
 
     def test_the_floor_refuses_before_anything_moves(self):
@@ -1199,7 +1224,13 @@ class Current(Whole, unittest.TestCase):
         before = snapshot(sim)
         sim.refuse = ("stepper_x", "semin", 5)
         meta = {"errors": [], "warnings": [], "tests": ["drivers", "drag"]}
-        drag.run(sim, Gcmd(CONFIRM=1, AXIS="X", CURRENT_CUT=25), self.dir, list(sim.th.pos), meta)
+        # 0.44.1 (RDM-07): a failed put-back raises a clear error once every
+        # put-back was tried, and nothing moves after it (no return to the centre)
+        with self.assertRaises(mech.MechError) as cm:
+            drag.run(sim, Gcmd(CONFIRM=1, AXIS="X", CURRENT_CUT=25), self.dir, list(sim.th.pos), meta)
+        self.assertIn("not put back", str(cm.exception))
+        self.assertIn("Nothing else was moved", str(cm.exception))
+        self.assertNotEqual(sim.th.pos[:2], [150., 152.5])
         now = snapshot(sim)
         self.assertEqual(now["stepper_y"], before["stepper_y"])
         self.assertEqual((now["stepper_x"]["irun"], now["stepper_x"]["ihold"]), (15, 15))
@@ -1236,7 +1267,13 @@ class Current(Whole, unittest.TestCase):
             real(script)
         sim.run_script_from_command = run_script
         meta = {"errors": [], "warnings": [], "tests": ["drivers", "drag"]}
-        drag.run(sim, Gcmd(CONFIRM=1, AXIS="X", CURRENT_CUT=25), self.dir, list(sim.th.pos), meta)
+        # 0.44.1 (RDM-07): a failed put-back raises a clear error once every
+        # put-back was tried, and nothing moves after it (no return to the centre)
+        with self.assertRaises(mech.MechError) as cm:
+            drag.run(sim, Gcmd(CONFIRM=1, AXIS="X", CURRENT_CUT=25), self.dir, list(sim.th.pos), meta)
+        self.assertIn("not put back", str(cm.exception))
+        self.assertIn("Nothing else was moved", str(cm.exception))
+        self.assertNotEqual(sim.th.pos[:2], [150., 152.5])
         now = snapshot(sim)
         self.assertEqual(now["stepper_y"], before["stepper_y"])        # fully put back
         self.assertEqual(now["stepper_x"]["irun"], 11)                 # still at 0.60 A
@@ -1255,7 +1292,13 @@ class Current(Whole, unittest.TestCase):
         before = snapshot(sim)
         sim.refuse = ("stepper_x", "current", "back")
         meta = {"errors": [], "warnings": [], "tests": ["drivers", "drag"]}
-        drag.run(sim, Gcmd(CONFIRM=1, AXIS="X", CURRENT_CUT=25), self.dir, list(sim.th.pos), meta)
+        # 0.44.1 (RDM-07): a failed put-back raises a clear error once every
+        # put-back was tried, and nothing moves after it (no return to the centre)
+        with self.assertRaises(mech.MechError) as cm:
+            drag.run(sim, Gcmd(CONFIRM=1, AXIS="X", CURRENT_CUT=25), self.dir, list(sim.th.pos), meta)
+        self.assertIn("not put back", str(cm.exception))
+        self.assertIn("Nothing else was moved", str(cm.exception))
+        self.assertNotEqual(sim.th.pos[:2], [150., 152.5])
         self.assertEqual(snapshot(sim), before)                         # the driver itself is as it was
         self.assertEqual(sim.drivers["stepper_x"].helper.req_run_current, 0.6)
         self.assertEqual(sim.drivers["stepper_y"].helper.req_run_current, 0.8)
@@ -1348,18 +1391,20 @@ class Current(Whole, unittest.TestCase):
 
     def test_a_reading_that_falls_to_zero_is_called_a_possible_stall(self):
         # a spot that takes 60 % of the motor at full current: at half the current it stalls
+        # 0.44.1 (RDM-07): the stall stops the test in the stroke it happens in (here
+        # the first warm-up stroke), nothing moves after it, and the result says so
         sim = Sim(load=spot("x", 180., 30., 0.6))
-        res = self.go(sim, AXIS="X", CURRENT_CUT=50)
+        res = self.go(sim, expect=mech.MechError, AXIS="X", CURRENT_CUT=50)
         r = res["axes"]["x"]
         self.assertEqual(r["verdict"], "stall", r["text"])
         f = r["findings"][0]
         self.assertEqual(f["kind"], "stall")
         self.assertAlmostEqual(f["at"], 180., delta=10.)
-        self.assertIn("fell to zero at about X = 1", r["text"][0])
+        self.assertRegex(r["text"][0], r"fell to (near )?zero.* at about X = 1")
         self.assertIn("may have lost steps", r["text"][0])
-        self.assertIn("Home the printer again", r["text"][0])
         self.assertIn("50 % lower than usual", r["text"][0])
         self.assertIn("smaller reduction", r["text"][0])
+        self.assertTrue(any("moved nothing after that" in t for t in r["text"]))
         self.assertIn("possible stall at about X = 1", drag.summary_lines(res)[0])
         self.assertIn("home again", drag.summary_lines(res)[0])
         self.assertTrue(r["check"][0].startswith("Home the printer again"))
@@ -1367,34 +1412,29 @@ class Current(Whole, unittest.TestCase):
         sim = Sim(load=spot("x", 180., 30., 0.6))
         res = self.go(sim, AXIS="X", CURRENT_CUT=0)
         self.assertEqual(res["axes"]["x"]["verdict"], "tight_spot")
-        # a driver that reports nothing at all (always 0) is not called a stall
+        # a driver that reports nothing at all (always 0) is not called a stall (0.44.1:
+        # but the test stops, as it cannot tell)
         sim = Sim(base=0., noise=0.)
-        res = self.go(sim, AXIS="X", CURRENT_CUT=25)
+        res = self.go(sim, expect=mech.MechError, AXIS="X", CURRENT_CUT=25)
         self.assertEqual(res["axes"]["x"]["verdict"], "none")
 
     def test_scattered_zeros_on_a_low_reading_are_not_a_stall(self):
-        # StallGuard2, an even axis, usual reading 45 with 20 counts of noise: single
-        # readings touch zero here and there, never three in a row
-        drag.AUTO_SGT = False
-        try:
-            sim = Sim(kind="tmc5160", corexy=False, base=45., noise=20., tcoolthrs=40)
-            res = self.go(sim, AXIS="X", CURRENT_CUT=0)
-        finally:
-            drag.AUTO_SGT = True
-        r = res["axes"]["x"]
-        with open(os.path.join(self.dir, "raw", "drag.json")) as fh:
-            raw = json.load(fh)["x"]["motors"]["stepper_x"]["raw"]
-        self.assertGreaterEqual(sum(1 for v in raw if v == 0), 3)        # zeros there are
-        self.assertNotEqual(r["verdict"], "stall", r["text"])
-        self.assertFalse([f for f in r["findings"] if f["kind"] == "stall"])
-        self.assertNotIn("home", r["headline"])
-        # and with the search on, the reading is lifted well clear of zero first
-        sim = Sim(kind="tmc5160", corexy=False, base=45., noise=20., tcoolthrs=40)
-        res = self.go(sim, AXIS="X", CURRENT_CUT=0)
-        m = res["axes"]["x"]["motors"]["stepper_x"]
-        self.assertGreaterEqual(m["median_raw"], drag.SG_LOW)
-        self.assertEqual(m["min_raw"] > 0, True)
-        self.assertEqual(res["axes"]["x"]["verdict"], "even")
+        # StallGuard2, usual reading 45 with 20 counts of noise: zeros here and there.
+        # 0.44.1 (R1-1): not called a stall, but such a reading cannot show one either,
+        # so the test stops after the first stroke (with or without the SGT search)
+        for auto in (False, True):
+            drag.AUTO_SGT = auto
+            try:
+                sim = Sim(kind="tmc5160", corexy=False, base=45., noise=20., tcoolthrs=40)
+                res = self.go(sim, expect=mech.MechError, AXIS="X", CURRENT_CUT=0)
+            finally:
+                drag.AUTO_SGT = True
+            r = res["axes"]["x"]
+            self.assertNotEqual(r["verdict"], "stall", r["text"])
+            self.assertFalse([f for f in r["findings"] if f["kind"] == "stall"])
+            self.assertEqual(self.meta["drag"]["fault"]["kind"], "unchecked")
+            self.assertIn("cannot be told apart", self.meta["drag"]["axes"]["x"]["broke_off"])
+            self.assertFalse([h for h in sim.drivers["stepper_x"].history if h[1] == "sgt"])
 
     def test_a_tight_spot_stands_out_more_at_the_lower_current(self):
         rise = {}

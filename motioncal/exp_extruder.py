@@ -510,6 +510,13 @@ def chop_ok(dtype, c, clock):
         return True, ""
     if int(c["toff"]) == 1 and int(c["tbl"]) < int(ch.get("toff1_tbl", 0)):
         return False, "toff 1 needs tbl %d or more on this driver" % ch["toff1_tbl"]
+    # 0.44.1 (audit S2 S1): the TMC2660's raw hstrt + hend limit, which
+    # Klipper checks at start-up
+    raw = ch.get("max_raw_sum")
+    if raw is not None and "hstrt" in c and "hend" in c and \
+            int(c["hstrt"]) + int(c["hend"]) > raw:
+        return False, ("hstrt + hend is above %d, which Klipper refuses on "
+                       "this driver" % raw)
     band = ch.get("band")
     try:
         f = drivercalc.chopper_frequency(dtype, int(c["toff"]), clock)
@@ -3240,10 +3247,40 @@ def _current_to(ml, obj, want, force=False, rewrite=False):
             # and a failure there is raised
             rewrite = True
         have = _fields(obj, CUR_FIELDS)
-        for f in ("current_range", "vsense", "globalscaler", "ihold", "irun"):
+        for f in current_write_order(have, target):
             if f in target and f in have and (rewrite or have[f] != target[f]):
                 _set_field(ml, f, target[f])
     return target
+
+
+CUR_ORDER = ("current_range", "vsense", "globalscaler", "ihold", "irun")
+
+
+def _current_weight(f, v):
+    """A number that grows with the current a current field gives: vsense 1
+    is the low range; GLOBALSCALER 0 means full scale (256)."""
+    v = int(v)
+    if f == "vsense":
+        return -v
+    if f == "globalscaler" and v == 0:
+        return 256
+    return v
+
+
+def current_write_order(have, target):
+    """The order to write the current fields in so that the current never
+    goes above both the one before and the one asked for (0.44.1, audit S2
+    "watch" item): first every field whose change lowers the current, then
+    the ones that raise it."""
+    down, up = [], []
+    for f in CUR_ORDER:
+        if f not in have or f not in target:
+            continue
+        if _current_weight(f, target[f]) > _current_weight(f, have[f]):
+            up.append(f)
+        else:
+            down.append(f)
+    return down + up
 
 
 def _still(c):
@@ -3267,6 +3304,25 @@ def _mode_target(raw, want):
     return {}
 
 
+def chop_write_order(now, want):
+    """The order to write toff, hstrt, hend, tbl and intpol in (0.44.1,
+    review R2-6): each SET_TMC_FIELD sends the whole CHOPCONF register, so
+    the driver holds every mix on the way. hstrt and hend as in
+    exp_tests.write_order (the one going down first: HSTRT+HEND stays within
+    both ends); tbl before toff when toff goes to 1 (TOFF 1 needs its blank
+    time first), after it otherwise (a shorter blank time only once toff has
+    left 1)."""
+    from .exp_tests import write_order
+    now = now or {}
+    pair = [f for f in write_order(now, {"hstrt": want.get("hstrt", now.get("hstrt", 0)),
+                                         "hend": want.get("hend", now.get("hend", 0))})
+            if f != "toff"]
+    toff1 = want.get("toff") is not None and int(want["toff"]) == 1
+    head = ["tbl", "toff"] if toff1 else ["toff"]
+    tail = [] if toff1 else ["tbl"]
+    return head + pair + tail + ["intpol"]
+
+
 def apply_state(ml, c, obj, want, toff_ok=True, force=False):
     """Bring the driver to `want`, at standstill. What Klipper holds is read
     first and only what differs is written (everything with force). The
@@ -3278,7 +3334,7 @@ def apply_state(ml, c, obj, want, toff_ok=True, force=False):
     _still(c)
     now = driver_state(ml, obj)
     raw = now["raw"]
-    for f in CHOP + ("intpol",):
+    for f in chop_write_order(now, want):
         if want.get(f) is None or (f == "toff" and not toff_ok):
             continue
         if force or int(want[f]) != now.get(f):
@@ -3387,7 +3443,11 @@ def restore(ml, c, obj, base, raw, toff_ok):
         steps.append(("the run current", lambda: _current_to(ml, obj, back)))
     for f in sorted([f for f in MODE_REGS if f in raw], key=lambda f: f != "tpwmthrs"):
         steps.append((f, lambda f=f: _set_field(ml, f, raw[f])))
-    for f in CHOP + ("intpol",):
+    try:
+        held = _fields(obj, CHOP)
+    except Exception:
+        held = {}
+    for f in chop_write_order(held, base):
         if base.get(f) is not None and (f != "toff" or toff_ok):
             steps.append((f, lambda f=f: _set_field(ml, f, base[f])))
     try:
@@ -3713,6 +3773,14 @@ def _run_tune(ml, gcmd, run_dir, meta):
             for b in left:
                 meta["errors"].append("extruder driver not restored: %s; restart "
                                       "Klipper to return to printer.cfg" % b)
+            if left:
+                # 0.44.1: kept in the recovery list (Save refused, Discard
+                # tries again), as the Use… path does
+                from . import exp_stealth
+                exp_stealth.note_undo_failed(
+                    ml, "extruder", "extruder", "extruder driver settings",
+                    {"key": "extruder", "kind": "extruder", "before": dict(base),
+                     "title": "extruder driver settings"}, "; ".join(left))
         else:
             tn["after"] = "no driver setting had been changed"
         _end(ml, c, meta)
@@ -3944,9 +4012,16 @@ def _apply(ml, gcmd):
         try:
             _put(ml, obj, before, toff_ok)
             return fail("%s The driver was set back to what it was." % why)
-        except ValueError as e:
-            return fail("%s Setting the driver back failed too (%s); a Klipper "
-                        "restart returns it to printer.cfg." % (why, e))
+        except Exception as e:
+            # 0.44.1 (review R2-5): kept in the recovery list (Save refused,
+            # Discard tries again, the dashboard shows it)
+            from . import exp_stealth
+            t = "extruder driver settings"
+            return fail("%s Setting the driver back failed too.%s" % (
+                why, exp_stealth.note_undo_failed(
+                    ml, "extruder", "extruder", t,
+                    {"key": "extruder", "kind": "extruder", "before": dict(before),
+                     "title": t}, str(e))))
 
     try:
         now = apply_state(ml, c, obj, dict(values), toff_ok)
@@ -3961,6 +4036,17 @@ def _apply(ml, gcmd):
         raise undo("StealthChop needs IRUN %d or more for its own tuning; this run "
                    "current gives %d." % (low, irun))
     live = {section: options_for(values)}
+    # 0.44.1 (review R2-2): what was tried and what is kept, for a later
+    # save with TMC autotune switched off (motioncal.py _autotune_base)
+    try:
+        from . import exp_stealth
+        chop = [f for f in CHOP if f in values]
+        exp_stealth.note_driver_change(
+            ml, NAME, {f: before.get(f) for f in chop},
+            ml._live_driver(obj.fields, s_tmc(ml, section)) if (save or queue)
+            else {}, chop, save or queue)
+    except Exception:
+        logging.exception("MotionCal: noting the extruder driver change failed")
     ml._msg(gcmd, "%s now (as Klipper holds it for the driver)" % title)
     # a current is held against what printer.cfg gives, not against what
     # happened to be in the driver: back at the configured one warns of nothing
@@ -4064,6 +4150,20 @@ def commit(ml, item):
         sec = s_tmc(ml, section)
         live = ml._live_driver(obj.fields, sec)
         tuned = {f: values[f] for f in CHOP if f in values}
+        # 0.44.1 (review R2-2, as motioncal.py _driver_commit): the other
+        # driver fields are saved as they were before any try, and the save
+        # is refused when a try changed them since
+        stale = getattr(ml, "_autotune_stale", None)
+        if callable(stale):
+            why = stale({"kind": "driver", "autotune_off": True, "stepper": NAME,
+                         "tuned": tuned})
+            if why:
+                raise ValueError("%s: %s. Restart Klipper to undo the tries (or put "
+                                 "them back by hand), then save again"
+                                 % (NAME, why[0]))
+        base = getattr(ml, "_autotune_base", None)
+        if callable(base):
+            live = dict(live, **base(NAME, tuned))
         want.update(cfgsave.driver_plan(sec, live, tuned, True))
         if keep:
             want[keep["option"]] = keep["value"]

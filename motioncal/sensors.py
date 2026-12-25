@@ -46,6 +46,8 @@ def samples_array(raw):
 # instead (28 MB, the same numbers). Packing one batch of 320 samples takes
 # under 0.1 ms on Klipper's main loop, some ten times a second.
 _started = weakref.WeakSet()    # MotionCal's own clients, until end_clients
+_held = []                      # the same, for clients a weak set cannot hold
+_done = weakref.WeakSet()       # clients finished by finish_client
 
 
 def _packed(msg):
@@ -92,11 +94,21 @@ class PackedBatches(list):
                 self[i] = dict(m, data=d[[0, -1]])
 
 
+def _track(client):
+    try:
+        _started.add(client)
+    except TypeError:               # an object a weak reference cannot hold
+        _held.append(client)
+
+
 def start_client(obj):
     """Start a recording of accelerometer `obj` for a test. A client that
     collects its batches some other way (another plugin's sensor, an older
-    Klipper) is left as it is."""
+    Klipper) is left as it is. 0.44.1: the client is tracked as soon as it
+    exists, before anything else can fail, so end_clients finishes it
+    whatever happens next."""
     client = obj.start_internal_client()
+    _track(client)
     try:
         msgs = getattr(client, "msgs", None)
         if type(msgs) is list:
@@ -104,23 +116,66 @@ def start_client(obj):
             for m in msgs:
                 packed.append(m)
             client.msgs = packed
-            _started.add(client)
     except Exception:
         pass                    # it records all the same
     return client
+
+
+def finish_client(client):
+    """Stop one of MotionCal's clients recording and let go of what it
+    holds. Only once: a client already finished here is left alone."""
+    try:
+        if client in _done:
+            return
+    except TypeError:               # (an object that cannot be hashed)
+        pass
+    try:
+        client.is_finished = True
+    except Exception:
+        pass
+    try:
+        msgs = getattr(client, "msgs", None)
+        if isinstance(msgs, list):
+            del msgs[:]
+        elif msgs is not None and hasattr(msgs, "clear"):
+            msgs.clear()
+    except Exception:
+        pass
+    try:
+        _done.add(client)
+    except TypeError:
+        pass
+    try:
+        _started.discard(client)
+    except TypeError:
+        pass
+    if any(c is client for c in _held):
+        _held[:] = [c for c in _held if c is not client]
+
+
+def start_clients(chips):
+    """start_client for every (name, chip): [(name, client)]. When a later
+    chip fails to start, the clients already started are finished, each
+    once, before the error goes on."""
+    out = []
+    try:
+        for n, o in chips:
+            out.append((n, start_client(o)))
+    except BaseException:
+        for _, c in out:
+            finish_client(c)
+        raise
+    return out
 
 
 def end_clients():
     """After a test, however it ended: no client of MotionCal goes on
     recording. One left open by a Stop in the middle of a recording took
     every batch for another 1000 s (Klipper's own limit)."""
-    for client in list(_started):
-        try:
-            client.is_finished = True
-            del client.msgs[:]
-        except Exception:
-            pass
+    for client in list(_started) + list(_held):
+        finish_client(client)
     _started.clear()
+    del _held[:]
 
 
 def take_samples(client):
