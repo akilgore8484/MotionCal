@@ -131,7 +131,15 @@
   </div>
 <div id="more">
     <h3>Trends and where vibration comes from</h3>
-    <p><b>Trends over time</b> follow a result across runs, and tagged runs (<code>TAG=hot</code>, <code>TAG=cold</code>) compare a warm printer with a cold one. Every run records the temperatures.</p>
+    <p><b>Trends over time</b> lines up the main numbers of your saved runs from oldest to newest, so a slow change shows. No extra test needed: it works from the runs you already have.</p>
+    <ul>
+      <li>Follows the main resonance and the damping of each axis, how alike the two belts are, and the share of motor vibration that phase correction removes.</li>
+      <li>Each sensor and each test mode (Sweep, Pulse) gets a chart of its own, because their numbers cannot be compared.</li>
+      <li>A number is marked as moving only when the change stands out from the normal scatter between runs, and only from four runs on.</li>
+      <li>A main resonance that falls run after run usually means a belt losing tension. Damping that rises can mean something working loose.</li>
+      <li>Tagged runs (<code>TAG=hot</code>, <code>TAG=cold</code>) compare a warm printer with a cold one. Every run records the temperatures.</li>
+    </ul>
+    <p>Keep the test the same (the same place on the bed, the same mode) if you want to follow a trend. The card needs the MotionCal service, which the installer sets up, and at least two runs.</p>
     <p><b>Where the vibration comes from</b> reads the vibration recordings by the spacing along the belt at which a vibration repeats. No extra test needed.</p>
   </div>
 </div>

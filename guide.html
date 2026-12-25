@@ -52,7 +52,7 @@
   <li><b>Belts</b><p>CoreXY only. Look at the similarity and the peak table; a clear difference between the two can point at unequal belt tension.</p></li>
   <li><b>Vibrations</b><p>For the speeds to avoid and the quiet ranges, worth knowing when you set print speeds in the slicer.</p></li>
 </ol>
-<p><b>Everything</b> on the Overview runs steps 2 and 4 to 7 in one go (70 to 85 minutes). Choosing and saving a shaper is still yours to do.</p>
+<p><b>Everything</b> on the Overview runs the whole set in one go: the sensor check and the axes map, phase calibration and verification, input shaper, belts, vibrations and the motor survey (70 to 85 minutes). Homing first, and choosing and saving a shaper afterwards, are still yours to do.</p>
 
 <h2 id="modes">Sweep or Pulse?</h2>
 <p>The input shaper test can shake the toolhead in two ways. The <b>Mode</b> field in the test&rsquo;s setup dialog picks one.</p>
@@ -88,6 +88,15 @@
   <li><b>Use</b> writes the value, including into <code>[autotune_tmc]</code> when TMC Autotune sets it at every start.</li>
 </ol>
 
+<h2 id="mechanics">Checking the mechanics</h2>
+<p>The <b>Mechanics</b> tab has four checks. None of them is part of a first calibration: use them when something looks or sounds wrong, or once in a while.</p>
+<ul>
+  <li><b>Rail drag map</b>: when an axis feels stiff by hand, or the input shaper test says an axis has drag. Home, clear the bed, press <b>Start</b>. A rise in the line is a place where the motors work harder.</li>
+  <li><b>Lost-steps check</b>: after a print with a layer shift, <i>before</i> anything homes the printer or switches the motors off. To have it after every print, copy its line from the card into your end G-code, with <code>TURN_OFF_HEATERS</code> before it.</li>
+  <li><b>Skew and size</b>: when parts that should be square are not. Follow the six steps on the card. Even out the belts first on a CoreXY: unequal belt tension is the usual cause of skew there.</li>
+  <li><b>Z backlash</b>: with a Beacon, Cartographer or another eddy current probe. Home, clear the bed under the probe, press <b>Start</b>.</li>
+</ul>
+
 <h2 id="console">From the console</h2>
 <p>Every test is also a command. A command that moves the printer needs <code>CONFIRM=1</code> and homed axes. Every test accepts <code>TAG=</code>, for example <code>TAG=hot</code>.</p>
 <table>
@@ -102,6 +111,10 @@
   <tr><td><code>MOTIONCAL_TEST_BELTS</code></td><td>CoreXY belt comparison.</td></tr>
   <tr><td><code>MOTIONCAL_TEST_VIBRATIONS</code></td><td>Vibration across speeds and directions.</td></tr>
   <tr><td><code>MOTIONCAL_TUNE_HOMING</code></td><td>Sensorless homing sensitivity, <code>AXIS=X</code> or <code>Y</code>; <code>PARK=</code> is where the other axis stands.</td></tr>
+  <tr><td><code>MOTIONCAL_TEST_DRAG</code></td><td>Rail drag map, <code>AXIS=X</code>, <code>Y</code> or <code>XY</code>.</td></tr>
+  <tr><td><code>MOTIONCAL_STEP_CHECK</code></td><td>Lost-steps check. <code>IN_PRINT=1</code> for the line in the end G-code.</td></tr>
+  <tr><td><code>MOTIONCAL_SQUARE_FILE</code></td><td>Writes the print file for the skew and size square.</td></tr>
+  <tr><td><code>MOTIONCAL_TEST_Z_BACKLASH</code></td><td>Z backlash, with a probe that reads a distance.</td></tr>
   <tr><td><code>MOTIONCAL_DRIVER_REPORT</code></td><td>The TMC driver report. Reads only.</td></tr>
   <tr><td><code>MOTIONCAL_SAVE_PENDING</code></td><td>Saves the waiting list with one <code>SAVE_CONFIG</code>.</td></tr>
   <tr><td><code>MOTIONCAL_DISCARD_PENDING</code></td><td>Puts the waiting list back.</td></tr>
@@ -110,7 +123,7 @@
 
 </article>
 <nav class="local" aria-label="On this page"><b>On this page</b>
-  <a href="#open">Opening the dashboard</a><a href="#info">The &#9432; buttons</a><a href="#safety">Safety first</a><a href="#first">A first calibration</a><a href="#modes">Sweep or Pulse?</a><a href="#use">Use, the waiting list and Save</a><a href="#results">Reading results</a><a href="#homing">Tuning sensorless homing</a><a href="#console">From the console</a>
+  <a href="#open">Opening the dashboard</a><a href="#info">The &#9432; buttons</a><a href="#safety">Safety first</a><a href="#first">A first calibration</a><a href="#modes">Sweep or Pulse?</a><a href="#use">Use, the waiting list and Save</a><a href="#results">Reading results</a><a href="#homing">Tuning sensorless homing</a><a href="#mechanics">Checking the mechanics</a><a href="#console">From the console</a>
 </nav>
 </div>
 
