@@ -2,6 +2,13 @@
 
 Usage: mech_square_view.py PORT DATA_DIR [nosection|loaded]
 
+0.43.1: the tab is laid out like the Overview. "Run a mechanics check" has
+the button "Skew and size", which opens the print file dialog; "Reports" has
+the tile with the latest result in one line; the tile opens the report page
+(state line, steps, the form, the result, Use…, earlier measurements). The
+form survives a redraw of the tab, and the report opens when the file is
+written.
+
 Normal (mock printer: a 350 mm CoreXY with PRINT_START and PRINT_END macros,
 a [skew_correction] section, no skew in force):
   the card: its help (what it does, how it measures, how to read the result,
@@ -81,12 +88,38 @@ def info():
     return (r.get("result") or r)["square"]
 
 
-async def open_tab(pg):
+BUTTON = "#mechActs button[data-mech=square]"
+TILE = "#mechReports button[data-mrep=square]"
+
+
+async def open_tab(pg, report=True):
+    """Load the page and open the Mechanics tab; with report, also the
+    skew and size report (its tile is always there to click)."""
     await pg.goto("http://127.0.0.1:%d/motioncal/" % PORT)
     await pg.wait_for_timeout(1500)
     await pg.click("nav button[data-tab=mech]")
+    await pg.wait_for_selector(TILE, timeout=20000)
+    await pg.wait_for_function("() => !!mechInfo", timeout=15000)
+    await pg.wait_for_timeout(300)
+    if report:
+        await open_report(pg)
+
+
+async def open_report(pg):
+    if not await pg.locator("#sqGo").count():
+        await pg.click(TILE)
     await pg.wait_for_selector("#sqGo", timeout=20000)
     await pg.wait_for_timeout(300)
+
+
+async def open_file(pg):
+    """The file dialog: from "Run a mechanics check", so back out of an
+    open report first."""
+    if await pg.locator("#mechBack").count() and await pg.locator("#mechBack").is_visible():
+        await pg.click("#mechBack")
+    await pg.wait_for_selector(BUTTON + ":not([disabled])", state="visible", timeout=10000)
+    await pg.click(BUTTON)
+    await pg.wait_for_selector("#sqDlg[open]")
 
 
 async def text(pg, sel):
@@ -117,8 +150,7 @@ async def work_out(pg, expect):
 
 
 async def write_file(pg, tick=True, check_print=False, **fields):
-    await pg.click(CARD + " [data-sq-file]")
-    await pg.wait_for_selector("#sqDlg[open]")
+    await open_file(pg)
     for k, v in fields.items():
         await pg.fill("#sqDlg [data-sq-o=%s]" % k, v)
     if tick and await pg.locator("#sqOkRow").is_visible():
@@ -139,7 +171,7 @@ async def main():
         pg.on("pageerror", lambda e: errs.append(str(e)))
         pg.on("console", lambda m: errs.append("console: " + m.text) if m.type == "error"
               and "Failed to load resource" not in m.text else None)
-        await open_tab(pg)
+        await open_tab(pg, report=bool(MODE))
 
         if MODE == "nosection":
             now = await text(pg, CARD + " [data-sq-now]")
@@ -171,14 +203,14 @@ async def main():
             line = await text(pg, CARD + " [data-sq-line]")
             check("loaded: the line names the profile the macro loads, and says the macro has it",
                   "SKEW_PROFILE LOAD=my_skew" in line and "Your macro PRINT_START already has this line" in line, line)
-            await pg.click(CARD + " [data-sq-file]")
-            await pg.wait_for_selector("#sqDlg[open]")
+            await open_file(pg)
             await pg.check("#sqChk")
             await pg.wait_for_timeout(150)
             check("loaded: a check print gets no warning, PRINT_START loads the profile",
                   not await pg.locator("#sqChkWarn").is_visible()
                   and "with skew correction left on" in await text(pg, "#sqLines"), await text(pg, "#sqLines"))
             await pg.click("#sqCancel")
+            await open_report(pg)
             await pg.click(CARD + " [data-sq-use]")
             await pg.wait_for_selector("#xsDlg[open]")
             check("loaded: Use… offers that name", await pg.input_value("#xsSqProf") == "my_skew")
@@ -201,7 +233,28 @@ async def main():
             print("mech_square_view loaded: %d failed: %s" % (len(FAILS), FAILS) if FAILS else "mech_square_view loaded: all passed")
             return 1 if FAILS else 0
 
-        # ---- the card ------------------------------------------------------
+        # ---- the tab (0.43.1): a button that starts, a tile that reports -----
+        btn = await pg.evaluate("s => [...document.querySelectorAll(s + ' span')].map(e => e.textContent)", BUTTON)
+        check("Run a mechanics check has the button, with one line under its name",
+              btn == ["Skew and size", "Write the print file for the test square (about 16 minutes to print)."]
+              and not await pg.is_disabled(BUTTON), btn)
+        tile = await pg.evaluate("s => [...document.querySelectorAll(s + ' span')].map(e => e.textContent)", TILE)
+        check("Reports has the tile; without a result it says what gives one, and it can be opened",
+              tile == ["Skew and size", "Print the square, then type your numbers in here."]
+              and not await pg.is_disabled(TILE), tile)
+        check("the Status card and the camera are on the tab",
+              await pg.locator("#t-mech #mechTop").count() == 1 and await pg.locator("#t-mech #mechTop .card").count() >= 1)
+        await open_report(pg)
+        check("the tile opens the report, alone, under a way back",
+              await pg.locator(CARD).is_visible() and await pg.locator("#mechBack").is_visible()
+              and not await pg.locator("#mechActs").is_visible() and not await pg.locator(TILE).count())
+        check("no Start or Write button on the report page",
+              await pg.locator(CARD + " [data-sq-file]").count() == 0
+              and "The file is written from Run a mechanics check, with the button Skew and size" in await text(pg, CARD + " [data-sq-step='1']")
+              and "No file has been written yet." in await text(pg, CARD + " [data-sq-noplan]"),
+              await text(pg, CARD + " [data-sq-step='1']"))
+
+        # ---- the report page ---------------------------------------------------
         check("the card is on the Mechanics tab", await pg.locator(CARD).is_visible()
               and "Skew and size" in await text(pg, CARD + " > h2"))
         check("the card has an ⓘ", await pg.locator(CARD + " > h2 .hbtn").count() == 1)
@@ -249,6 +302,21 @@ async def main():
         await fill(pg, ac="130.30")
         check("it says what is still missing", await pg.is_disabled("#sqGo")
               and await text(pg, "#sqGoWhy") == "Still missing: BD, AD.", await text(pg, "#sqGoWhy"))
+        # the tab is drawn again while somebody types (the frame does that whenever the printer reports something new)
+        await pg.click(CARD + ' [data-fld="sq_bd"] .hbtn')
+        await pg.click(CARD + " [data-sq-f=bd]")
+        await pg.keyboard.type("12")
+        await pg.evaluate("() => renderMech()")
+        await pg.wait_for_timeout(700)
+        await pg.keyboard.type("9.9")
+        kept = await pg.evaluate("""() => ({ac: document.querySelector('#mech_square [data-sq-f=ac]').value,
+            bd: document.querySelector('#mech_square [data-sq-f=bd]').value,
+            focus: (document.activeElement.dataset || {}).sqF || '',
+            help: !!document.querySelector('#mech_square .fhelp[data-fhelp="sq_bd"]'),
+            more: document.querySelector('#mech_square details.mech-square-more').open})""")
+        check("a redraw of the tab leaves the form as it is: the numbers, the cursor, an open help text, the opened sizes",
+              kept == {"ac": "130.30", "bd": "129.9", "focus": "bd", "help": True, "more": True}, kept)
+        await pg.click(CARD + ' [data-fld="sq_bd"] .hbtn')
         await fill(pg, bd="about 130", ad="99.80")
         check("it refuses what is not a number", await pg.is_disabled("#sqGo")
               and "Type plain numbers in millimetres" in await text(pg, "#sqGoWhy") and "(BD)" in await text(pg, "#sqGoWhy"),
@@ -312,10 +380,24 @@ async def main():
               "Nothing was changed." in res and "advises against trimming rotation_distance" in res, res)
         await pg.locator(CARD).screenshot(path=os.path.join(SHOTS, "result.png"))
 
+        # ---- the tile's line, and the form after a look at the other reports --
+        await pg.click("#mechBack")
+        await pg.wait_for_selector(TILE, timeout=8000)
+        tile = await pg.evaluate("s => [...document.querySelectorAll(s + ' span')].map(e => e.textContent)", TILE)
+        check("the tile carries the latest result in one line",
+              tile == ["Skew and size", "0.31 mm over 100 mm out of square, toward +X."], tile)
+        await open_report(pg)
+        check("the numbers are still in the form after leaving the report and coming back",
+              await pg.input_value(CARD + " [data-sq-f=ac]") == "130.30" and await pg.input_value(CARD + " [data-sq-f=ix]") == "89.95"
+              and await pg.locator(CARD + " [data-sq-res]").count() == 1)
+
         # ---- the print file ------------------------------------------------
-        await pg.click(CARD + " [data-sq-file]")
-        await pg.wait_for_selector("#sqDlg[open]")
+        await open_file(pg)
         dlg = await text(pg, "#sqDlg")
+        check("what a user reads before starting is in the dialog: what it is for, what the print changes and puts back",
+              "What this is for." in await text(pg, "#sqAbout") and "measure two diagonals and one side with calipers" in await text(pg, "#sqAbout")
+              and "Skew correction is switched off while it prints and the acceleration is held to 3000 mm/s²" in dlg
+              and "both are put back" in dlg, await text(pg, "#sqAbout"))
         check("the dialog says what will be written and that nothing heats or moves",
               "MotionCal_square.gcode" in dlg and "Writing the file heats and moves nothing." in dlg
               and "50 to 250 mm fits this bed" in dlg, dlg[:300])
@@ -404,19 +486,22 @@ async def main():
         check("the lines are kept where the shaper tower's setup keeps them",
               st["start"]["lines"] == ["PRINT_START BED={bed} EXTRUDER={nozzle} CHAMBER={chamber}", "G4 P100"]
               and st["end"]["lines"] == ["PRINT_END"] and st["start"]["macro"] == "PRINT_START", st)
+        check("when the file is written the report opens, with the next steps in front of the user",
+              await pg.locator(CARD).is_visible() and await pg.locator("#mechBack").is_visible()
+              and not await pg.locator("#mechActs").is_visible() and not await pg.locator("#sqDlg[open]").count())
         plan = await text(pg, CARD + " [data-sq-plan]")
         check("the card names the file, its size, time and filament",
               "MotionCal_square.gcode is in your G-code folder" in plan and "a 100 mm square" in plan and " min without heating" in plan
               and "m of filament" in plan, plan)
         check("it has not been printed yet", "MotionCal has not seen this file printed yet." in await text(pg, CARD + " [data-sq-print]"))
-        await pg.click(CARD + " [data-sq-file]")
-        await pg.wait_for_selector("#sqDlg[open]")
+        await open_file(pg)
         check("the tick is asked for once: the lines are known the next time",
               not await pg.locator("#sqOkRow").is_visible() and "You confirmed these lines for this printer earlier." in await text(pg, "#sqOkNot")
               and "These are the lines you confirmed for this printer earlier." in await text(pg, "#sqDlg")
               and "G4 P100" in await pg.input_value("#sqStart"))
         check("the last material is offered again", await pg.get_attribute("#sqDlg [data-sq-preset=pla]", "aria-pressed") == "true")
         await pg.click("#sqCancel")
+        await open_report(pg)
         mms.printed(DATA)
         await pg.evaluate("() => sqRedraw()")
         await pg.wait_for_timeout(500)
@@ -520,8 +605,7 @@ async def main():
         await pg.wait_for_selector(CARD + " [data-sq-pill=square]", timeout=8000)
 
         # ---- a check print -------------------------------------------------
-        await pg.click(CARD + " [data-sq-file]")
-        await pg.wait_for_selector("#sqDlg[open]")
+        await open_file(pg)
         check("check print: no warning while the tick is off", not await pg.locator("#sqChkWarn").is_visible())
         await pg.check("#sqChk")
         await pg.wait_for_timeout(150)
@@ -539,8 +623,7 @@ async def main():
         check("check print: written all the same, the card keeps the warning",
               "would run WITHOUT skew correction" in await text(pg, CARD + " [data-sq-planwarn]"),
               await text(pg, CARD + " [data-sq-planwarn]"))
-        await pg.click(CARD + " [data-sq-file]")
-        await pg.wait_for_selector("#sqDlg[open]")
+        await open_file(pg)
         await pg.check("#sqChk")
         await pg.wait_for_timeout(100)
         await pg.click("#sqAddLoad")
@@ -581,6 +664,8 @@ async def main():
         mms.started(DATA)
         await pg.evaluate("() => sqRedraw()")
         await pg.wait_for_selector(CARD + " [data-sq-broken]", timeout=8000)
+        check("the state line at the top says so too",
+              "The last print of the square did not finish" in await text(pg, CARD + " [data-sq-state=broken]"))
         br = await text(pg, CARD + " [data-sq-print]")
         check("a print broken off by a stop or a restart is said to be over, not running",
               "The print did not finish: Klipper was stopped or restarted while it ran" in br

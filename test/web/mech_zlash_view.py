@@ -1,22 +1,29 @@
-"""The Z backlash card on the Mechanics tab (0.43.0).
+"""Z backlash on the Mechanics tab (0.43.0; the tab's layout of 0.43.1).
 
 Usage: mech_zlash_view.py PORT DATA_DIR [switch|none]
 
 Normal (mock printer with a Beacon, test/web/mock_mech_zlash.py):
-  the card: what it does and what to do first, the probe named, Start…; its
-  ⓘ help (what, how, which probes, how to read, how sure, what next); the
-  setup dialog (readings, approach move, place, each with its own ⓘ; a value
+  the button "Z backlash" under "Run a mechanics check" with one line; the
+  report tile greyed out with "run it" while there is no result; nothing of
+  the check's own text on the tab itself; the start dialog (what it does,
+  "Before you start", the probe found, "About this check" with the whole
+  help, then readings, approach move, place, each with its own ⓘ; a value
   the command would refuse keeps Start greyed out with the reason; another
   place shows the toolhead fields and says where the probe measures; Cancel
-  sends nothing); what is sent; the result of the run that follows (pill,
-  headline, the words, the chart with every single reading in two groups,
-  the figures, the table of readings, "nothing was changed"); the other
-  outcomes (none measurable, a coarse run, lost motion near the approach
-  move, the other way round, a probe that failed, a stopped run); earlier
-  results and Show / Back to the latest; no page errors; every theme; phone
-  width.
-"switch" (MOCK_ZLASH=switch): a switching probe. The card says why it cannot
-show lost motion, Start is greyed out, nothing can be sent.
+  sends nothing); what is sent; the report of the run that follows opens by
+  itself (pill, headline, the words, the chart with every single reading in
+  two groups, the figures, the table of readings, "nothing was changed", no
+  Start button), its ⓘ help (what, how, which probes, how to read, how
+  sure, what next); the tile then carries the headline; a redraw of the tab
+  leaves an opened list of readings open; the other outcomes (none
+  measurable, a coarse run, lost motion near the approach move, more than
+  the approach move, the other way round, a probe that failed, a stopped
+  run); earlier results and Show / Back to the latest; a run that arrives
+  while the user is on another tab does not pull him back; no page errors;
+  every theme; phone width.
+"switch" (MOCK_ZLASH=switch): a switching probe. The button is greyed out
+with the reason in short; the report tile opens a page with the full reason
+and the help; nothing can be sent.
 "none" (MOCK_ZLASH=none): no probe.
 
 The runs are written by the mock from a made-up Z axis with play, through
@@ -46,7 +53,8 @@ THEMES = ("instrument", "slate", "titanium", "duotone", "machined", "clean")
 FAILS = []
 NAV = "nav button[data-tab=mech]"
 CARD = "#mech_zlash"
-GO = "#zlGo"
+GO = "#mechActs [data-mech=zlash]"
+TILE = "#mechReports [data-mrep=zlash]"
 R_NONE, R_COARSE, R_NEAR, R_REV, R_ERR, R_STOP, R_LOST, R_MORE = (
     "20270110-100000", "20270110-100100", "20270110-100200", "20270110-100300",
     "20270110-100400", "20270110-100500", "20270110-100600", "20270110-100050")
@@ -71,12 +79,30 @@ def sent():
 
 
 async def open_tab(pg, run=None):
+    """Load the page and open the Mechanics tab; with `run`, open the Z
+    backlash report and wait for that run in it."""
     await pg.goto("http://127.0.0.1:%d/motioncal/" % PORT)
     await pg.wait_for_timeout(1500)
     await pg.click(NAV)
     await pg.wait_for_selector(GO, timeout=20000)
+    await pg.wait_for_selector(TILE, timeout=20000)
     if run:
+        await open_report(pg)
         await wait_run(pg, run)
+    await pg.wait_for_timeout(300)
+
+
+async def open_report(pg):
+    await pg.wait_for_function("s => { const b = document.querySelector(s); return !!b && !b.disabled }", arg=TILE, timeout=20000)
+    await pg.click(TILE)
+    await pg.wait_for_selector(CARD, timeout=10000)
+
+
+async def open_latest(pg):
+    """Open the tab and the Z backlash report with whatever run is latest."""
+    await open_tab(pg)
+    await open_report(pg)
+    await pg.wait_for_selector("#zlResult [data-zl-run]", timeout=20000)
     await pg.wait_for_timeout(300)
 
 
@@ -84,6 +110,12 @@ async def wait_run(pg, run):
     await pg.wait_for_function(
         "id => { const h = document.querySelector('#zlResult [data-zl-run]'); return !!h && h.dataset.zlRun === id }",
         arg=run, timeout=20000)
+
+
+async def tile(pg, sel):
+    """[name, the lines under it, greyed out] of a button or report tile."""
+    return await pg.evaluate("""s => { const b = document.querySelector(s);
+        return [b.querySelector('.t').textContent, [...b.querySelectorAll('.d')].map(d => d.textContent), b.disabled] }""", sel)
 
 
 async def text(pg, sel=CARD):
@@ -112,34 +144,48 @@ async def show(pg, run):
 
 async def unavailable(pg):
     await open_tab(pg)
-    check("%s: the tab and the card are there" % MODE, await pg.locator(CARD).is_visible())
-    check("%s: Start is greyed out" % MODE, await pg.is_disabled(GO))
+    name, lines, off = await tile(pg, GO)
+    check("%s: the button is there and greyed out" % MODE, name == "Z backlash" and off, (name, off))
+    if MODE == "switch":
+        check("switch: the button says why, in short",
+              lines == ["Needs a probe that reads a distance. The probe here ([probe]) only switches."], lines)
+    else:
+        check("none: the button says there is no probe",
+              lines == ["This printer has no probe, and the check measures with the probe."], lines)
+    await pg.evaluate("s => document.querySelector(s).click()", GO)
+    await pg.wait_for_timeout(400)
+    check("%s: nothing opens and nothing is sent" % MODE,
+          not await pg.evaluate("() => document.querySelector('#confirm').open") and sent() == [], sent())
+    name, lines, off = await tile(pg, TILE)
+    check("%s: the report tile says the check cannot run here and can be opened for the reason" % MODE,
+          lines == ["Cannot run on this printer. Open to see why."] and not off, (lines, off))
+    await pg.click(TILE)
+    await pg.wait_for_selector(CARD, timeout=10000)
+    await pg.wait_for_timeout(300)
+    check("%s: the page says plainly that the check cannot run here" % MODE,
+          "This check cannot run on this printer." in await pg.inner_text("#zlCannot")
+          and await pg.locator("#zlBefore").count() == 0 and await pg.locator("#zlAgain").count() == 0)
     why = await pg.inner_text("#zlWhy")
     if MODE == "switch":
-        check("switch: the card says why a switching probe cannot show lost motion",
+        check("switch: the page says in full why a switching probe cannot show lost motion",
               "The probe here ([probe]) only tells the moment it switches" in why
               and "cannot show lost motion" in why
               and "Beacon, Cartographer or an eddy current probe" in why, why)
     else:
-        check("none: the card says there is no probe",
+        check("none: the page says there is no probe",
               why == "This printer has no probe that Klipper knows of, and this check measures with the probe.", why)
-    check("%s: no probe line and no result" % MODE,
-          await pg.locator("#zlProbe").count() == 0 and (await pg.inner_text("#zlResult")).strip() == "")
-    check("%s: the card says plainly that the check cannot run here, and gives no 'before you start'" % MODE,
-          "This check cannot run on this printer." in await pg.inner_text("#zlCannot")
-          and await pg.locator("#zlBefore").count() == 0)
-    await pg.evaluate("() => document.querySelector('#zlGo').click()")
-    await pg.wait_for_timeout(400)
-    check("%s: nothing opens and nothing is sent" % MODE,
-          not await pg.evaluate("() => document.querySelector('#confirm').open") and sent() == [], sent())
-    box = pg.locator(CARD + " > h2 .hbtn")
-    await box.click()
+    check("%s: no result on the page" % MODE, (await pg.inner_text("#zlResult")).strip() == "")
+    await pg.click(CARD + " > h2 .hbtn")
     await pg.wait_for_timeout(200)
     h = await pg.inner_text(CARD + ' .helpbox[data-helpbox="mech_zlash"]')
-    check("%s: the card's help explains which probes can do it" % MODE,
+    check("%s: the page's help explains which probes can do it" % MODE,
           "Which probes." in h and "A probe that switches" in h, h[:200])
     await clean(pg, MODE)
     await shot(pg, "zlash_%s.png" % MODE)
+    await pg.click("#mechBack")
+    await pg.wait_for_timeout(300)
+    check("%s: back to the buttons and the tiles" % MODE,
+          await pg.locator(GO).is_visible() and await pg.locator(CARD).count() == 0)
 
 
 async def main():
@@ -164,40 +210,40 @@ async def main():
 
 
 async def normal(pg):
-    # ---- the card before any run ------------------------------------------
+    # ---- the tab before any run --------------------------------------------
     await open_tab(pg)
-    t = await text(pg)
-    check("the card says what it measures and that it changes nothing",
-          "how much Z movement is lost when Z changes direction" in t and "changes nothing" in t, t[:200])
-    check("the card says what to do first", "Before you start:" in t and "clear the bed under the probe" in t
-          and await pg.locator("#zlCannot").count() == 0)
-    check("the probe is named", "Probe: Beacon." in await pg.inner_text("#zlProbe"))
-    check("Start… is offered", not await pg.is_disabled(GO) and (await pg.inner_text(GO)).strip() == "Start…")
-    check("no result yet, and the card says so",
-          "No Z backlash test has been run yet" in await pg.inner_text("#zlResult"))
-    await clean(pg, "empty")
-
-    # ---- help ---------------------------------------------------------------
-    await pg.click(CARD + " > h2 .hbtn")
-    await pg.wait_for_timeout(200)
-    h = await pg.inner_text(CARD + ' .helpbox[data-helpbox="mech_zlash"]')
-    for word in ("What it is for.", "How it measures.", "Which probes.", "How to read the result.",
-                 "How sure it is.", "What it means for prints.", "What to do next.", "Safety.",
-                 "None measurable (below N µm)", "About N µm lost on reversal", "At least N µm lost on reversal", "lead-screw nuts",
-                 "Klipper has no setting that compensates Z backlash", "MOTIONCAL_TEST_Z_BACKLASH",
-                 "BEACON_ESTIMATE_BACKLASH, that measures the same thing", "it shows every single reading"):
-        check("help: %s" % word, word in h, h[:120])
-    await pg.click(CARD + " > h2 .hbtn")
-    tab = await pg.inner_text("#t-mech")
-    check("the tab's own help button is there", await pg.locator("#t-mech > .tabhelp .hbtn").count() == 1, tab[:80])
+    name, lines, off = await tile(pg, GO)
+    check("the button: its name, one line saying what it does and about how long, and it can be pressed",
+          name == "Z backlash" and not off and len(lines) == 1 and "movement Z loses when it changes direction" in lines[0]
+          and "about half a minute" in lines[0] and len(lines[0]) < 90, (name, lines, off))
+    name, lines, off = await tile(pg, TILE)
+    check("the report tile is greyed out and says to run the check",
+          name == "Z backlash" and off and lines == ["No result yet. Press “Z backlash” above to measure."], (lines, off))
+    t = await pg.inner_text("#t-mech")
+    check("nothing of the check's own instructions stays on the tab",
+          "Before you start" not in t and "Probe: Beacon" not in t and await pg.locator(CARD).count() == 0, t[:200])
+    check("the tab's own help button is there", await pg.locator("#t-mech > .tabhelp .hbtn").count() == 1)
 
     # ---- the setup dialog ---------------------------------------------------
     await pg.click(GO)
     await pg.wait_for_selector("#zlRep", timeout=5000)
     dlg = await pg.inner_text("#confirm")
-    check("dialog: says what will happen, in plain words",
-          "Brings the Beacon to its measuring height with one ordinary probe" in dlg
+    check("dialog: says what the check does and what will happen, in plain words",
+          "how much Z movement is lost when Z changes direction" in dlg
+          and "One ordinary probe brings the Beacon to its measuring height" in dlg
           and "Clear the bed under the probe" in dlg and "Nothing is changed or saved" in dlg, dlg[:300])
+    above = await pg.evaluate("""() => { const y = s => document.querySelector(s).getBoundingClientRect().top;
+        return y('#zlBefore') < y('#zlProbe') && y('#zlProbe') < y('#zlRep') }""")
+    check("dialog: 'Before you start' and the probe found stand above the options",
+          above and "Before you start:" in await pg.inner_text("#zlBefore")
+          and "clear the bed under the probe" in await pg.inner_text("#zlBefore")
+          and "Probe: Beacon." in await pg.inner_text("#zlProbe"))
+    await pg.click('#confirm [data-fh="zl_about"]')
+    await pg.wait_for_timeout(150)
+    ht = await pg.inner_text('#confirm .fhelp[data-fhelp="zl_about"]')
+    check("dialog: 'About this check' opens the whole help", "Which probes." in ht and "How to read the result." in ht
+          and "BEACON_ESTIMATE_BACKLASH" in ht, ht[:120])
+    await pg.click('#confirm [data-fh="zl_about"]')
     vals = await pg.evaluate("() => [zlRep.value, zlStep.value, zlPlace.value, zlRep.min, zlRep.max, zlStep.min, zlStep.max]")
     check("dialog: defaults and limits from the printer", vals == ["6", "0.4", "mid", "3", "20", "0.1", "0.9"], vals)
     check("dialog: the toolhead fields are hidden for the middle of the bed",
@@ -272,6 +318,9 @@ async def normal(pg):
     s = sent()
     check("what is sent: readings, approach move and place, with CONFIRM=1",
           s == ["MOTIONCAL_TEST_Z_BACKLASH REPEATS=8 STEP=0.3 X=60 Y=45 CONFIRM=1"], s)
+    check("run: the report of a check started on this tab opens by itself, under the way back",
+          await pg.locator(CARD).is_visible() and await pg.locator("#mechBack").is_visible()
+          and not await pg.locator(GO).is_visible())
     t = await text(pg, "#zlResult")
     check("run: latest result with pill and headline",
           "Latest result" in t and await pg.get_attribute("#zlResult [data-zl-status]", "data-zl-status") == "lost"
@@ -287,10 +336,54 @@ async def normal(pg):
           and "approach move 0.30 mm at 5 mm/s" in facts and "Beacon at X 60, Y 65" in facts, facts)
     check("run: says that nothing was changed",
           "Klipper has no setting that compensates Z backlash" in await pg.inner_text("#zlChanged"))
+    check("run: no Start button on the report page, and a line on how to measure again",
+          await pg.locator(CARD + " button.primary").count() == 0
+          and "press “Z backlash” under “Run a mechanics check”" in await pg.inner_text("#zlAgain"))
     await pg.click("#zlResult details summary")
     rows = await pg.locator("#zlResult details table tr").count()
     check("run: the table of single readings", rows == 17, rows)
+    await pg.evaluate("() => renderMech()")
+    await pg.wait_for_timeout(700)
+    check("run: a redraw of the tab leaves the opened list of readings open",
+          await pg.evaluate("() => document.querySelector('#zlResult details').open"))
     await clean(pg, "run")
+
+    # ---- help on the report page ------------------------------------------
+    await pg.click(CARD + " > h2 .hbtn")
+    await pg.wait_for_timeout(200)
+    h = await pg.inner_text(CARD + ' .helpbox[data-helpbox="mech_zlash"]')
+    for word in ("What it is for.", "How it measures.", "Which probes.", "How to read the result.",
+                 "How sure it is.", "What it means for prints.", "What to do next.", "Safety.",
+                 "None measurable (below N µm)", "About N µm lost on reversal", "At least N µm lost on reversal", "lead-screw nuts",
+                 "Klipper has no setting that compensates Z backlash", "MOTIONCAL_TEST_Z_BACKLASH",
+                 "BEACON_ESTIMATE_BACKLASH, that measures the same thing", "it shows every single reading"):
+        check("help: %s" % word, word in h, h[:120])
+    await pg.click(CARD + " > h2 .hbtn")
+
+    # ---- back to the tiles --------------------------------------------------
+    await pg.click("#mechBack")
+    await pg.wait_for_timeout(300)
+    name, lines, off = await tile(pg, TILE)
+    check("the tile carries the headline and the run",
+          not off and re.match(r"About (29|30|31) µm lost on reversal$", lines[0]) is not None
+          and lines[1].startswith("Run 20270202-"), lines)
+    check("back on the tab the button can be pressed again", not (await tile(pg, GO))[2] and await pg.locator(CARD).count() == 0)
+
+    # ---- a run that arrives while the user is on another tab ---------------
+    await pg.click(GO)
+    await pg.wait_for_selector("#zlRep", timeout=5000)
+    await pg.click("#cfYes")
+    await pg.wait_for_timeout(1200)
+    await pg.click("nav button[data-tab=history]")
+    await pg.wait_for_timeout(300)
+    await pg.evaluate("() => renderMech()")         # the tab is drawn while he is elsewhere
+    await pg.wait_for_timeout(1500)
+    check("a run that arrives while the user is on another tab does not pull him back",
+          await pg.evaluate("() => tab") == "history" and len(sent()) == 2, sent())
+    await pg.click(NAV)
+    await pg.wait_for_timeout(1500)
+    check("... and its report does not open later by itself either", await pg.locator(CARD).count() == 0
+          and (await tile(pg, TILE))[1][0].startswith("About "))
 
     # ---- the other outcomes -------------------------------------------------
     mz.make_run(DATA, R_NONE, "none")
@@ -301,7 +394,7 @@ async def normal(pg):
     mz.make_run(DATA, R_STOP, "stopped")
     more = mz.make_run(DATA, R_MORE, "more")
     lost = mz.make_run(DATA, R_LOST, "lost", tag="warm")
-    await open_tab(pg)
+    await open_latest(pg)
     await pg.wait_for_selector("#zlEarlier [data-zl-show]", timeout=20000)
     t = await text(pg, "#zlEarlier")
     check("earlier results are listed with their results",
@@ -360,7 +453,7 @@ async def normal(pg):
     # ---- themes and phone width --------------------------------------------
     for th in THEMES:
         await pg.evaluate("t => { localStorage.setItem('motioncal.theme', t) }", th)
-        await open_tab(pg)
+        await open_latest(pg)
         await pg.wait_for_selector("#zlChart", timeout=20000)
         seen = await pg.evaluate("""() => { const c = document.querySelector('#zlChart [data-zl-dot]'), card = document.querySelector('#mech_zlash');
             return [getComputedStyle(c).fill, getComputedStyle(card).backgroundColor, document.documentElement.dataset.theme] }""")
@@ -368,7 +461,7 @@ async def normal(pg):
         await shot(pg, "zlash_%s.png" % th)
     await pg.evaluate("() => localStorage.removeItem('motioncal.theme')")
     await pg.set_viewport_size({"width": 390, "height": 800})
-    await open_tab(pg)
+    await open_latest(pg)
     await pg.wait_for_selector("#zlChart", timeout=20000)
     wide = await pg.evaluate("""() => { const c = document.querySelector('#mech_zlash'), r = c.getBoundingClientRect();
         return [...c.querySelectorAll('p, svg, .mech-zlash-top, .mech-zlash-facts')].filter(e => e.getBoundingClientRect().right > r.right + 1).length }""")

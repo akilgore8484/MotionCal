@@ -19,6 +19,11 @@ noise, a lower number for a higher load) go through drag.py's own analysis.
   unsure   X: the passes do not agree
   nomap    X: the reading sits at zero
   belt     X: a tight spot that only stepper_x shows
+  stall    X: a spot so tight that the reading falls to zero there at a
+           current cut by 50 %
+
+`cut` is the current reduction in percent (0.43.1; 25 unless given): the
+motors run at 0.80 A and are measured at (100 - cut) % of it.
 
 This file may be distributed under the terms of the GNU GPLv3 license.
 """
@@ -51,6 +56,9 @@ class _Driver:
 
     def get_tmc_frequency(self):
         return 12000000.
+
+    def get_status(self, eventtime=None):
+        return {"run_current": 0.8, "hold_current": 0.8}
 
 
 class _Stepper:
@@ -92,7 +100,8 @@ class _Printer:
             "kinematics": "corexy" if corexy else "cartesian",
             "steppers": {n: {"microsteps": 16, "full_steps_per_rotation": 200,
                              "rotation_distance": 40.,
-                             "driver": {"section": "%s %s" % (kinds[n][0], n)}}
+                             "driver": {"section": "%s %s" % (kinds[n][0], n),
+                                        "run_current": 0.8}}
                          for n in kinds},
             "axes": {"x": {"min": 0., "max": 300.}, "y": {"min": 0., "max": 300.},
                      "z": {"min": 0., "max": 250.}},
@@ -136,12 +145,13 @@ KINDS = {
     "oneway": {"x": lambda pos, d, p, m: _spot(100., 0.35)(pos) if d < 0 else 0.},
     "dirs": {"x": lambda pos, d, p, m: 0.2 if d > 0 else 0.},
     "unsure": {"x": lambda pos, d, p, m: 0.3 * math.sin(1.7 * p + pos / 60.)},
-    "nomap": {"x": lambda pos, d, p, m: 1.0},
+    "nomap": {"x": lambda pos, d, p, m: 0.745},
     "belt": {"x": lambda pos, d, p, m: _spot(180., 0.5)(pos) if m == "stepper_x" else 0.},
+    "stall": {"x": lambda pos, d, p, m: _spot(180., 0.6)(pos)},
 }
 
 
-def _readings(plan, load, passes, rng, base=200., noise=3.):
+def _readings(plan, load, passes, rng, base=200., noise=3., gain=1.):
     """What a run stores for one axis: per motor the stroke, position, speed
     and raw reading of every sample, the ramps included."""
     lo, hi, v, acc = plan["lo"], plan["hi"], plan["speed"], plan["accel"]
@@ -161,7 +171,8 @@ def _readings(plan, load, passes, rng, base=200., noise=3.):
                 pos = lo + along if d > 0 else hi - along
                 edge = min(along, (hi - lo) - along)
                 vel = v if edge >= ramp else math.sqrt(max(0., 2. * acc * edge))
-                f = load(pos, d, s // 2, m["stepper"]) if load else 0.
+                # (friction is a fixed load: a larger share at a lower current)
+                f = gain * load(pos, d, s // 2, m["stepper"]) if load else 0.
                 raw = int(max(0, min(1023, round(base * (1. - f) + rng.gauss(0, noise)))))
                 r["stroke"].append(s)
                 r["pos"].append(round(pos, 3))
@@ -171,21 +182,25 @@ def _readings(plan, load, passes, rng, base=200., noise=3.):
 
 
 def make_run(data, run_id, kind="even", axes="xy", speed=None, passes=3, tag=None,
-             mode=None, restored=True, sgt=None):
+             mode=None, restored=True, sgt=None, cut=25.):
     """Write a drag map run (meta.json, raw/drag.json, results.json)."""
     pr = _Printer(mode_of(data) if mode is None else mode)
     rng = random.Random(hash((run_id, kind)) & 0xffff)
     meta = {"run_id": run_id, "version": "0.43.0", "created": time.time(),
             "tests": ["drivers", "drag"], "done": ["drivers", "drag"],
-            "command": "MOTIONCAL_TEST_DRAG AXIS=%s CONFIRM=1" % axes.upper(),
+            "command": "MOTIONCAL_TEST_DRAG AXIS=%s CURRENT_CUT=%g CONFIRM=1" % (axes.upper(), cut),
             "warnings": [], "errors": [], "finished": time.time(),
             "drag": {"label": "", "axes": {}, "skipped": {}, "passes": passes,
-                     "speed_asked": speed, "notes": [], "restored": restored}}
+                     "speed_asked": speed, "notes": [], "restored": restored,
+                     "current_cut": float(cut)}}
     if tag:
         meta["tag"] = tag
     raw = {}
     for a in axes:
-        p = drag.axis_plan(pr, a, speed)
+        p = drag.axis_plan(pr, a, speed, cut=cut)
+        for m in p["motors"]:       # as after the test set the current: the nearest step
+            if m.get("ok") and (m.get("current") or {}).get("can") and cut:
+                m["current"]["used"] = round(int(m["current"]["target"] * 20 + .5) / 20., 3)
         if not p["ok"]:
             meta["drag"]["skipped"][a] = p["why"]
             continue
@@ -198,7 +213,8 @@ def make_run(data, run_id, kind="even", axes="xy", speed=None, passes=3, tag=Non
                     m.update(sgt_was=sgt[0], sgt_used=sgt[1])
                     p["notes"].append(drag.sgt_note(m["stepper"], sgt[0], sgt[1]))
         meta["drag"]["axes"][a] = p
-        raw[a] = {"motors": _readings(p, KINDS[kind].get(a), passes, rng)}
+        raw[a] = {"motors": _readings(p, KINDS[kind].get(a), passes, rng,
+                                      gain=100. / (100. - cut))}
     d = os.path.join(data, "runs", run_id)
     os.makedirs(os.path.join(d, "raw"), exist_ok=True)
     with open(os.path.join(d, "raw", drag.RAW_FILE), "w") as f:
@@ -223,5 +239,5 @@ def handle(script, data, applied):
     make_run(data, time.strftime("20270201-%H%M%S") + "-%d" % _n[0], "tight",
              axes=kv.get("AXIS", "XY").lower(),
              speed=float(kv["SPEED"]) if kv.get("SPEED") else None,
-             passes=int(kv.get("PASSES", 3)))
+             passes=int(kv.get("PASSES", 3)), cut=float(kv.get("CURRENT_CUT", 25)))
     return True

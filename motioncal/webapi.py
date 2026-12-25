@@ -135,7 +135,8 @@ COMMANDS = {
     "stealth_apply": ("MOTIONCAL_STEALTH_APPLY",
                       ("STEPPER", "PWM_OFS", "PWM_GRAD", "SAVE", "QUEUE", "REQ"), False),
     # Mechanics tab (0.43.0): the rail drag map (motioncal/mech/drag.py)
-    "test_drag": ("MOTIONCAL_TEST_DRAG", ("AXIS", "SPEED", "PASSES", "TAG"), True),
+    "test_drag": ("MOTIONCAL_TEST_DRAG",
+                  ("AXIS", "SPEED", "PASSES", "CURRENT_CUT", "TAG"), True),
     # sensorless homing tuning (0.40.0, motioncal/exp_homing.py)
     # Mechanics tab (0.43.0): the lost-steps check
     "step_check": ("MOTIONCAL_STEP_CHECK", ("TOLERANCE", "Z_HOP", "TAG"), True),

@@ -167,6 +167,7 @@ UNITS = (
          env={"MOCK_NEW_RUN": "20261218-072517"}),
        # Mechanics tab, Z backlash (0.43.0): a Beacon; a switching probe, which cannot show lost
        # motion (the card says why and offers no test); no probe
+       U("mock4", [T("mech_tab_view")], clean=M4 + SQR + ("mech_steps.json",)),      # the tab's frame (0.43.1)
        U("mock4", [T("mech_zlash_view", args=("{data}",))], clean=M4),
        U("mock4", [T("mech_zlash_view@switch", "mech_zlash_view", args=("{data}", "switch"))],
          env={"MOCK_ZLASH": "switch"}, clean=M4),

@@ -11,7 +11,8 @@ Normal (the new run is a belt test alone):
   and "Open in a new tab"; Escape closes it; it does not come again, also not
   after a reload; it waits while another dialog is open and while somebody
   types in a field, and opens when that is over; Close closes it; a test
-  without a belt test opens nothing.
+  without a belt test opens nothing; a belt test that ends while the
+  Mechanics tab is open (0.43.1: it has the Status card too) opens it there.
 "all" (the new run holds the input shaper tests too, as "Everything" does):
   the offer to save the input shaper comes first, the report after it is
   closed.
@@ -124,6 +125,26 @@ async def main():
         check(not await is_open(pg), "and not after a reload")
         check(await pg.evaluate("id=>localStorage.getItem('motioncal.beltReportShown.'+id)", first) == "1",
               "the browser remembers the run it was shown for")
+
+        # ---- 0.43.1: the Mechanics tab has the Status card too; a belt test that ends there opens its report
+        # over that tab, and the tab stays as it was
+        await start(pg)
+        await pg.click("nav button[data-tab=mech]")
+        await pg.wait_for_selector("#mechActs button")
+        await finished(pg)
+        try:
+            await pg.wait_for_selector(OPEN, timeout=4000)
+        except Exception:
+            pass
+        check(await is_open(pg) and await pg.evaluate("tab") == "mech",
+              "it opens over the Mechanics tab as over any other")
+        check(await pg.locator("#mechTop .card").count() >= 1 and await pg.locator("#mechActs").is_visible()
+              and await pg.locator("#mechDetail .card").count() == 0,
+              "the Mechanics tab under it keeps its Status card and buttons; no mechanics report is opened")
+        await pg.click("#repDlgClose")
+        await pg.wait_for_timeout(400)
+        check(not await is_open(pg), "and Close closes it there")
+        first = (await pg.inner_text("#repDlgTitle")).split()[-1]
 
         # ---- it waits for an open dialog
         await start(pg)

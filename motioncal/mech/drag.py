@@ -51,7 +51,42 @@ move at 60-300 RPM (AT#2, up to about 400 full steps). So after the switch
 the motors stand for exp_stealth.at1_hold(), make a short slow move that
 brings the driver to run current, stand again, and stand once more after
 each warm-up stroke; the warm-up strokes themselves run at the test speed
-(1.5 turns per second = 90 RPM by default) with a moderate acceleration.
+(100 mm/s by default: 150 RPM with a rotation_distance of 40) with a moderate
+acceleration.
+
+The motor current (0.43.1). Rail friction is a fixed load. With less current
+it is a larger share of what the motor can do, so it should stand out more in
+the load reading (a rule of thumb). Trinamic's application note AN-002 says,
+in its part on StallGuard2 and choosing a motor, that resistive losses, which
+disturb the reading, rise with the square of the current while torque rises
+in proportion: that holds for the drivers read in SpreadCycle. Of StallGuard4
+(the reading of a TMC2209, and of a TMC2240 in StealthChop) the same note
+says the value becomes more consistent as the current increases, so there a
+run without a reduction may be the better one; the dashboard says so. The
+default is the same for all (the owner's choice). So the run current of every motor that turns is
+lowered for the measurement by CURRENT_CUT percent (25 by default, 0 to 50),
+the way SET_TMC_CURRENT does it, and put back in the same `finally`: with
+SET_TMC_CURRENT, and then field by field where the driver's current
+registers are not exactly as they were (a current handed back can land one
+step beside the old one). The catch is lost steps: with too little current a
+tight spot stalls the motor. A current below FLOOR_SHARE of the configured
+run current or below FLOOR_AMPS is refused, and a reading that falls to zero
+(the stall end of the scale) is reported with the advice to home again.
+
+The order at each axis, all at a standstill at the start of the stroke:
+  1. mode, thresholds, CoolStep (the fields above)
+  2. the current: before the StealthChop standstill and the short move,
+     because the driver tunes its StealthChop regulation for the current it
+     has (AT#1 wants the run current of the measurement), and before the
+     warm-up, so that the SGT search of StallGuard2 drivers sees the reading
+     as it will be measured
+  3. standstill, short move, standstill; warm-up strokes with the SGT search
+  4. the measured strokes
+Put back in reverse: SGT, the current, then the fields of step 1.
+MotionCal's phase correction mutes itself while a driver's current or mode
+differs from what its table was made with (phase/engine.py compares irun,
+globalscaler, vsense and the mode at every flush) and comes back by itself
+once they are as before.
 
 The limits used in the verdict (LIMITS below) are rules of thumb of
 MotionCal's own, and the texts say so.
@@ -70,7 +105,17 @@ LABEL = ""
 RAW_FILE = "drag.json"
 
 MARGIN = 10.0           # mm kept free at each end of travel (as exp_stealth)
-DEFAULT_REV_S = 1.5     # default speed: this many motor turns per second
+DEFAULT_SPEED = 100.0   # mm/s (0.43.1; before: 1.5 motor turns per second)
+CUT_DEFAULT = 25.0      # % less run current for the measurement
+CUT_MAX = 50.0
+CUTS = (0, 10, 25, 40, 50)      # what the dashboard offers
+FLOOR_SHARE = 0.45      # of the configured run current: nothing lower is set
+FLOOR_AMPS = 0.25       # A: ... and nothing below this
+STEALTH_IRUN_MIN = 8    # the datasheets' least current setting for StealthChop tuning
+CUR_FIELDS = ("vsense", "globalscaler", "current_range", "irun", "ihold")
+STALL_READINGS = 3      # readings at zero one after the other in one stroke, at
+                        # constant speed: a stall is possible (single zeros
+                        # here and there are noise on a low reading)
 GOOD_REV_S = 1.0        # below this the reading says little (rule of thumb)
 MIN_SPEED = 5.0         # mm/s: nothing slower is attempted
 ACCEL = 1000.0          # mm/s^2 for the strokes (or max_accel if lower): gentle,
@@ -92,7 +137,8 @@ TCOOL_OPEN = 0xfffff
 AUTO_SGT = True
 SGT_RANGE = (-64, 63)
 SGT_TRIES = 6           # changes of SGT per axis at most
-SG_LOW = 40             # a median reading below this is too close to zero
+SG_LOW = 150            # a median reading below this is too close to zero: with
+                        # the usual noise single readings would touch it
 SG_HIGH = 980           # ... above this too close to the top (of 1023)
 
 # rules of thumb (all in % of the axis's median reading)
@@ -284,12 +330,55 @@ def sgt_note(name, was, used):
 
 
 def default_speed(motors, vmax):
-    """motors: [(rev_mm, share)] with share = motor mm per toolhead mm.
-    The speed at which the slowest-turning motor makes DEFAULT_REV_S turns
-    per second, held below max_velocity."""
-    need = [DEFAULT_REV_S * rev / share for rev, share in motors if rev and share]
-    v = max(need) if need else 60.0
-    return max(MIN_SPEED, min(float(vmax), v))
+    """100 mm/s, held below max_velocity. (motors is kept for callers of
+    0.43.0, which chose the speed from the motor's turns per second.)"""
+    return max(MIN_SPEED, min(float(vmax), DEFAULT_SPEED))
+
+
+def current_plan(now, cfg, cut, facts=None):
+    """The run current for the measurement. now: the driver's run current
+    as it is (A); cfg: run_current in printer.cfg or None; cut: percent.
+    Returns {"can", "ok", "why", "now", "cfg", "cut", "target", "floor",
+    "back"}. back: what is handed to SET_TMC_CURRENT afterwards: the
+    printer.cfg value when the driver is at it (the driver reports the
+    nearest current it can set, and handing that back can land one step
+    lower), otherwise what it reports; on Kalico its own remembered run
+    current, so that the current after the next homing is what the user had
+    set; never above what the helper accepts (facts: helper_facts())."""
+    facts = facts or {}
+    now = float(now)
+    ref = float(cfg) if cfg else now
+    floor = max(FLOOR_SHARE * ref, FLOOR_AMPS)
+    target = now * (1.0 - float(cut) / 100.0)
+    out = {"can": True, "ok": True, "why": "", "now": round(now, 3),
+           "cfg": round(float(cfg), 3) if cfg else None, "cut": float(cut),
+           "target": round(target, 3), "floor": round(floor, 3),
+           "back": float(cfg) if cfg and abs(float(cfg) - now) <= 0.03 * float(cfg) else now}
+    out["req"] = facts.get("req")
+    if facts.get("req"):
+        out["back"] = facts["req"]
+    if facts.get("max") and out["back"] > facts["max"]:
+        out["back"] = facts["max"]
+    if cut and facts.get("scaler_risk") and facts.get("scaler"):
+        # Kalico works the scaler out as a share of the current and stops
+        # Klipper when it comes out between 1 and 31. From the scaler the
+        # driver has now, the least it can come to for the lower current:
+        least = facts["scaler"] * target / (facts.get("ref") or now)
+        if least < 32:
+            out.update(ok=False, why=(
+                "a reduction by %.0f %% would ask this driver for a GLOBALSCALER of "
+                "about %d, and Kalico shuts Klipper down below 32 (%s). Use a "
+                "smaller reduction, or none" % (
+                    cut, int(least), "driver_CS is fixed in printer.cfg"
+                    if facts.get("fixed_cs") else "the driver's current range")))
+            return out
+    if cut and target < floor - 1e-9:
+        out.update(ok=False, why=(
+            "a reduction by %.0f %% would set %.2f A, below the least MotionCal "
+            "sets for this motor (%.2f A: %.0f %% of its run current of %.2f A, "
+            "and never under %.2f A). Use a smaller reduction"
+            % (cut, target, floor, 100 * FLOOR_SHARE, ref, FLOOR_AMPS)))
+    return out
 
 
 def _median(vals):
@@ -330,7 +419,76 @@ def _fmt_mm(v):
 
 
 def analyze_axis(axis, rec):
-    """The result for one axis from its stored readings.
+    """The result for one axis: the map (_map_axis), then what the motor
+    current of the test adds to it: the currents used, and a reading that
+    fell to zero, which is where the driver sees a stalled motor."""
+    import numpy as np
+    out = _map_axis(axis, rec)
+    A = axis.upper()
+    cut = float(rec.get("current_cut") or 0.0)
+    out["current_cut"] = cut
+    stalls = []
+    for name, m in sorted((rec.get("motors") or {}).items()):
+        c = m.get("current") or {}
+        mo = out["motors"].setdefault(name, {})
+        if c.get("can") and c.get("now") is not None:
+            used = c.get("used") if cut else c.get("now")
+            mo["current"] = {"run": c.get("now"), "cut": cut,
+                             "test": used if used is not None else c.get("target")}
+        raw = np.asarray(m.get("raw") or [], dtype=float)
+        v = np.asarray(m.get("v") or [], dtype=float)
+        pos = np.asarray(m.get("pos") or [], dtype=float)
+        if not len(raw) or float(np.min(raw)) == float(np.max(raw)):
+            continue                    # nothing read, or a driver that reports no load
+        keep = v >= 0.995 * float(np.max(v))
+        strokes = np.asarray(m.get("stroke") or [], dtype=int)
+        best = None                     # the longest run of zeros: (length, positions)
+        for sk in sorted(set(strokes[keep].tolist())):
+            sel = keep & (strokes == sk)
+            z, p_ = (raw[sel] <= 0), pos[sel]
+            for a_, b_ in _groups(z.tolist()):
+                if b_ - a_ + 1 >= STALL_READINGS and (best is None or b_ - a_ + 1 > best[0]):
+                    best = (b_ - a_ + 1, p_[a_:b_ + 1])
+        if best is not None:
+            n0 = int(np.sum(keep & (raw <= 0)))
+            stalls.append({"motor": name, "readings": best[0],
+                           "share": round(n0 / float(max(1, int(np.sum(keep)))), 3),
+                           "at": round(float(np.median(best[1])), 1)})
+    less = (" The motor current was %.0f %% lower than usual for this test: run "
+            "it again with a smaller reduction." % cut) if cut else ""
+    if stalls:
+        st = max(stalls, key=lambda x: x["readings"])
+        who = " and ".join(sorted(x["motor"] for x in stalls))
+        if st["share"] > LIMITS["pinned"] or out["status"] == "no_data":
+            # at zero for much of the travel, or no map at all (said above):
+            # no place to name; a stall cannot be told from a reading out of range
+            out["text"].append(
+                "A reading of zero is also what a stalled motor gives. If the "
+                "axis did not run freely during the test, home the printer "
+                "again before you print.%s" % less)
+        else:
+            where = "at about %s = %s mm" % (A, _fmt_mm(st["at"]))
+            out["findings"].insert(0, dict(st, kind="stall", wide=False))
+            out["text"].insert(0, (
+                "The load reading of %s fell to zero %s. Zero is where the driver "
+                "sees a stalled motor, so the motor may have lost steps and the "
+                "printer's position may be off. Home the printer again before you "
+                "print.%s" % (who, where, less)))
+            out["verdict"] = "stall"
+            out["headline"] = "possible stall %s: home again" % where
+            out["check"] = ["Home the printer again (G28) before you print."] + (
+                ["Run the test again with a smaller current reduction."] if cut else []) + \
+                CHECK["tight"][:2] + [c for c in out["check"] if c not in CHECK["tight"][:2]]
+    if rec.get("broke_off"):
+        out["text"].insert(0, (
+            "The test broke off during a stroke (%s). If a motor skipped, the "
+            "printer's position is off: home the printer again before you "
+            "print.%s" % (str(rec["broke_off"]).rstrip("."), less)))
+    return out
+
+
+def _map_axis(axis, rec):
+    """The map for one axis from its stored readings.
 
     rec: {"lo", "hi", "speed", "passes", "motors": {name: {"driver",
     "source", "top", "stroke" [...], "pos" [...], "v" [...], "raw" [...],
@@ -677,6 +835,7 @@ def analyze(run_dir, meta):
     except (OSError, ValueError):
         data = {}
     res = {"label": LABEL, "speed_asked": dm.get("speed_asked"),
+           "current_cut": float(dm.get("current_cut") or 0.0),
            "passes_asked": dm.get("passes"), "axes": {},
            "skipped": dict(dm.get("skipped") or {}),
            "notes": list(dm.get("notes") or []),
@@ -727,7 +886,7 @@ def _tmc(ml, name):
 
 
 FIELDS = ("en_pwm_mode", "en_spreadcycle", "tpwmthrs", "tcoolthrs", "thigh", "mres",
-          "semin", "sgt", "sfilt", "irun")
+          "semin", "sgt", "sfilt", "irun", "globalscaler")
 
 
 def _fields_now(obj):
@@ -772,7 +931,60 @@ def _mid(ml):
     return [(ax[a]["min"] + ax[a]["max"]) / 2.0 for a in ("x", "y")]
 
 
-def axis_plan(ml, axis, speed=None, grads=None, steppers=None):
+def _current_helper(ml, name, stepper=None):
+    """Klipper's own object that sets this stepper's current, or None.
+    Kalico hands it out per stepper; in Klipper it is the one behind this
+    stepper's SET_TMC_CURRENT command."""
+    try:
+        h = stepper.get_tmc_current_helper()
+        if h is not None:
+            return h
+    except Exception:
+        pass
+    try:
+        _key, handlers = ml.gcode.mux_commands["SET_TMC_CURRENT"]
+        return handlers[name].__self__.current_helper
+    except Exception:
+        return None
+
+
+def helper_facts(helper, f, section):
+    """What the test needs to know from the current helper: {"max": the
+    most it accepts (A) or None, "req": Kalico's remembered run current or
+    None, "scaler_risk": True when Kalico would shut down on a GLOBALSCALER
+    below 32 (TMC2240; TMC5160 with driver_CS set), "scaler": the driver's
+    scaler now, "ref": the current that scaler was worked out for}."""
+    out = {"max": None, "req": None, "scaler_risk": False, "scaler": None, "ref": None}
+    if helper is None:
+        return out
+    try:
+        out["max"] = float(helper.get_current()[3])
+    except Exception:
+        pass
+    req = getattr(helper, "req_run_current", None)
+    if isinstance(req, (int, float)):
+        out["req"] = float(req)
+    if hasattr(helper, "cs") and "globalscaler" in f:      # Kalico's helpers only
+        p = prefix(section)
+        if p == "tmc2240" or (p == "tmc5160" and getattr(helper, "cs", None) is not None):
+            act = getattr(helper, "actual_current", None)
+            out.update(scaler_risk=True, scaler=int(f["globalscaler"]) or 256,
+                       ref=float(act) if isinstance(act, (int, float)) else None,
+                       fixed_cs=getattr(helper, "cs", None) is not None)
+    return out
+
+
+def _run_current(ml, obj):
+    """The driver's run current as Klipper reports it (A), or None when
+    Klipper has no current to report or set for this driver."""
+    try:
+        now = getattr(ml, "_now", None)
+        return float(obj.get_status(now() if now else None)["run_current"])
+    except Exception:
+        return None
+
+
+def axis_plan(ml, axis, speed=None, grads=None, steppers=None, cut=0.0):
     """Everything about one axis before anything moves: the stroke, the
     speed, and per motor that turns what is read and what is switched."""
     i = "xy".index(axis)
@@ -801,9 +1013,10 @@ def axis_plan(ml, axis, speed=None, grads=None, steppers=None):
         rev = sd * int(st.get("microsteps") or 16) * int(
             st.get("full_steps_per_rotation") or 200)
         geo[n] = (sd, rev, abs(grads[n][i]))
+    out["current_cut"] = float(cut)
     if speed is None:
         v = default_speed([(g[1], g[2]) for g in geo.values()], vmax)
-        if v >= vmax - 1e-9 and v < DEFAULT_REV_S * max(g[1] / g[2] for g in geo.values()):
+        if v >= vmax - 1e-9 and v < DEFAULT_SPEED:
             out["notes"].append("the speed is held at the printer's max_velocity "
                                 "(%.0f mm/s)" % vmax)
     else:
@@ -829,6 +1042,7 @@ def axis_plan(ml, axis, speed=None, grads=None, steppers=None):
     for n in turning:
         sd, rev, share = geo[n]
         section, obj = _tmc(ml, n)
+        st = (ml.info.get("steppers") or {}).get(n) or {}
         v_motor = v * share
         rps = v_motor / rev if rev else 0.0
         m = {"stepper": n, "section": section, "rev_mm": round(rev, 4),
@@ -848,6 +1062,17 @@ def axis_plan(ml, axis, speed=None, grads=None, steppers=None):
                          % (prefix(section), p["reg"]))
             m["fields"] = f
             m["original"] = {c[0]: f.get(c[0]) for c in p["changes"]}
+            now = _run_current(ml, obj) if p["ok"] else None
+            if p["ok"] and now is None:
+                m["current"] = {"can": False, "ok": True, "cut": 0.0, "why": (
+                    "Klipper cannot set this driver's current while it runs, so "
+                    "it stays as it is")}
+            elif p["ok"]:
+                cfg = ((st.get("driver") or {}).get("run_current")
+                       if isinstance((st.get("driver") or {}).get("run_current"),
+                                     (int, float)) else None)
+                m["current"] = current_plan(now, cfg, cut, helper_facts(
+                    _current_helper(ml, n, steppers.get(n)), f, section))
         m.update(p)
         if m["ok"]:
             m["reading"] = "%s (%s)" % (m["reg"] if m["reg"] != "DRV_STATUS"
@@ -876,6 +1101,15 @@ def axis_plan(ml, axis, speed=None, grads=None, steppers=None):
     if not any_ok:
         out["why"] = _whys(out["motors"])
         return out
+    low = [m for m in out["motors"] if m["ok"] and not (m.get("current") or {}).get("ok", True)]
+    if low:
+        out["current_refused"] = out["why"] = "; ".join(
+            "%s: %s" % (m["stepper"], m["current"]["why"]) for m in low)
+        return out
+    if cut:
+        for m in out["motors"]:
+            if m["ok"] and not m["current"].get("can"):
+                out["notes"].append("%s: %s" % (m["stepper"], m["current"]["why"]))
     out["ok"] = True
     return out
 
@@ -896,6 +1130,8 @@ def info(ml):
     kin = str(ml.info.get("kinematics") or "").lower()
     out = {"available": False, "why": "", "label": LABEL, "axes": {},
            "passes_default": 3, "passes_max": MAX_PASSES, "speed_min": MIN_SPEED,
+           "speed_default": DEFAULT_SPEED, "current_cuts": list(CUTS),
+           "current_cut_default": CUT_DEFAULT, "current_cut_max": CUT_MAX,
            "speed_max": float((ml.info.get("limits") or {}).get("max_velocity") or 0.0),
            "good_turns_per_s": GOOD_REV_S, "margin": MARGIN, "kinematics": kin}
     if kin in getattr(ml, "UNSUPPORTED_KIN", ()) or "x" not in (ml.info.get("axes") or {}):
@@ -939,23 +1175,31 @@ def _options(ml, gcmd):
                          "(%.0f mm/s)" % (speed, vmax))
     if speed is not None and speed < MIN_SPEED:
         raise gcmd.error("MotionCal: SPEED must be at least %.0f mm/s" % MIN_SPEED)
-    return speed, passes
+    cut = gcmd.get_float("CURRENT_CUT", CUT_DEFAULT, minval=0., maxval=CUT_MAX)
+    return speed, passes, cut
 
 
 def cmd_test_drag(ml, gcmd):
-    """MOTIONCAL_TEST_DRAG [AXIS=X|Y|XY] [SPEED=] [PASSES=3] CONFIRM=1"""
+    """MOTIONCAL_TEST_DRAG [AXIS=X|Y|XY] [SPEED=100] [PASSES=3]
+    [CURRENT_CUT=25] CONFIRM=1"""
     from .. import exp_stealth
     ml._need_info(gcmd)
     exp_stealth.refuse_if_busy(ml, gcmd)
     axes = _axes_asked(gcmd)
-    speed, _passes = _options(ml, gcmd)
+    speed, _passes, cut = _options(ml, gcmd)
     if not ml._guard(gcmd):
         return
     # refused before a run is made when nothing could be measured
     try:
-        plans = {a: axis_plan(ml, a, speed) for a in axes}
+        plans = {a: axis_plan(ml, a, speed, cut=cut) for a in axes}
     except MechError as e:
         raise gcmd.error("MotionCal: %s" % e)
+    low = [(a, plans[a]["current_refused"]) for a in axes if plans[a].get("current_refused")]
+    if low:
+        # a current too low to move the axis is refused for the whole
+        # command, not only for that axis
+        raise gcmd.error("MotionCal: CURRENT_CUT=%.0f refused. %s. Nothing moved"
+                         % (cut, " ".join("%s: %s." % (a.upper(), w) for a, w in low)))
     if not any(p["ok"] for p in plans.values()):
         raise gcmd.error("MotionCal: no drag map possible. " + " ".join(
             "%s: %s." % (a.upper(), plans[a]["why"]) for a in axes))
@@ -964,12 +1208,47 @@ def cmd_test_drag(ml, gcmd):
 
 COMMANDS = (("TEST_DRAG", cmd_test_drag,
              "Rail drag map: the motor load along X and Y at one constant speed "
-             "[AXIS=X|Y|XY] [SPEED=] [PASSES=3] CONFIRM=1"),)
+             "[AXIS=X|Y|XY] [SPEED=100] [PASSES=3] [CURRENT_CUT=25] CONFIRM=1"),)
 
 
 def _set_field(ml, name, field, value):
     ml.gcode.run_script_from_command("SET_TMC_FIELD STEPPER=%s FIELD=%s VALUE=%d"
                                      % (name, field, int(value)))
+
+
+CURRENT = "@current"    # in the list of what a test changed: the run current
+
+
+def _set_current(ml, name, amps):
+    """The run current, the way a user or a macro sets it while Klipper
+    runs. HOLDCURRENT is not given: Klipper keeps the hold current that was
+    asked for (and never lets it be above the run current)."""
+    ml.gcode.run_script_from_command("SET_TMC_CURRENT STEPPER=%s CURRENT=%.6f"
+                                     % (name, amps))
+
+
+def _restore_current(ml, name, obj, was):
+    """Put the run current back, then every current field of the driver
+    that is not exactly as it was before the test. The fields are put back
+    also when Klipper refuses the current: the driver must not stay at the
+    lower one."""
+    refused = None
+    try:
+        _set_current(ml, name, was["back"])
+    except Exception as e:
+        refused = e
+        logging.exception("MotionCal: SET_TMC_CURRENT for %s refused", name)
+    f = obj.fields
+    for k, v in was["fields"].items():
+        if int(f.get_field(k)) != v:
+            _set_field(ml, name, k, v)
+    if refused is not None:
+        # the driver is as it was. That is all there is in Klipper; Kalico
+        # also remembers a run current of its own, which is now the lower one
+        got = _run_current(ml, obj)
+        if was.get("req") is not None or got is None or \
+                abs(got - was["now"]) > 0.03 * was["now"]:
+            raise refused
 
 
 def _print_time(ml):
@@ -1109,17 +1388,21 @@ def run(ml, gcmd, run_dir, center, meta):
     """The test itself, as test "drag" of a run. Whatever it changes in a
     driver is put back when it ends, also when it fails or is stopped."""
     axes = _axes_asked(gcmd)
-    speed, passes = _options(ml, gcmd)
+    speed, passes, cut = _options(ml, gcmd)
     th = ml._toolhead()
     vmax, amax = ml._cfg_limits()
     mid = _mid(ml)
     z = center[2]
     steppers, grads = _gradients(ml, [mid[0], mid[1], z])
     res = meta["drag"] = {"label": LABEL, "axes": {}, "skipped": {}, "passes": passes,
-                          "speed_asked": speed, "notes": [], "restored": None}
+                          "speed_asked": speed, "notes": [], "restored": None,
+                          "current_cut": cut}
     plans = []
     for a in axes:
-        p = axis_plan(ml, a, speed, grads, steppers)
+        p = axis_plan(ml, a, speed, grads, steppers, cut=cut)
+        if p.get("current_refused"):
+            raise MechError("CURRENT_CUT=%.0f refused. %s: %s. Nothing moved"
+                            % (cut, a.upper(), p["current_refused"]))
         if p["ok"]:
             plans.append(p)
         else:
@@ -1162,6 +1445,11 @@ def run(ml, gcmd, run_dir, center, meta):
         b_pt = [mid[0], mid[1], z]
         a_pt[i], b_pt[i] = p["lo"], p["hi"]
         changed = []            # (stepper, field, original value), in order
+        ended = None            # how the strokes ended: None, "stopped" or "failed"
+        cut_done = []           # motors whose current was lowered
+        from .. import exp_stealth
+        hold = max([MODE_HOLD] + [exp_stealth.at1_hold(_clock(objs[m["stepper"]]))
+                                  for m in motors])
         try:
             ml._move(a_pt, ml.travel_speed)
             th.wait_moves()
@@ -1172,16 +1460,44 @@ def run(ml, gcmd, run_dir, center, meta):
                         continue
                     changed.append((m["stepper"], field, orig))
                     _set_field(ml, m["stepper"], field, value)
-            from .. import exp_stealth
-            hold = max([MODE_HOLD] + [exp_stealth.at1_hold(_clock(objs[m["stepper"]]))
-                                      for m in motors])
+            # The current, after the fields and before anything turns in the
+            # measuring state: a StealthChop driver tunes itself for the
+            # current it has, and the SGT search below must see the reading
+            # as it will be measured (see the module text).
+            for m in motors:
+                c = m.get("current") or {}
+                n = m["stepper"]
+                if not cut or not c.get("can"):
+                    continue
+                f = objs[n].fields
+                snap = {k: int(f.get_field(k)) for k in CUR_FIELDS
+                        if f.lookup_register(k, None) is not None}
+                changed.append((n, CURRENT, {"back": c["back"], "now": c["now"],
+                                             "fields": snap, "req": c.get("req")}))
+                _set_current(ml, n, c["target"])
+                used = _run_current(ml, objs[n])
+                cut_done.append(n)
+                for pm in plan_meta["motors"]:
+                    if pm["stepper"] == n:
+                        pm["current"] = dict(c, used=None if used is None else round(used, 3))
+                ml._msg(gcmd, "%s: run current %.2f A, %s for the measurement "
+                        "(%.0f %% less)" % (n, c["now"], "%.2f A" % used if used is not None
+                                             else "about %.2f A" % c["target"], cut))
+                if m["source"] == "StealthChop" and f.lookup_register("irun", None) \
+                        is not None and int(f.get_field("irun")) < STEALTH_IRUN_MIN:
+                    plan_meta["notes"].append(
+                        "%s: at this current the driver's setting is %d of 31; "
+                        "the datasheets put the least for StealthChop's own "
+                        "regulation at %d. A smaller reduction gives a steadier "
+                        "reading" % (n, int(f.get_field("irun")), STEALTH_IRUN_MIN))
             if changed:
                 th.dwell(hold)
                 th.wait_moves()
             ml._set_limits(vmax, p["accel"])
             # motors now in a StealthChop that has not tuned itself yet
             fresh = [m["stepper"] for m in motors if m["source"] == "StealthChop"
-                     and any(c[0] in ("en_spreadcycle", "tpwmthrs") for c in m["changes"])]
+                     and (any(c[0] in ("en_spreadcycle", "tpwmthrs") for c in m["changes"])
+                          or m["stepper"] in cut_done)]
             if fresh:
                 # a few slow steps bring the driver to run current, and the
                 # standstill right after them is what it tunes its offset in
@@ -1250,25 +1566,57 @@ def run(ml, gcmd, run_dir, center, meta):
             for s in range(2 * passes):
                 stroke(s, s % 2 == 0, rec, "pass %d of %d, %s" % (
                     s // 2 + 1, passes, "there" if s % 2 == 0 else "back"))
+        except BaseException as e:
+            ended = "stopped" if type(e).__name__ == "Stopped" else "failed"
+            if ended == "failed":
+                plan_meta["broke_off"] = "%s" % (e,)
+            plan_meta["ended"] = ended
+            raise
         finally:
             try:
                 th.wait_moves()
             except Exception:
                 logging.exception("MotionCal: drag map: waiting for the moves failed")
             ok = True
+            back_ok = []
             for name, field, orig in reversed(changed):
                 try:
-                    _set_field(ml, name, field, orig)
+                    if field == CURRENT:
+                        _restore_current(ml, name, objs[name], orig)
+                        back_ok.append(name)
+                    else:
+                        _set_field(ml, name, field, orig)
                 except Exception:
                     ok = False
                     logging.exception("MotionCal: restoring %s of %s failed", field, name)
                     meta["errors"].append(
                         "%s: %s was not put back to %s; restart Klipper to get the "
-                        "driver back to its printer.cfg values" % (name, field, orig))
+                        "driver back to its printer.cfg values" % (
+                            name, "the run current" if field == CURRENT else field,
+                            "%.2f A" % orig["now"] if field == CURRENT else orig))
             res["restored"] = ok if res["restored"] in (None, True) else False
+            # A motor that runs StealthChop anyway and stays in it has tuned
+            # itself for the lower current. It gets the standstill and the
+            # short move again at its own current, so that its next move does
+            # not start with what it learned during the test. (A motor that
+            # was switched back to SpreadCycle needs none.)
+            again = [m["stepper"] for m in motors if m["stepper"] in back_ok
+                     and m["source"] == "StealthChop"
+                     and not any(c[0] == "en_spreadcycle" for c in m["changes"])
+                     and (m.get("fields") or {}).get("tpwmthrs", 0) < TPWMTHRS_MAX]
             try:
-                if changed and ok:
-                    th.dwell(MODE_HOLD)
+                if changed:
+                    th.dwell(hold if again else MODE_HOLD)
+                if again:
+                    th.wait_moves()
+                    here = list(th.get_position())[:3]
+                    near = list(here)
+                    near[i] += NUDGE_MM if here[i] + NUDGE_MM <= p["hi"] else -NUDGE_MM
+                    ml._move(near, NUDGE_SPEED)
+                    ml._move(here, NUDGE_SPEED)
+                    th.dwell(hold)
+                    th.wait_moves()
+                    plan_meta["stealth_tuned_after"] = again
                 ml._move([center[0], center[1], z], ml.travel_speed)
                 th.wait_moves()
             except Exception:

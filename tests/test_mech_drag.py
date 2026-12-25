@@ -62,6 +62,34 @@ class Fields:
         self.values[name] = value
 
 
+class Helper:
+    """Klipper's current helper of one driver, as far as the test asks it."""
+    def __init__(self, drv):
+        self.drv, self.max = drv, 2.0
+
+    def get_current(self):
+        st = self.drv.get_status()
+        return (st["run_current"], st["hold_current"], 2.0, self.max)
+
+
+class KalicoHelper(Helper):
+    """Kalico's: it also remembers the run current that was asked for, and
+    shuts Klipper down when the scaler for a current comes out below 32."""
+    def __init__(self, drv, req, cs=None):
+        Helper.__init__(self, drv)
+        self.req_run_current = self.actual_current = req
+        self.cs = cs
+        self.shutdown = False
+
+
+class CmdHelper:
+    def __init__(self, helper):
+        self.current_helper = helper
+
+    def cmd_SET_TMC_CURRENT(self, gcmd):
+        pass
+
+
 class Driver:
     """A driver whose load reading follows the printer: `load(axis, pos,
     direction, time)` gives the extra load as a share (0.3 = 30 % harder),
@@ -77,10 +105,32 @@ class Driver:
         self.base = base if base is not None else (200.0 if kind == "tmc2209" else 400.0)
         self.noise, self.read_s, self.answers = noise, read_s, answers
         self.reads, self.rng, self.sgt_gain = 0, random.Random(7), 60.
+        # the run current: 32 steps up to 1.6 A; 0.8 A to begin with
+        self.fields.field_to_register.update(irun="IHOLD_IRUN", ihold="IHOLD_IRUN")
+        self.fields.values.update(irun=15, ihold=15)
+        self.amps0 = 0.8
+        self.drift = False       # a current handed back lands one step lower
+        self.can_set_current = True
+        self.helper = Helper(self)
+        self.cmd = CmdHelper(self.helper)
         self.history = []        # (time, field, value) of every write
 
     def get_tmc_frequency(self):
         return 12000000.
+
+    def amps(self):
+        return (self.fields.values["irun"] + 1) * 1.6 / 32
+
+    def get_status(self, eventtime=None):
+        if not self.can_set_current:
+            return {"drv_status": None}
+        return {"run_current": self.amps(), "hold_current": (self.fields.values["ihold"] + 1) * 1.6 / 32}
+
+    def set_current(self, amps):
+        """As Klipper's helper: the nearest step, hold current never above it."""
+        irun = int(amps * 32 / 1.6 + (0.5 if not self.drift else -0.01)) - 1
+        irun = max(0, min(31, irun))
+        self.fields.values.update(irun=irun, ihold=irun)
 
     def stealth_now(self):
         f = self.fields.values
@@ -94,7 +144,8 @@ class Driver:
         pos, vel, axis, d = self.sim.th.state(self.sim.now)
         if vel <= 0:
             return 0
-        f = self.load(axis, pos, d, self.sim.now)
+        # friction is a fixed load: with less current it is a larger share
+        f = self.load(axis, pos, d, self.sim.now) * self.amps0 / self.amps()
         # StallGuard2: a higher SGT lifts the whole reading
         base = self.base + self.sgt_gain * self.fields.values.get("sgt", 0)
         return int(max(0, min(1023, round(base * (1.0 - f) + self.rng.gauss(0, self.noise)))))
@@ -267,6 +318,8 @@ class Gcmd:
         v = float(self.kv[k])
         if above is not None and v <= above:
             raise self.error("%s must be above %s" % (k, above))
+        if (minval is not None and v < minval) or (maxval is not None and v > maxval):
+            raise self.error("%s out of range" % k)
         return v
 
     def respond_info(self, m):
@@ -316,6 +369,11 @@ class Sim:
         self.executed, self.homed, self.printing = [], True, False
         self.refuse = None          # (stepper, field, value): this write fails
 
+    @property
+    def mux_commands(self):         # of Klipper's gcode object
+        return {"SET_TMC_CURRENT": ("STEPPER", {n: d.cmd.cmd_SET_TMC_CURRENT
+                                                 for n, d in self.drivers.items()})}
+
     # reactor / mcu
     def monotonic(self):
         return self.now
@@ -342,13 +400,30 @@ class Sim:
     def run_script_from_command(self, script):
         self.scripts.append(script)
         kv = dict(p.split("=") for p in script.split()[1:])
-        if self.refuse == (kv["STEPPER"], kv["FIELD"], int(kv["VALUE"])):
-            raise Exception("Unable to write tmc uart 'stepper_x' register GCONF")
-        assert script.startswith("SET_TMC_FIELD"), script
         # a driver is only written while the motors stand
         assert self.th.state(self.now)[1] == 0 and self.now >= self.th.print_time - 1e-9, \
             "driver written while the toolhead moves"
         d = self.drivers[kv["STEPPER"]]
+        if script.startswith("SET_TMC_CURRENT"):
+            assert set(kv) == {"STEPPER", "CURRENT"}, script      # the hold current is not given
+            if self.refuse == (kv["STEPPER"], "current", "back") and d.history and \
+                    any(h[1] == "@current" for h in d.history):
+                raise Exception("Unable to write tmc uart 'stepper_x' register IHOLD_IRUN")
+            amps = float(kv["CURRENT"])
+            if amps > d.helper.max:
+                raise Exception("Error on 'SET_TMC_CURRENT': CURRENT must have maximum of %s" % d.helper.max)
+            if hasattr(d.helper, "req_run_current"):
+                if "globalscaler" in d.fields.values:          # Kalico: a scaler below 32 is fatal
+                    g = int(d.scaler0 * amps / d.amps0)
+                    d.helper.shutdown = d.helper.shutdown or g < 32
+                    d.fields.values["globalscaler"] = g
+                d.helper.req_run_current = d.helper.actual_current = amps
+            d.set_current(amps)
+            d.history.append((self.now, "@current", round(d.amps(), 3)))
+            return
+        if self.refuse == (kv["STEPPER"], kv["FIELD"], int(kv["VALUE"])):
+            raise Exception("Unable to write tmc uart 'stepper_x' register GCONF")
+        assert script.startswith("SET_TMC_FIELD"), script
         d.fields.set_field(kv["FIELD"], int(kv["VALUE"]))
         d.history.append((self.now, kv["FIELD"], int(kv["VALUE"])))
 
@@ -426,7 +501,10 @@ class Whole:
 
     def go(self, sim, expect=None, **kv):
         self.meta = {"errors": [], "warnings": [], "tests": ["drivers", "drag"]}
-        self.gcmd = Gcmd(**dict({"CONFIRM": 1}, **kv))
+        # (the tests written for 0.43.0 run with the current left alone; the
+        # class Current below is about the reduction)
+        kv = dict({"CONFIRM": 1, "CURRENT_CUT": 0}, **kv)
+        self.gcmd = Gcmd(**{k: v for k, v in kv.items() if v is not None})
         before = snapshot(sim)
         try:
             drag.run(sim, self.gcmd, self.dir, list(sim.th.pos), self.meta)
@@ -523,10 +601,10 @@ class DriverTable(unittest.TestCase):
         self.assertEqual(drag.locate(segs, 15.0, 1), (None, None))     # after it
         self.assertEqual(drag.locate([], 12., 1), (None, None))
 
-    def test_default_speed_is_one_and_a_half_turns_per_second(self):
-        self.assertAlmostEqual(drag.default_speed([(40., 1.), (40., 1.)], 400.), 60.)
+    def test_default_speed_is_100_mm_per_second(self):
+        self.assertAlmostEqual(drag.default_speed([(40., 1.), (40., 1.)], 400.), 100.)
         self.assertAlmostEqual(drag.default_speed([(40., 1.)], 50.), 50.)       # max_velocity
-        self.assertAlmostEqual(drag.default_speed([(32., 1.)], 400.), 48.)
+        self.assertAlmostEqual(drag.default_speed([(32., 1.)], 400.), 100.)
 
 
 class Verdicts(Whole, unittest.TestCase):
@@ -661,6 +739,8 @@ class Readings(Whole, unittest.TestCase):
         v = [60.] * 40
         self.assertEqual(drag.sgt_step([0] * 40, v, 0), 4)         # at zero
         self.assertEqual(drag.sgt_step([20] * 40, v, 1), 3)        # close to zero
+        self.assertEqual(drag.sgt_step([120] * 40, v, 1), 3)       # still too close: noise would touch zero
+        self.assertIsNone(drag.sgt_step([150] * 40, v, 1))
         self.assertIsNone(drag.sgt_step([200] * 40, v, 1))         # in range
         self.assertEqual(drag.sgt_step([1023] * 40, v, 0), -4)     # at the top
         self.assertEqual(drag.sgt_step([1000] * 40, v, 0), -2)
@@ -678,15 +758,18 @@ class Readings(Whole, unittest.TestCase):
         r = res["axes"]["x"]
         self.assertEqual(r["verdict"], "tight_spot", r["text"])
         m = r["motors"]["stepper_x"]
-        self.assertEqual((m["sgt_was"], m["sgt"]), (0, 4))
-        self.assertTrue(any("SGT was set from 0 to 4" in n and "same SGT" in n for n in r["notes"]))
+        # lifted until the usual reading is well clear of zero (150 or more): 90 is not
+        self.assertEqual((m["sgt_was"], m["sgt"]), (0, 6))
+        self.assertGreaterEqual(m["median_raw"], drag.SG_LOW)
+        self.assertTrue(any("SGT was set from 0 to 6" in n and "same SGT" in n for n in r["notes"]))
         self.assertEqual([h[1:] for h in sim.drivers["stepper_x"].history],
-                         [("sgt", 4), ("sgt", 0)])
+                         [("sgt", 4), ("sgt", 6), ("sgt", 0)])
         self.assertEqual(sim.drivers["stepper_y"].history, [])
-        # SGT was changed between the two warm-up strokes, at a standstill
-        # (the pretend printer refuses a driver write while it moves)
+        # SGT was changed between warm-up strokes, at a standstill (the pretend
+        # printer refuses a driver write while it moves); the warm-up went on
+        # until the toolhead was back at the start with nothing left to change
         strokes = [mv for mv in sim.th.moves if abs(mv["b"][0] - mv["a"][0]) > 200.]
-        self.assertEqual(len(strokes), 2 + 6)
+        self.assertEqual(len(strokes), 4 + 6)
 
     def test_sgt_is_left_alone_when_the_reading_is_in_range(self):
         sim = Sim(kind="tmc5160", corexy=False, tcoolthrs=40, sgt=2)
@@ -733,7 +816,7 @@ class Readings(Whole, unittest.TestCase):
             raw = json.load(fh)["x"]["motors"]["stepper_x"]
         self.assertGreater(len(raw["raw"]), 300)
         self.assertEqual(sorted(set(raw["stroke"])), [0, 1, 2, 3, 4, 5])   # no warm-up
-        self.assertTrue(any(v < 59. for v in raw["v"]))     # ramps are recorded ...
+        self.assertTrue(any(v < 99. for v in raw["v"]))     # ramps are recorded ...
         res = drag.analyze(self.dir, self.meta)
         r = res["axes"]["x"]
         self.assertLess(r["motors"]["stepper_x"]["samples"], len(raw["raw"]))  # ... not used
@@ -746,7 +829,7 @@ class Readings(Whole, unittest.TestCase):
         sim.th.lazy = True
         res = self.go(sim, AXIS="X")
         self.assertEqual(res["axes"]["x"]["verdict"], "tight_spot")
-        self.assertGreater(res["axes"]["x"]["motors"]["stepper_x"]["samples"], 900)
+        self.assertGreater(res["axes"]["x"]["motors"]["stepper_x"]["samples"], 400)
         self.assertEqual(sim.th.flushes, 6)             # once per measured stroke
         # without a lag Klipper is not asked for anything extra
         sim = Sim()
@@ -942,6 +1025,385 @@ class Safety(Whole, unittest.TestCase):
         self.assertEqual(sim.th.moves, [])
 
 
+class Current(Whole, unittest.TestCase):
+    """The lower motor current for the measurement (0.43.1)."""
+
+    def test_current_plan(self):
+        p = drag.current_plan(0.8, 0.8, 25)
+        self.assertEqual((p["ok"], p["target"], p["floor"], p["back"]), (True, 0.6, 0.36, 0.8))
+        self.assertTrue(drag.current_plan(0.8, 0.8, 50)["ok"])            # 0.40 A >= 0.36 A
+        # the driver reports the nearest step: printer.cfg's value is handed back
+        self.assertEqual(drag.current_plan(0.795, 0.8, 25)["back"], 0.8)
+        # a current changed while Klipper runs: what the driver reports is handed back
+        self.assertEqual(drag.current_plan(0.6, 0.8, 10)["back"], 0.6)
+        # the floor: a share of the configured current ...
+        p = drag.current_plan(0.6, 0.8, 50)
+        self.assertFalse(p["ok"])
+        self.assertIn("would set 0.30 A", p["why"])
+        self.assertIn("0.36 A", p["why"])
+        self.assertIn("smaller reduction", p["why"])
+        # ... and an absolute one
+        p = drag.current_plan(0.4, 0.4, 50)
+        self.assertEqual((p["ok"], p["floor"]), (False, 0.25))
+        self.assertTrue(drag.current_plan(0.4, 0.4, 25)["ok"])
+        self.assertTrue(drag.current_plan(0.1, 0.1, 0)["ok"])              # no cut: nothing to refuse
+
+    def test_default_is_a_quarter_less_and_it_is_put_back(self):
+        sim = Sim(load=spot("x", 180., 30., 0.2))
+        res = self.go(sim, CURRENT_CUT=None)                  # (go() checks that all is back)
+        self.assertEqual(self.meta["drag"]["current_cut"], 25.)
+        self.assertEqual(res["current_cut"], 25.)
+        for ax in "xy":
+            r = res["axes"][ax]
+            self.assertEqual(r["current_cut"], 25.)
+            for n in ("stepper_x", "stepper_y"):
+                self.assertEqual(r["motors"][n]["current"], {"run": 0.8, "test": 0.6, "cut": 25.})
+        self.assertEqual(res["axes"]["x"]["verdict"], "tight_spot")
+        self.assertEqual(res["axes"]["y"]["verdict"], "even")
+        self.assertTrue(any("stepper_x: run current 0.80 A, 0.60 A for the measurement (25 % less)" in m
+                            for m in sim.msgs))
+        self.assertEqual(self.meta["errors"], [])
+        self.assertTrue(self.meta["drag"]["restored"])
+        cur = [sc for sc in sim.scripts if sc.startswith("SET_TMC_CURRENT")]
+        self.assertEqual(cur[:2], ["SET_TMC_CURRENT STEPPER=stepper_x CURRENT=0.600000",
+                                   "SET_TMC_CURRENT STEPPER=stepper_y CURRENT=0.600000"])
+        # these motors go back to SpreadCycle: no StealthChop tuning move at the end
+        self.assertNotIn("stealth_tuned_after", self.meta["drag"]["axes"]["x"])
+        self.assertEqual(len(cur), 8)                   # two motors, two axes, there and back
+
+    def test_no_cut_makes_no_current_call_at_all(self):
+        sim = Sim()
+        res = self.go(sim, AXIS="X", CURRENT_CUT=0)
+        self.assertFalse([sc for sc in sim.scripts if "CURRENT" in sc])
+        self.assertFalse([h for d in sim.drivers.values() for h in d.history if h[1] == "@current"])
+        m = res["axes"]["x"]["motors"]["stepper_x"]
+        self.assertEqual(m["current"], {"run": 0.8, "test": 0.8, "cut": 0.})
+        self.assertEqual(res["current_cut"], 0.)
+
+    def test_order_for_a_switched_2209(self):
+        sim = Sim(semin=5, tcoolthrs=80)
+        self.go(sim, AXIS="X", PASSES=1, CURRENT_CUT=25)
+        d = sim.drivers["stepper_x"]
+        self.assertEqual([h[1:] for h in d.history],
+                         [("en_spreadcycle", 0), ("semin", 0), ("@current", 0.6),
+                          ("@current", 0.8), ("semin", 5), ("en_spreadcycle", 1)])
+        t_cur = d.history[2][0]
+        mv = [m for m in sim.th.moves if m["t0"] >= d.history[0][0]]
+        hold = 2 * (2 ** 20 + 2 * 2 ** 18) / 12e6 + 0.1
+        # the current is lowered before the standstill, the short move and the warm-up:
+        # the driver tunes its StealthChop for the current of the measurement
+        self.assertGreaterEqual(mv[0]["t0"] - t_cur, hold - 1e-6)
+        self.assertEqual([round(m["d"], 3) for m in mv[:2]], [2., 2.])
+        self.assertGreater(mv[2]["d"], 200.)
+        # and it is put back only when the last stroke is over
+        self.assertGreaterEqual(d.history[3][0], max(m["t1"] for m in mv if m["d"] > 200.) - 1e-6)
+
+    def test_a_driver_already_in_stealthchop_tunes_again_at_the_lower_current(self):
+        sim = Sim(en_spreadcycle=0)
+        self.go(sim, AXIS="X", PASSES=1, CURRENT_CUT=25)
+        ax = self.meta["drag"]["axes"]["x"]
+        self.assertEqual(ax["stealth_tuned_first"], ["stepper_x", "stepper_y"])
+        # ... and once more at its own current when the test is over: it stays in StealthChop
+        self.assertEqual(ax["stealth_tuned_after"], ["stepper_x", "stepper_y"])
+        d = sim.drivers["stepper_x"]
+        t_back = [h[0] for h in d.history if h[1] == "@current"][-1]
+        slow = [m for m in sim.th.moves if m["v"] == 5.]
+        self.assertEqual(len(slow), 4)
+        hold = 2 * (2 ** 20 + 2 * 2 ** 18) / 12e6 + 0.1
+        self.assertGreaterEqual(slow[2]["t0"] - t_back, hold - 1e-6)      # stands, then the short move
+        after = [m for m in sim.th.moves if m["t0"] > slow[3]["t1"]]
+        self.assertGreaterEqual(after[0]["t0"] - slow[3]["t1"], hold - 1e-6)   # stands again
+        self.assertEqual(d.amps(), 0.8)
+        # with the current left alone there is nothing to tune again
+        sim = Sim(en_spreadcycle=0)
+        self.go(sim, AXIS="X", PASSES=1, CURRENT_CUT=0)
+        self.assertNotIn("stealth_tuned_after", self.meta["drag"]["axes"]["x"])
+        self.assertFalse([m for m in sim.th.moves if m["v"] == 5.])
+
+    def test_order_for_an_sgt_search(self):
+        # StallGuard2: at the lower current the reading is higher by itself (less loss in the
+        # motor); the search must see it as it will be measured, so the current comes first
+        sim = Sim(kind="tmc5160", corexy=False, base=-150., tcoolthrs=0, en_pwm_mode=1)
+        res = self.go(sim, AXIS="X", CURRENT_CUT=25)
+        d = sim.drivers["stepper_x"]
+        self.assertEqual([h[1:] for h in d.history],
+                         [("en_pwm_mode", 0), ("tcoolthrs", 0xfffff), ("@current", 0.6), ("sgt", 4),
+                          ("sgt", 6), ("sgt", 0), ("@current", 0.8), ("tcoolthrs", 0), ("en_pwm_mode", 1)])
+        self.assertEqual(res["axes"]["x"]["motors"]["stepper_x"]["sgt"], 6)
+        self.assertEqual(sim.drivers["stepper_y"].history, [])      # the other axis's motor is not touched
+
+    def test_the_floor_refuses_before_anything_moves(self):
+        sim = Sim()
+        for d in sim.drivers.values():
+            d.set_current(0.4)
+            d.amps0 = 0.4
+        for n in ("stepper_x", "stepper_y"):
+            sim.info["steppers"][n]["driver"]["run_current"] = 0.4
+        with self.assertRaises(Gcmd.error) as c:
+            drag.cmd_test_drag(sim, Gcmd(CONFIRM=1, CURRENT_CUT=50))
+        msg = str(c.exception)
+        self.assertIn("CURRENT_CUT=50 refused", msg)
+        self.assertIn("would set 0.20 A", msg)
+        self.assertIn("never under 0.25 A", msg)
+        self.assertIn("Nothing moved", msg)
+        self.assertEqual((sim.executed, sim.scripts, sim.th.moves), ([], [], []))
+        with self.assertRaises(mech.MechError):
+            drag.run(sim, Gcmd(CONFIRM=1, CURRENT_CUT=50), self.dir, list(sim.th.pos),
+                     {"errors": [], "warnings": []})
+        self.assertEqual((sim.scripts, sim.th.moves), ([], []))
+        drag.cmd_test_drag(sim, Gcmd(CONFIRM=1, CURRENT_CUT=25))       # 0.30 A: allowed
+        self.assertEqual(sim.executed, [["drivers", "drag"]])
+        for bad in (60, -5):
+            with self.assertRaises(Gcmd.error):
+                drag.cmd_test_drag(sim, Gcmd(CONFIRM=1, CURRENT_CUT=bad))
+
+    def test_stop_puts_the_current_back(self):
+        sim = Sim()
+        sim.stop_after = 4
+        self.go(sim, expect=Stopped, CURRENT_CUT=40)
+        self.assertEqual([d.amps() for d in sim.drivers.values()], [0.8, 0.8])
+        self.assertEqual(self.meta["drag"]["axes"]["x"]["ended"], "stopped")
+        self.assertNotIn("broke_off", self.meta["drag"]["axes"]["x"])
+
+    def test_a_failing_move_puts_the_current_back_and_is_reported(self):
+        sim = Sim()
+        sim.th.fail_at = 6
+        res = self.go(sim, expect=RuntimeError, AXIS="X", CURRENT_CUT=40)
+        self.assertEqual([d.amps() for d in sim.drivers.values()], [0.8, 0.8])
+        self.assertTrue(self.meta["drag"]["restored"])
+        t = " ".join(res["axes"]["x"]["text"])
+        self.assertIn("The test broke off during a stroke (Move out of range)", t)
+        self.assertIn("home the printer again", t)
+        self.assertIn("40 % lower than usual", t)
+        self.assertIn("smaller reduction", t)
+
+    def test_a_field_that_cannot_be_put_back_does_not_keep_the_current_from_going_back(self):
+        sim = Sim(semin=5, tcoolthrs=80)
+        before = snapshot(sim)
+        sim.refuse = ("stepper_x", "semin", 5)
+        meta = {"errors": [], "warnings": [], "tests": ["drivers", "drag"]}
+        drag.run(sim, Gcmd(CONFIRM=1, AXIS="X", CURRENT_CUT=25), self.dir, list(sim.th.pos), meta)
+        now = snapshot(sim)
+        self.assertEqual(now["stepper_y"], before["stepper_y"])
+        self.assertEqual((now["stepper_x"]["irun"], now["stepper_x"]["ihold"]), (15, 15))
+        self.assertEqual(now["stepper_x"]["en_spreadcycle"], 1)
+        self.assertEqual(now["stepper_x"]["semin"], 0)
+        self.assertIs(meta["drag"]["restored"], False)
+        self.assertEqual(len(meta["errors"]), 1)
+
+    def test_a_refused_current_still_leaves_the_driver_as_it_was(self):
+        # Klipper refuses the command on the way back: the driver's current fields are
+        # written back all the same, so it does not stay at the lower current
+        sim = Sim(semin=5, tcoolthrs=80)
+        before = snapshot(sim)
+        sim.refuse = ("stepper_x", "current", "back")
+        meta = {"errors": [], "warnings": [], "tests": ["drivers", "drag"]}
+        drag.run(sim, Gcmd(CONFIRM=1, AXIS="X", CURRENT_CUT=25), self.dir, list(sim.th.pos), meta)
+        self.assertEqual(snapshot(sim), before)
+        h = [x[1:] for x in sim.drivers["stepper_x"].history]
+        self.assertEqual(h[3:5], [("irun", 15), ("ihold", 15)])
+        self.assertIs(meta["drag"]["restored"], True)
+        self.assertEqual(meta["errors"], [])
+
+    def test_a_current_that_cannot_be_put_back_for_one_motor(self):
+        # the command is refused and the driver cannot be written either
+        sim = Sim(semin=5, tcoolthrs=80)
+        before = snapshot(sim)
+        sim.refuse = ("stepper_x", "current", "back")
+        real = sim.run_script_from_command
+
+        def run_script(script):
+            if script.startswith("SET_TMC_FIELD STEPPER=stepper_x FIELD=irun"):
+                sim.scripts.append(script)
+                raise Exception("Unable to write tmc uart 'stepper_x' register IHOLD_IRUN")
+            real(script)
+        sim.run_script_from_command = run_script
+        meta = {"errors": [], "warnings": [], "tests": ["drivers", "drag"]}
+        drag.run(sim, Gcmd(CONFIRM=1, AXIS="X", CURRENT_CUT=25), self.dir, list(sim.th.pos), meta)
+        now = snapshot(sim)
+        self.assertEqual(now["stepper_y"], before["stepper_y"])        # fully put back
+        self.assertEqual(now["stepper_x"]["irun"], 11)                 # still at 0.60 A
+        self.assertEqual((now["stepper_x"]["semin"], now["stepper_x"]["en_spreadcycle"]), (5, 1))
+        self.assertIs(meta["drag"]["restored"], False)
+        self.assertEqual(len(meta["errors"]), 1)
+        self.assertIn("stepper_x: the run current was not put back to 0.80 A", meta["errors"][0])
+        self.assertIn("restart Klipper", meta["errors"][0])
+        self.assertIs(drag.analyze(self.dir, meta)["restored"], False)
+
+    def test_kalico_a_refused_current_is_reported_because_kalico_remembers_one(self):
+        sim = Sim()
+        for d in sim.drivers.values():
+            d.helper = KalicoHelper(d, 0.8)
+            d.cmd = CmdHelper(d.helper)
+        before = snapshot(sim)
+        sim.refuse = ("stepper_x", "current", "back")
+        meta = {"errors": [], "warnings": [], "tests": ["drivers", "drag"]}
+        drag.run(sim, Gcmd(CONFIRM=1, AXIS="X", CURRENT_CUT=25), self.dir, list(sim.th.pos), meta)
+        self.assertEqual(snapshot(sim), before)                         # the driver itself is as it was
+        self.assertEqual(sim.drivers["stepper_x"].helper.req_run_current, 0.6)
+        self.assertEqual(sim.drivers["stepper_y"].helper.req_run_current, 0.8)
+        self.assertIs(meta["drag"]["restored"], False)
+        self.assertIn("stepper_x: the run current was not put back", meta["errors"][0])
+
+    def test_the_current_handed_back_is_never_above_what_klipper_accepts(self):
+        # at the top of the driver's range the reported current can lie half a step above
+        # the most SET_TMC_CURRENT takes: handed back as it is, it would be refused
+        sim = Sim()
+        for n, d in sim.drivers.items():
+            d.fields.values.update(irun=31, ihold=31)      # 1.60 A, set while Klipper ran
+            d.amps0 = 1.6
+            d.helper.max = 1.58
+        self.go(sim, AXIS="X", CURRENT_CUT=25)              # (go() compares every field)
+        back = [sc for sc in sim.scripts if sc.startswith("SET_TMC_CURRENT STEPPER=stepper_x")][-1]
+        self.assertEqual(back, "SET_TMC_CURRENT STEPPER=stepper_x CURRENT=1.580000")
+        self.assertEqual(self.meta["errors"], [])
+        self.assertEqual(sim.drivers["stepper_x"].amps(), 1.6)
+
+    def test_kalico_gets_its_remembered_run_current_back(self):
+        sim = Sim()
+        for d in sim.drivers.values():
+            d.helper = KalicoHelper(d, 0.8123456)      # run_current: 0.8123456 in printer.cfg
+            d.cmd = CmdHelper(d.helper)
+        self.go(sim, AXIS="X", CURRENT_CUT=25)
+        back = [sc for sc in sim.scripts if sc.startswith("SET_TMC_CURRENT STEPPER=stepper_x")][-1]
+        self.assertEqual(back, "SET_TMC_CURRENT STEPPER=stepper_x CURRENT=0.812346")
+        self.assertAlmostEqual(sim.drivers["stepper_x"].helper.req_run_current, 0.8123456, places=6)
+
+    def test_kalico_a_cut_that_would_shut_klipper_down_is_refused(self):
+        # driver_CS fixed: Kalico scales the current with GLOBALSCALER alone and stops
+        # Klipper when that comes out below 32. Here it is 60 at 0.8 A.
+        def kalico():
+            sim = Sim(kind="tmc5160", corexy=False, tcoolthrs=40)
+            d = sim.drivers["stepper_x"]
+            d.fields.field_to_register["globalscaler"] = "GLOBALSCALER"
+            d.fields.values["globalscaler"] = d.scaler0 = 60
+            d.helper = KalicoHelper(d, 0.8, cs=15)
+            d.cmd = CmdHelper(d.helper)
+            return sim, d
+        sim, d = kalico()
+        with self.assertRaises(Gcmd.error) as c:
+            drag.cmd_test_drag(sim, Gcmd(CONFIRM=1, AXIS="X", CURRENT_CUT=50))
+        msg = str(c.exception)
+        self.assertIn("CURRENT_CUT=50 refused", msg)
+        self.assertIn("GLOBALSCALER of about 30", msg)
+        self.assertIn("Kalico shuts Klipper down below 32", msg)
+        self.assertIn("driver_CS is fixed", msg)
+        self.assertIn("Nothing moved", msg)
+        self.assertEqual((sim.executed, sim.scripts, sim.th.moves), ([], [], []))
+        with self.assertRaises(mech.MechError):
+            drag.run(sim, Gcmd(CONFIRM=1, AXIS="X", CURRENT_CUT=50), self.dir, list(sim.th.pos),
+                     {"errors": [], "warnings": []})
+        self.assertFalse(d.helper.shutdown)
+        # 25 % less: 45, allowed, and nothing shuts down on the way
+        sim, d = kalico()
+        self.go(sim, AXIS="X", CURRENT_CUT=25)
+        self.assertFalse(d.helper.shutdown)
+        self.assertEqual(d.fields.values["globalscaler"], 60)
+        # the same driver without a fixed CS: Kalico holds the scaler at 32 itself
+        p = drag.current_plan(0.8, 0.8, 50, {"scaler_risk": False, "scaler": 60, "ref": 0.8})
+        self.assertTrue(p["ok"])
+        f = drag.helper_facts(KalicoHelper(d, 0.8), {"globalscaler": 60}, "tmc5160 stepper_x")
+        self.assertFalse(f["scaler_risk"])
+        f = drag.helper_facts(KalicoHelper(d, 0.8), {"globalscaler": 60}, "tmc2240 stepper_x")
+        self.assertTrue(f["scaler_risk"])                   # a TMC2240 on Kalico: always checked
+        self.assertFalse(drag.helper_facts(Helper(d), {"globalscaler": 60}, "tmc5160 stepper_x")["scaler_risk"])
+
+    def test_a_current_handed_back_one_step_off_is_set_right_field_by_field(self):
+        sim = Sim()
+        for n in ("stepper_x", "stepper_y"):
+            del sim.info["steppers"][n]["driver"]["run_current"]       # not known from printer.cfg
+            sim.drivers[n].drift = True
+        self.go(sim, AXIS="X", CURRENT_CUT=25)              # (go() compares every field)
+        h = [x[1:] for x in sim.drivers["stepper_x"].history]
+        self.assertEqual(h[-4:-1], [("@current", 0.75), ("irun", 15), ("ihold", 15)])
+        self.assertEqual(sim.drivers["stepper_x"].amps(), 0.8)
+
+    def test_a_driver_whose_current_cannot_be_set(self):
+        sim = Sim()
+        sim.drivers["stepper_y"].can_set_current = False
+        res = self.go(sim, AXIS="X", CURRENT_CUT=25)
+        self.assertFalse([sc for sc in sim.scripts if sc.startswith("SET_TMC_CURRENT STEPPER=stepper_y")])
+        self.assertEqual(len([sc for sc in sim.scripts if sc.startswith("SET_TMC_CURRENT STEPPER=stepper_x")]), 2)
+        r = res["axes"]["x"]
+        self.assertTrue(any("stepper_y: Klipper cannot set this driver's current" in n for n in r["notes"]))
+        self.assertNotIn("current", r["motors"]["stepper_y"])
+        self.assertEqual(r["motors"]["stepper_x"]["current"]["test"], 0.6)
+
+    def test_a_reading_that_falls_to_zero_is_called_a_possible_stall(self):
+        # a spot that takes 60 % of the motor at full current: at half the current it stalls
+        sim = Sim(load=spot("x", 180., 30., 0.6))
+        res = self.go(sim, AXIS="X", CURRENT_CUT=50)
+        r = res["axes"]["x"]
+        self.assertEqual(r["verdict"], "stall", r["text"])
+        f = r["findings"][0]
+        self.assertEqual(f["kind"], "stall")
+        self.assertAlmostEqual(f["at"], 180., delta=10.)
+        self.assertIn("fell to zero at about X = 1", r["text"][0])
+        self.assertIn("may have lost steps", r["text"][0])
+        self.assertIn("Home the printer again", r["text"][0])
+        self.assertIn("50 % lower than usual", r["text"][0])
+        self.assertIn("smaller reduction", r["text"][0])
+        self.assertIn("possible stall at about X = 1", drag.summary_lines(res)[0])
+        self.assertIn("home again", drag.summary_lines(res)[0])
+        self.assertTrue(r["check"][0].startswith("Home the printer again"))
+        # the same rail at the usual current: a tight spot, no stall
+        sim = Sim(load=spot("x", 180., 30., 0.6))
+        res = self.go(sim, AXIS="X", CURRENT_CUT=0)
+        self.assertEqual(res["axes"]["x"]["verdict"], "tight_spot")
+        # a driver that reports nothing at all (always 0) is not called a stall
+        sim = Sim(base=0., noise=0.)
+        res = self.go(sim, AXIS="X", CURRENT_CUT=25)
+        self.assertEqual(res["axes"]["x"]["verdict"], "none")
+
+    def test_scattered_zeros_on_a_low_reading_are_not_a_stall(self):
+        # StallGuard2, an even axis, usual reading 45 with 20 counts of noise: single
+        # readings touch zero here and there, never three in a row
+        drag.AUTO_SGT = False
+        try:
+            sim = Sim(kind="tmc5160", corexy=False, base=45., noise=20., tcoolthrs=40)
+            res = self.go(sim, AXIS="X", CURRENT_CUT=0)
+        finally:
+            drag.AUTO_SGT = True
+        r = res["axes"]["x"]
+        with open(os.path.join(self.dir, "raw", "drag.json")) as fh:
+            raw = json.load(fh)["x"]["motors"]["stepper_x"]["raw"]
+        self.assertGreaterEqual(sum(1 for v in raw if v == 0), 3)        # zeros there are
+        self.assertNotEqual(r["verdict"], "stall", r["text"])
+        self.assertFalse([f for f in r["findings"] if f["kind"] == "stall"])
+        self.assertNotIn("home", r["headline"])
+        # and with the search on, the reading is lifted well clear of zero first
+        sim = Sim(kind="tmc5160", corexy=False, base=45., noise=20., tcoolthrs=40)
+        res = self.go(sim, AXIS="X", CURRENT_CUT=0)
+        m = res["axes"]["x"]["motors"]["stepper_x"]
+        self.assertGreaterEqual(m["median_raw"], drag.SG_LOW)
+        self.assertEqual(m["min_raw"] > 0, True)
+        self.assertEqual(res["axes"]["x"]["verdict"], "even")
+
+    def test_a_tight_spot_stands_out_more_at_the_lower_current(self):
+        rise = {}
+        for cut in (0, 25):
+            sim = Sim(load=spot("x", 180., 30., 0.12))
+            res = self.go(sim, AXIS="X", CURRENT_CUT=cut)
+            rise[cut] = [f for f in res["axes"]["x"]["findings"] if f["kind"] == "tight"][0]["rise"]
+        self.assertGreater(rise[25], rise[0] * 1.2)
+
+    def test_phase_correction_sees_the_changed_current_and_its_return(self):
+        from motioncal.phase import engine
+        table = {"irun": 15, "en_spreadcycle": 1, "tpwmthrs": 0, "mres": 4}
+        self.assertTrue(engine.fingerprint_diff(table, dict(table, irun=11)))     # muted
+        self.assertEqual(engine.fingerprint_diff(table, dict(table)), [])         # back
+
+    def test_info_carries_what_the_dashboard_needs_for_the_drop_down(self):
+        sim = Sim()
+        out = drag.info(sim)
+        self.assertEqual((out["current_cuts"], out["current_cut_default"], out["speed_default"]),
+                         ([0, 10, 25, 40, 50], 25., 100.))
+        c = out["axes"]["x"]["motors"][0]["current"]
+        self.assertEqual((c["can"], c["now"], c["floor"]), (True, 0.8, 0.36))
+        self.assertEqual(sim.scripts, [])
+        json.dumps(out)
+
+
 class Info(unittest.TestCase):
     def test_info_says_what_is_read_and_what_is_switched(self):
         sim = Sim(autotune=("stepper_x",), semin=4)
@@ -949,14 +1411,14 @@ class Info(unittest.TestCase):
         json.dumps(out)
         self.assertTrue(out["available"])
         x = out["axes"]["x"]
-        self.assertEqual((x["ok"], x["speed"], x["lo"], x["hi"]), (True, 60., 10., 290.))
+        self.assertEqual((x["ok"], x["speed"], x["lo"], x["hi"]), (True, 100., 10., 290.))
         self.assertEqual([m["stepper"] for m in x["motors"]], ["stepper_x", "stepper_y"])
         m = x["motors"][0]
         self.assertEqual((m["driver"], m["mode_now"], m["source"]), ("tmc2209", "SpreadCycle", "StealthChop"))
         self.assertIn("StealthChop", m["switch"])
         self.assertTrue(m["autotune"] and m["coolstep_off"])
         self.assertTrue(any("TMC Autotune" in n for n in m["notes"]))
-        self.assertEqual(m["turns_per_s"], 1.5)
+        self.assertEqual(m["turns_per_s"], 2.5)
         self.assertEqual(sim.scripts, [])           # asking changes nothing
         self.assertEqual(mech.info(sim)["drag"]["available"], True)
 

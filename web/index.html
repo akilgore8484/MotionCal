@@ -268,7 +268,7 @@ iframe.rep{width:100%;height:75vh;border:1px solid var(--line);border-radius:8px
 /* the Sensorless homing tab (0.40.3): cards as on the Drivers tab; the grade pill; two values side by side */
 .hom-intro,.hom-card{margin-bottom:14px}
 .mech-drag-intro{margin:0 0 8px;white-space:normal}.mech-drag-axes{margin:6px 0 10px}.mech-drag-axes td,.mech-drag-axes th{white-space:normal;text-align:left;vertical-align:top}.mech-drag-axes td:nth-child(-n+3){white-space:nowrap}.mech-drag-go{margin:6px 0 12px;align-items:center}
-.mech-drag-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}.mech-drag-slow{color:var(--warn)}
+.mech-drag-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}.mech-drag-axes [data-drag-cur]{color:var(--ink2)}.mech-drag-slow{color:var(--warn)}
 .mech-drag-axis{margin:14px 0 6px;padding-top:10px;border-top:1px solid var(--line)}.mech-drag-axis h3{margin:0 0 6px}.mech-drag-axis h3 .pill{vertical-align:middle;margin-left:6px}
 .mech-drag-text{margin:0 0 6px;white-space:normal}.mech-drag-how{margin:-8px 0 8px;white-space:normal}.mech-drag-check ul,.mech-drag-notes{margin:4px 0 8px;padding-left:20px;white-space:normal}
 .mech-drag-runs td,.mech-drag-runs th{text-align:left}.mech-drag-runs td:nth-child(2),.mech-drag-runs td:nth-child(3){white-space:normal}.mech-drag-motors td:last-child,.mech-drag-motors th:last-child{white-space:normal;text-align:left;min-width:180px}
@@ -636,7 +636,7 @@ const ICON={overview:"M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"
  live:"M2 12h3l3-8 4 16 3-10 2 2h5",history:"M12 7v5l3 3M3 12a9 9 0 1 0 3-6.7M3 4v4h4",
  exp:"M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3"};
 let tab="overview";
-function showTab(k){if(k==="exp")expOpen=null;tab=k;if(!camTab())stopCam();if(k!=="live")liveStopLoop();
+function showTab(k){if(k==="exp")expOpen=null;if(k==="mech")mechOpen=null;tab=k;if(!camTab())stopCam();if(k!=="live")liveStopLoop();
   document.querySelectorAll("nav button[data-tab]").forEach(x=>x.classList.toggle("on",x.dataset.tab===k));
   TABS.forEach(([kk])=>$("t-"+kk).classList.toggle("hidden",kk!==k));refreshRuns().then(()=>{if(tab===k)render(k)})}
 /* back to the printer's own interface: the page lives at <ui>/motioncal/, so "/" is Mainsail or Fluidd */
@@ -701,7 +701,7 @@ let flashUntil=0;
    version is it loaded: by itself while nothing is open or typed in, otherwise with the button.
    Klipper names its version while it still starts, and MotionCal copies the page only once Klipper is
    ready: so nothing is asked before that, and one old answer is not reported yet. No answer says nothing. */
-const PAGE_VERSION="0.43.0";
+const PAGE_VERSION="0.43.1";
 let pageTouched=false,pageAsked=0,pageAsking=false,pageServer="",pageMiss=0,pageFor="";
 ["input","change"].forEach(n=>document.addEventListener(n,()=>{pageTouched=true},true));
 const pageUrl=()=>location.pathname+location.search;
@@ -920,7 +920,7 @@ function renderStatus(){statDock();const box=$("st");if(!box)return;
    <div class="row small muted"><span>${p!=null?Math.round(100*p)+" %":""}</span><span>${S.started?Math.floor(el_/60)+" min "+(el_%60)+" s":""}</span><span class="grow"></span>
    <button class="b danger" id="stopBtn" ${S.stopping||!S.busy?"disabled":""}>Stop after this pass</button></div>`:
    (S.last?`<div class="muted small">Last: ${esc(S.last.task)} — ${esc(S.last.result)}</div>`:`<div class="muted small">Nothing run yet in this session.</div>`)}
-   <div class="muted small" style="margin-top:6px">${homed()?"Homed.":tab==="exp"?"Not homed: press Home on the Overview first.":"Not homed: run Home first."}</div>
+   <div class="muted small" style="margin-top:6px">${homed()?"Homed.":sideTab()?"Not homed: press Home on the Overview first.":"Not homed: run Home first."}</div>
    <div class="log${(S.log||[]).length?"":" hidden"}" id="log">${(S.log||[]).slice(-40).map(l=>esc(new Date(l[0]*1000).toLocaleTimeString()+"  "+l[1])).join("\n")}</div>`;
   const lg=$("log");lg.scrollTop=lg.scrollHeight;
   const sb=$("stopBtn");if(sb)sb.onclick=async()=>{try{await ep("stop");flash("Stopping after the current pass")}catch(e){flash(e.message,true)}};
@@ -955,7 +955,7 @@ function renderMotors(){const box=$("motors");if(!box||!S)return;const ph=S.phas
     ((S.stock_timing||[]).length?` Fine step timing is for printing: ${esc(S.stock_timing.join(", "))} run on Klipper's stock step timing.`:"")+`</div>`+linkText();
   box.querySelectorAll("[data-ph]").forEach(b=>b.onclick=()=>simple(b.dataset.ph,{STEPPER:b.dataset.m}))}
 async function renderOverview(){const t=$("t-overview");
-  if(tab!=="exp"){$("camPark").appendChild($("st"));$("camPark").appendChild($("cam"))}      // keep the Status card and the camera card while the tab is rebuilt
+  if(!sideTab()){$("camPark").appendChild($("st"));$("camPark").appendChild($("cam"))}      // keep the Status card and the camera card while the tab is rebuilt
   t.innerHTML=`<div class="top2" id="top2"></div>
   <div class="card hidden" id="progCard" data-help="progress" style="margin-top:14px"><h2>Test in progress</h2><div id="progBody"></div></div>
   <div class="card" id="motors" data-help="motors" style="margin-top:14px"></div>
@@ -967,7 +967,7 @@ async function renderOverview(){const t=$("t-overview");
     b.onclick=()=>start(a,a.motor?$("pmotor").value:null);acts.appendChild(b)});
   Object.keys((S&&S.phase)||{}).forEach(n=>$("pmotor").insertAdjacentHTML("beforeend",`<option>${esc(n)}</option>`));
   $("chipnow").textContent=(settings&&settings.chip)||"from printer.cfg";
-  if(tab!=="exp"){statDock();$("top2").appendChild($("cam"));camKeep()}
+  if(!sideTab()){statDock();$("top2").appendChild($("cam"));camKeep()}
   renderStatus();await renderLatest()}
 async function renderLatest(){const box=$("latest");if(!box)return;box.innerHTML="";
   const sh=runs.find(r=>(r.tests||[]).some(t=>t.startsWith("shaper_"))&&(r.done||[]).some(t=>t.startsWith("shaper_")));
@@ -1895,12 +1895,15 @@ function camShow(text){$("camImg").style.visibility=text?"hidden":"visible";$("c
 function stopCam(){camGen++;clearTimeout(camTimer);camTimer=null;const i=$("camImg");i.onload=i.onerror=null;i.removeAttribute("src");i.style.visibility="hidden"}
 /* The camera card shows on the two tabs tests are started from: Overview and Experimental. It is one
    card that moves to the tab in view. */
-function camTab(){return tab==="overview"||tab==="exp"}
-function camDock(){const slot=tab==="exp"?$("expTop"):$("top2");if(slot&&$("cam").parentNode!==slot)slot.appendChild($("cam"))}
+function camTab(){return tab==="overview"||tab==="exp"||tab==="mech"}
+/* the tabs that borrow the two cards from the Overview: Experimental, and Mechanics since 0.43.1 */
+function sideTab(){return tab==="exp"||tab==="mech"}
+function topSlot(){return tab==="exp"?$("expTop"):tab==="mech"?$("mechTop"):$("top2")}
+function camDock(){const slot=topSlot();if(slot&&$("cam").parentNode!==slot)slot.appendChild($("cam"))}
 /* The Status card is one card too (0.40.3), so it has one id and one Stop button: it leads the top row of
    whichever of the two tabs is in view, with the camera to its right, and waits in camPark in between. */
 function statTab(){return camTab()}
-function statDock(){const slot=tab==="exp"?$("expTop"):$("top2"),c=$("st");if(slot&&c&&slot.firstChild!==c)slot.insertBefore(c,slot.firstChild)}
+function statDock(){const slot=topSlot(),c=$("st");if(slot&&c&&slot.firstChild!==c)slot.insertBefore(c,slot.firstChild)}
 /* after the camera card has been moved: start the picture only when none is showing, so that going from
    one of the two tabs to the other, or a redraw of the tab, does not make it connect again */
 function camKeep(){if($("cam").classList.contains("hidden")||!cams.length)return;
@@ -2420,8 +2423,9 @@ const FH={
 /* lost-steps check (0.43.0) */
 mst_tol:"How far off the toolhead may be before it counts. Empty: 0.1 mm. A shift counts as lost position only when it is larger than this <b>and</b> at least three times larger than homing itself varied, in this check and the five before it. Real losses are much larger than 0.1 mm: a motor loses at least four full steps (0.8 mm with a 1.8° motor and a 20-tooth pulley), and a GT2 belt jumps by 2 mm. Raise it only if a printer that is fine keeps reading “unclear”.",
 mst_hop:"How far Z is lifted before X and Y home, so that the nozzle clears what is on the bed. Empty: 5 mm. Less is lifted when there is not that much room below the top of Z, and the result says so. From the dashboard Z comes back down afterwards; at the end of a print it stays lifted.",
-md_axis:"Which axis to map. <b>X and Y</b> does X first, then Y. An axis whose motors have no load reading is not offered; the table on the card says why.",
-md_speed:"The steady speed of the strokes, in mm/s. Empty: 1.5 motor turns per second, which is 60 mm/s with a rotation_distance of 40 (the field shows the default for this printer). The reading needs a turning motor: below about one turn per second it says little (a rule of thumb). Faster is fine up to the printer's max_velocity, but each stroke is then over sooner and fewer readings stand behind each point. Use the same speed for runs you want to compare.",
+md_axis:"Which axis to map. <b>X and Y</b> does X first, then Y. An axis whose motors have no load reading is not offered; the table above says why.",
+md_speed:"The steady speed of the strokes, in mm/s. Empty: 100 mm/s, or the printer's max_velocity if that is lower (the field shows the default for this printer). The reading needs a turning motor: below about one motor turn per second it says little (a rule of thumb), and the dialog says so when a speed is that low. Faster is fine up to max_velocity, but each stroke is then over sooner and fewer readings stand behind each point. Use the same speed for runs you want to compare.",
+md_cut:"How much lower than usual the motors' run current is while the test measures. <b>25 % less</b> is the default.<br><br><b>Why lower it.</b> Rail friction is a fixed load. With less current it is a larger share of what the motor can do, so it should stand out more in the driver's load reading. This is a rule of thumb: whether it shows your rail better, a run at two settings tells you.<br><br><b>It depends on how the driver is read.</b> For drivers read in SpreadCycle (StallGuard2: TMC5160, TMC2160, TMC2130, and a TMC2240 in SpreadCycle), Trinamic's application note AN-002 says the losses in the motor's resistance, which disturb the reading, grow with the square of the current, while the torque only grows in proportion: that speaks for less current. For a TMC2209 or TMC2226, and a TMC2240 in StealthChop (StallGuard4), the same note says the reading gets steadier with <i>more</i> current. On those, a run with <b>no reduction</b> is worth comparing and may well be the better one.<br><br><b>The catch.</b> With too little current a tight spot can stall the motor, and the printer loses its position. If the reading stays at zero for several readings in a row the result says so and asks you to home again; choose a smaller reduction then. MotionCal sets nothing below 45 % of the configured run current or below 0.25 A.<br><br>The table above shows the current of each motor for your choice. It is put back when the test ends, also when the test fails or is stopped. Compare only runs made at the same current.",
 md_passes:"How often the toolhead goes there and back while measuring (1 to 8). Three passes show whether a feature comes back every time, and the verdict rests on that. With one pass there is nothing to compare, and the result is called a first look. One stroke there and back comes first as a warm-up and is not measured.",
 px:"Where the toolhead stands during the test. Empty: the first probe point in [resonance_tester], or the centre of the bed. The toolhead needs room around it: about 20 mm each way in Sweep mode.",
 py:"See Test point X.",
@@ -3612,65 +3616,120 @@ ICON.mech="M4 20h16M6 20V9l6-5 6 5v11M10 20v-6h4v6";
 (()=>{const b=el("button","");b.dataset.tab="mech";b.innerHTML=`<svg viewBox="0 0 24 24"><path d="${ICON.mech}"/></svg><span>Mechanics</span>`;
   b.onclick=()=>showTab("mech");const h=document.querySelector('nav button[data-tab="homing"]')||document.querySelector('nav button[data-tab="history"]');
   if(h)h.insertAdjacentElement("afterend",b);else $("tabs").appendChild(b)})();
-const MECH=[["drag","Rail drag map"],["steps","Lost-steps check"],["square","Skew and size"],["zlash","Z backlash"]];
-let mechInfo=null,mechSeq=0;
+const MECH=[["drag","Rail drag map"],["steps","Lost-steps check"],["zlash","Z backlash"],["square","Skew and size"]];
+/* 0.43.1: the tab is laid out like the Overview and Experimental: the Status card with the camera beside it, a card of buttons
+   that start the checks, a card of report tiles (the latest result of each check), and one report open at a time.
+   Each check puts its two parts into MECH_FN.<name>, in its own block below:
+     tile(info)   -> {t, d, why, moves, start} or a list of those: one button of "Run a mechanics check".
+                     t: its name; d: one line saying what it does; why: "" or why it cannot run on this printer (shown in
+                     place of d, the button is greyed out); moves: false for a button that moves nothing and may be pressed
+                     without homing (writing a print file); start(): opens the check's own start dialog.
+     report(info) -> {sub, run, draw}: one tile of "Reports". sub: the latest result in one line, or what gives one;
+                     run: its run id or ""; draw(host): fills the report page (may be async); no draw: the tile is greyed out.
+   info is that check's part of mech_info, or null while Klipper cannot be asked. mechOpenReport(name) opens a report
+   (after a check has finished, for example); renderMech() draws the tab again and keeps an open report open. */
+var mechOpen=null;                 // var: showTab, defined earlier, resets it
+let mechInfo=null,mechSeq=0,mechReps={};
+const MECH_FN={};
 async function renderMech(){const t=$("t-mech"),seq=++mechSeq;if(!t)return;
-  if(!$("mech_drag"))t.innerHTML=MECH.map(([k,n])=>`<div class="card mech-card" id="mech_${k}" data-help="mech_${k}"><h2>${n}</h2><div class="mech-body" id="mechBody_${k}"><p class="muted small">Loading…</p></div></div>`).join("");
+  if(!$("mechReports"))t.innerHTML=`<div class="top2" id="mechTop"></div>
+  <h2 class="sec">Mechanics</h2>
+  <div class="card" data-help="mech_run"><h2>Run a mechanics check</h2><div class="actions" id="mechActs"></div></div>
+  <div class="card" style="margin-top:14px" data-help="mech_reports"><h2>Reports</h2><div class="small muted" style="margin-bottom:8px">The latest result of each check. Click one to open it.</div><div class="actions" id="mechReports"></div></div>
+  <div id="mechDetail"></div>`;
+  /* the Status card and the camera card come over from the Overview, as on the Experimental tab */
+  if(tab==="mech"){statDock();camDock();camKeep();renderStatus()}
   decorateHelp();
   let info=null;if(ready()){try{info=await ep("mech_info")}catch(e){info=null}}
   if(seq!==mechSeq)return;mechInfo=info;
-  const fn={drag:mechDrag,steps:mechSteps,square:mechSquare,zlash:mechZlash};
-  for(const [k] of MECH){const host=$("mechBody_"+k);if(!host)continue;
-    try{await fn[k](host,info&&info[k]||null)}catch(e){host.innerHTML=`<p class="bad">Could not show this: ${esc(e.message||e)}</p>`}
+  const acts=$("mechActs");acts.innerHTML="";
+  for(const [k,n] of MECH){let tiles;
+    try{tiles=MECH_FN[k].tile(info&&info[k]||null)}catch(e){tiles={t:n,d:"",why:"Could not show this: "+(e.message||e)}}
+    (Array.isArray(tiles)?tiles:[tiles]).forEach((a,i)=>{const b=el("button","b");b.type="button";b.dataset.mech=k+(i?"-"+i:"");
+      const busyWhy=a.why?"":cannotStart({moves:a.moves!==false});
+      b.innerHTML=`<span class="t">${esc(a.t||n)}</span><span class="d">${esc(a.why||a.d||"")}</span>`;
+      b.disabled=!!(a.why||busyWhy)||!a.start;if(busyWhy)b.title="Cannot start now: "+busyWhy;
+      if(a.start)b.onclick=()=>a.start();acts.appendChild(b)})}
+  const reps={};
+  for(const [k] of MECH){try{reps[k]=await MECH_FN[k].report(info&&info[k]||null)}catch(e){reps[k]={sub:"Could not show this: "+(e.message||e)}}
     if(seq!==mechSeq)return}
-  wireFieldHelp(t);decorateHelp()}
-/* said by every card while the printer cannot be asked, or when the check cannot run here */
+  mechReps=reps;mechShow()}
+function mechShow(){const grid=$("mechReports"),det=$("mechDetail");if(!grid||!det)return;
+  const k=mechOpen,rep=k&&mechReps[k],both=[grid.parentNode,$("mechActs").parentNode];
+  grid.innerHTML="";
+  if(rep&&rep.draw){both.forEach(c=>c.classList.add("hidden"));
+    /* an open report is drawn once and then kept, so that a redraw of the tab does not empty a form someone is typing in;
+       the check's own code changes what is inside it */
+    if(det.dataset.open!==k||!$("mechBody_"+k)){det.dataset.open=k;det.innerHTML="";
+      const back=el("button","b");back.type="button";back.id="mechBack";back.textContent="← All mechanics reports";back.onclick=()=>{mechOpen=null;mechShow()};det.appendChild(back);
+      const card=el("div","card mech-card");card.id="mech_"+k;card.dataset.help="mech_"+k;card.style.marginTop="12px";
+      card.innerHTML=`<h2>${esc((MECH.find(m=>m[0]===k)||[k,k])[1])}</h2><div class="mech-body" id="mechBody_${k}"></div>`;det.appendChild(card)}
+    const host=$("mechBody_"+k);
+    Promise.resolve().then(()=>rep.draw(host)).catch(e=>{host.innerHTML=`<p class="bad">Could not show this: ${esc(e.message||e)}</p>`})
+      .then(()=>{wireFieldHelp(det);decorateHelp()});
+    decorateHelp();return}
+  det.innerHTML="";delete det.dataset.open;both.forEach(c=>c.classList.remove("hidden"));
+  MECH.forEach(([key,title])=>{const r=mechReps[key]||{},b=el("button","b");b.type="button";b.dataset.mrep=key;b.disabled=!r.draw;
+    b.innerHTML=`<span class="t">${esc(title)}</span><span class="d">${esc(r.sub||"No result yet.")}</span>`+(r.run?`<span class="d muted">Run ${esc(r.run)}</span>`:"");
+    if(r.draw)b.onclick=()=>mechOpenReport(key);grid.appendChild(b)});decorateHelp()}
+function mechOpenReport(k){mechOpen=k;if(tab!=="mech"){showTab("mech");mechOpen=k}mechShow();window.scrollTo(0,0)}
+/* said by every check while the printer cannot be asked, or when the check cannot run here */
 function mechWhy(info){return !ready()?"Klipper is not ready. The check can start when the printer is.":!info?"MotionCal in Klipper did not answer. Restart Klipper if this stays.":info.available===false?(info.why||"This check cannot run on this printer."):""}
 Object.assign(HELP,{
 tab_mech:{t:"The Mechanics tab",h:`<p>The other tabs measure how the printer vibrates. This one checks the mechanics themselves: whether the axes move freely, whether the toolhead ends up where Klipper thinks it is, whether X and Y are square to each other, and whether Z loses movement when it turns around.</p>
+<p>It is laid out like the Overview: the <b>Status</b> card and the camera at the top, the buttons that start the checks, then the <b>Reports</b>, one tile per check with its latest result. Click a tile to open that report.</p>
 <ul><li><b>Rail drag map</b>: how hard the motors work along each axis. A tight spot or a rail that binds toward one end shows as a rise in the line.</li>
 <li><b>Lost-steps check</b>: homes X and Y again and compares. Use it after a print with a layer shift, or put its line at the end of your print's end G-code.</li>
-<li><b>Skew and size</b>: MotionCal writes a print file for a flat square. You measure it with calipers, and MotionCal works out how far out of square the printer is and how far off the sizes are.</li>
-<li><b>Z backlash</b>: how much Z movement is lost when Z changes direction. It needs a probe that reads a distance (Beacon, Cartographer or another eddy current probe); a probe that only switches cannot show it, and the card says why.</li></ul>
-<p>Each card has its own ⓘ with how it measures, how to read the result and what to do next. A check that cannot run on this printer says why on its card.</p>
+<li><b>Z backlash</b>: how much Z movement is lost when Z changes direction. It needs a probe that reads a distance (Beacon, Cartographer or another eddy current probe); a probe that only switches cannot show it, and its button says why.</li>
+<li><b>Skew and size</b>: MotionCal writes a print file for a flat square. You measure it with calipers, and MotionCal works out how far out of square the printer is and how far off the sizes are.</li></ul>
 <p><b>Safety.</b> The drag map, the lost-steps check and the Z backlash test move the printer by themselves. Clear the bed, stay at the printer, and use EMERGENCY STOP at the top of the page if something goes wrong. Whatever a check changes for its own run is put back when it ends.</p>`},
+mech_run:{t:"Mechanics checks",h:`<p>Each button starts one check. Its dialog explains the check and asks before anything moves. The checks that move the printer need it homed, and their buttons are greyed out while a test runs, while the printer prints and without a connection.</p>
+<p>A button that is greyed out with a reason under its name cannot run on this printer: a rail drag map needs Trinamic drivers that report motor load, Z backlash needs a probe that reads a distance.</p>
+<p><b>Skew and size</b> starts with writing a print file, which moves nothing. Print the file, then open its report to type in what you measured.</p>`},
+mech_reports:{t:"Mechanics reports",h:`<p>One tile per check, with its latest result in a line. Click a tile to open that report; <b>← All mechanics reports</b> brings you back.</p>
+<p>The reports of the rail drag map, the lost-steps check and Z backlash also appear in History, with their runs. The skew and size report holds the drawing of the test piece, the fields for your caliper numbers and the result.</p>`},
 /* ---- help: rail drag map (begin) ---- */
 mech_drag:{t:"Rail drag map",h:`<p><b>What it is for.</b> It shows how hard the motors work along the travel of X and of Y. A carriage that runs freely needs about the same effort everywhere. A tight spot, a rail that binds toward one end, or something that pushes one way shows as a rise in the line.</p>
 <p><b>How it measures.</b> The toolhead moves at one steady speed across nearly the whole travel of X (10 mm stay free at each end), there and back, with Y in the middle. Then the same for Y. The first stroke there and back is a warm-up and is not measured. While the toolhead moves, MotionCal asks each motor's driver for its load reading many times a second and notes where the toolhead was at that moment. Only the part at steady speed counts. On a CoreXY printer both motors turn for X and for Y, so both are read and averaged. If only one of them shows a tight spot, the result names it.</p>
 <p><b>The load reading</b> is the number a Trinamic driver uses to notice a stalled motor (StallGuard). The driver's number goes <i>down</i> when the motor works harder. The chart turns it around, so that up means harder: “load” is how far a reading lies below that motor's usual (median) reading on this axis, in percent of it. 0 % is the usual effort, +20 % is clearly harder, and 100 % would be a reading of zero, which is where the driver sees a stall. It is not a force and has no unit. The driver's own numbers are kept with the run and shown under “Each motor”.</p>
-<p><b>Drivers.</b> TMC2209 and TMC2226 give the reading only in StealthChop; TMC2130, TMC5160 and TMC2160 only in SpreadCycle. A motor that runs in the other mode is switched for the measurement and switched back when the test ends, also when it fails or is stopped. A TMC2240 has a reading in both modes, so nothing is switched. CoolStep changes the motor current with the load, which would change the reading, so it is off while the test measures and back on afterwards. TMC2208, TMC2224 and TMC2225 and motors without a Trinamic driver have no load reading. The table on the card says what applies to this printer.</p>
+<p><b>Drivers.</b> TMC2209 and TMC2226 give the reading only in StealthChop; TMC2130, TMC5160 and TMC2160 only in SpreadCycle. A motor that runs in the other mode is switched for the measurement and switched back when the test ends, also when it fails or is stopped. A TMC2240 has a reading in both modes, so nothing is switched. CoolStep changes the motor current with the load, which would change the reading, so it is off while the test measures and back on afterwards. TMC2208, TMC2224 and TMC2225 and motors without a Trinamic driver have no load reading. The table in the start dialog says what applies to this printer.</p>
 <p><b>What the test changes in a driver for its own run.</b> Each of these is put back when the test ends, also when it fails or is stopped:</p>
 <ul><li><b>The mode</b> (StealthChop or SpreadCycle), on a driver that gives its reading only in the other one.</li>
 <li><b>TPWMTHRS</b> (what stealthchop_threshold sets), on a TMC2209 or TMC2226: set to 0, so that the driver stays in StealthChop at the test speed.</li>
 <li><b>CoolStep</b> (the driver's semin value): set to 0, which switches CoolStep off.</li>
 <li><b>TCOOLTHRS</b>, on TMC2130, TMC5160, TMC2160 and a TMC2240 in SpreadCycle, when it is 0: opened, because the driver gives its load reading only above that speed threshold. Klipper does the same for a sensorless homing move.</li>
+<li><b>The run current</b> of every motor that turns: lowered by the percentage you choose in the start dialog (25 % unless you change it; “no reduction” leaves it alone). The hold current is not asked to change; Klipper only keeps it from being above the run current.</li>
 <li><b>SGT</b>, on the same drivers, only when the reading sits at the bottom or the top of its scale (next paragraph).</li></ul>
-<p>Nothing is written to printer.cfg. A TMC2209 or TMC2226 that was switched to StealthChop has not tuned itself in that mode yet, so the test first lets it stand, makes a short slow move, lets it stand again, and only then starts the warm-up.</p>
+<p>Nothing is written to printer.cfg. A TMC2209 or TMC2226 that was switched to StealthChop has not tuned itself in that mode yet, so the test first lets it stand, makes a short slow move, lets it stand again, and only then starts the warm-up. A motor that runs in StealthChop anyway is given the same standstill and short move again at the end, once its usual current is back.</p>
 <p>On TMC2130, TMC5160, TMC2160 and a TMC2240 in SpreadCycle, where the zero of the reading lies depends on the driver's SGT setting (the one sensorless homing uses). If the reading sits at the bottom or the top of its scale during the warm-up, the test shifts SGT for the measurement so that there is something to read, says so in the result, and puts SGT back. Two runs with a different SGT cannot be compared.</p>
+<p><b>Speed and motor current.</b> The strokes run at 100 mm/s unless you give another speed (never above the printer's max_velocity). The motors are measured at a lower current than they print with, 25 % less unless you choose otherwise. The thought behind it: rail friction is a fixed load, and with less current it is a larger share of what the motor can do, so it should stand out more in the reading. That is a rule of thumb, not a measured fact for your printer.</p>
+<p>What Trinamic's application note AN-002 says depends on how the driver is read. For drivers read in SpreadCycle (StallGuard2: TMC5160, TMC2160, TMC2130, and a TMC2240 in SpreadCycle) it says that the losses in the motor's resistance, which disturb the reading, grow with the square of the current while the torque only grows in proportion. That speaks for less current. For a TMC2209 or TMC2226, and a TMC2240 in StealthChop (StallGuard4), the same note says the reading gets steadier with <i>more</i> current. So on those drivers a run with “no reduction” is worth comparing, and it may well be the better one. The table in the start dialog shows how each motor is read.</p>
+<p>The catch with less current: a tight spot can stall the motor, and steps are lost. MotionCal therefore sets nothing below 45 % of the configured run current or below 0.25 A, and it tells you when the reading stayed at zero for several readings in a row, which is where the driver sees a stall: home the printer again then, and use a smaller reduction.</p>
 <p><b>How to read the result.</b> One line per direction.</p>
 <ul><li><b>Even</b>: no part of the travel stands out.</li>
 <li><b>Tight spot</b>: a rise at the same place in every pass and in both directions. The place is marked in the chart.</li>
 <li><b>Higher one way</b>: a rise at one place in one direction only. Something pushes one way there.</li>
 <li><b>Rises toward one end</b>: the effort grows steadily along the travel.</li>
 <li><b>Directions differ</b>: one direction is harder over the whole travel.</li>
-<li><b>No verdict</b>: the passes did not agree with each other, so nothing is claimed.</li></ul>
+<li><b>No verdict</b>: the passes did not agree with each other, so nothing is claimed.</li>
+<li><b>Possible stall</b>: the reading stayed at zero for several readings in a row. The motor may have lost steps there: home again before you print.</li></ul>
 <p>“Scatter” is how much the same place differed from one pass to the next.</p>
-<p><b>How sure it is.</b> The reading was made to detect a stall, not to weigh friction. A clearly tight spot shows; a rail that is only a little dry may not. A finding must stand out by 8 % or by four times the scatter, whichever is more, and more than 10 % scatter gives no verdict. These limits are MotionCal's own rules of thumb. The reading also changes with speed, motor current and temperature. So compare only runs made the same way, and do not compare the height of X with Y, or one printer with another.</p>
+<p><b>How sure it is.</b> The reading was made to detect a stall, not to weigh friction. A clearly tight spot shows; a rail that is only a little dry may not. A finding must stand out by 8 % or by four times the scatter, whichever is more, and more than 10 % scatter gives no verdict. These limits are MotionCal's own rules of thumb. The reading also changes with speed, motor current and temperature. So compare only runs made at the same speed and the same current, and do not compare the height of X with Y, or one printer with another.</p>
 <p><b>What to do next.</b> Switch the motors off (M84) and move the toolhead through the place by hand: a real tight spot can usually be felt. Then look there: rail alignment (two rails that are not parallel bind toward one end), lubrication, a belt that rubs a pulley flange or a printed part, the cable chain or the filament tube pulling, debris on the rail or in the belt path. After a change, run the test again the same way and compare the two charts.</p>
-<p><b>Safety.</b> The toolhead travels from one end of each axis to the other. Home first, clear the bed, stay at the printer. “Stop after this pass” on the Status card ends the test at the end of a stroke. From the console: <code>MOTIONCAL_TEST_DRAG AXIS=XY SPEED=60 PASSES=3 CONFIRM=1</code>.</p>`},
+<p><b>Safety.</b> The toolhead travels from one end of each axis to the other. Home first, clear the bed, stay at the printer. “Stop after this pass” on the Status card ends the test at the end of a stroke. From the console: <code>MOTIONCAL_TEST_DRAG AXIS=XY SPEED=100 PASSES=3 CURRENT_CUT=25 CONFIRM=1</code>.</p>`},
 /* ---- help: rail drag map (end) ---- */
 /* ---- help: lost-steps check (begin) ---- */
 mech_steps:{t:"Lost-steps check",h:`<p><b>What it is for.</b> A print has a shifted layer, and you want to know whether the printer lost its position. This check answers that with a number.</p>
 <p><b>How it measures.</b> The board counts every step it sends to a motor. MotionCal notes those counts, homes X and Y, comes back to the same place and reads the counts again. Homing finds the real position, so if the toolhead was out of place, the motors needed a different number of steps to get back, and the difference is the shift in mm. On a CoreXY printer the two motors' differences are turned into X and Y. Then it homes a second time: nothing can have been lost in between, so the second difference shows how well homing itself repeats on this printer.</p>
 <p><b>How to read it.</b></p>
 <ul><li><b>Nothing lost</b>: the difference is within the tolerance, or within what homing itself varies. The motors and belts kept their place since the printer was last homed. If the print still shows a shift, look at whether the part came loose from the bed, and at the print file.</li>
-<li><b>Position lost</b>: the difference is larger than the tolerance and at least three times larger than homing varies (in this check and the five before it). The card then says what the size points at, as a rule of thumb:
+<li><b>Position lost</b>: the difference is larger than the tolerance and at least three times larger than homing varies (in this check and the five before it). The report then says what the size points at, as a rule of thumb:
  <ul><li>a whole number of belt teeth (2 mm on a GT2 belt): the belt jumped on a pulley;</li>
  <li>a multiple of four full steps of the motor (0.8 mm with a 1.8° motor and a 20-tooth pulley, 0.4 mm with a 0.9° motor): the motor lost steps, from too much acceleration or speed, too little current, or because the toolhead ran into something;</li>
  <li>neither: something slipped by a free amount, such as a pulley with a loose set screw.</li></ul>
- The size fits a cause; it does not prove it. Some sizes fit both, and the card says so.</li>
+ The size fits a cause; it does not prove it. Some sizes fit both, and the report says so.</li>
 <li><b>Unclear</b>: more than the tolerance, but not clearly more than homing varies. Run it again without printing in between.</li></ul>
-<p><b>When to run it.</b> Before anything homes the printer again, and before the motors are switched off: homing wipes out the shift, and with the motors off Klipper no longer knows where the toolhead was. Most end G-code switches the motors off, so the reliable way is the line under <b>At the end of every print</b>. It goes into the end G-code before the park move, because a park move with a shifted toolhead can run into the frame and make the shift bigger than it was in the print.</p>
+<p><b>When to run it.</b> Before anything homes the printer again, and before the motors are switched off: homing wipes out the shift, and with the motors off Klipper no longer knows where the toolhead was. Most end G-code switches the motors off, so the reliable way is the line under <b>At the end of every print</b> in this report, which you can open from Reports before any check was made. It goes into the end G-code before the park move, because a park move with a shifted toolhead can run into the frame and make the shift bigger than it was in the print.</p>
 <p><b>What it does to the printer.</b> It lifts Z by 5 mm (less when there is no room), homes X and Y twice with your normal homing, and returns. From the dashboard Z comes back down as well. At the end of a print Z stays lifted, so the nozzle is not put back onto the print; if it is still hot, a drop may fall while it waits. Nothing else is changed. Should homing X and Y change Z as well (some homing macros do), Z is left where homing put it and the result says so.</p>
 <p><b>In the end G-code</b>, put <code>TURN_OFF_HEATERS</code> before the line: if homing fails there, Klipper switches the motors off, the end G-code stops at its next move, and what comes after the line does not run. With sequential printing (one object after another) a 5 mm lift may not clear taller objects printed earlier on the way to the home position: give the line a larger lift, for example <code>Z_HOP=30</code>, or leave it out of such prints.</p>
 <p><b>During a print</b> the line does nothing unless it is in the end G-code: MotionCal looks at the print file and runs it only when no printing move follows. It also does nothing when the print is paused, or when homing X and Y on this printer goes through a macro that also moves or homes Z, because that could drive the nozzle into the print. In those cases it says why in the console and the print goes on.</p>
@@ -3705,45 +3764,68 @@ mech_zlash:{t:"Z backlash",h:`<p><b>What it is for.</b> Play in the Z drive lets
 <p><b>Safety.</b> The toolhead moves to the chosen place and the probe comes down to its measuring height as in any probing. Home first and clear the bed under the probe. From the console: <code>MOTIONCAL_TEST_Z_BACKLASH REPEATS=6 STEP=0.4 CONFIRM=1</code>.</p>`},
 /* ---- help: Z backlash (end) ---- */
 });
+/* the whole help entry of a check, behind "About this check" in its start dialog (0.43.1): before a first result there is no report card to carry its ⓘ */
+FH.md_about=HELP.mech_drag.h;FH.mst_about=HELP.mech_steps.h;
 /* ---- rail drag map (begin) ---- */
-/* The card of MOTIONCAL_TEST_DRAG (motioncal/mech/drag.py). info: per axis the motors, their driver, what is read and what is
-   switched for the measurement. A result is results.experimental.drag of a run: per axis the load along the travel, one line per
-   direction (up = harder), the verdict in words, and what to check. Shown: the latest run, or an earlier one picked below. */
-let dragShow=null;
-const DRAG_PILL={even:["ok","Even"],tight_spot:["warn","Tight spot"],rises:["warn","Rises toward one end"],one_way:["warn","Higher one way"],directions_differ:["warn","Directions differ"],no_verdict:["","No verdict"],none:["","No map"]};
+/* MOTIONCAL_TEST_DRAG (motioncal/mech/drag.py) on the Mechanics tab (0.43.1): a button under "Run a mechanics check" whose start
+   dialog holds what to read first (before you start, the table of motors and drivers and what is switched for the measurement)
+   above the options, and a report: the latest result, or an earlier one picked below it. info: per axis the motors, their driver,
+   what is read and what is switched. A result is results.experimental.drag of a run: per axis the load along the travel, one
+   line per direction (up = harder), the verdict in words, and what to check. */
+let dragShow=null,dragWait=null;
+/* a drag map started from this tab: its report opens when it is there, unless the user has gone to another tab meanwhile */
+setInterval(()=>{if(dragWait&&tab!=="mech")dragWait=null},1000);
+const DRAG_PILL={stall:["bad","Possible stall"],even:["ok","Even"],tight_spot:["warn","Tight spot"],rises:["warn","Rises toward one end"],one_way:["warn","Higher one way"],directions_differ:["warn","Directions differ"],no_verdict:["","No verdict"],none:["","No map"]};
 const DRAG_DRV={tmc2209:"TMC2209/2226",tmc2130:"TMC2130",tmc5160:"TMC5160/2160",tmc2240:"TMC2240",tmc2208:"TMC2208/2224/2225",tmc2660:"TMC2660",tmc5262:"TMC5262"};
 function dragOk(info){return ["x","y"].filter(a=>info&&info.axes&&info.axes[a]&&info.axes[a].ok)}
 function dragAxesTable(info){const rows=[];["x","y"].forEach(a=>{const p=info.axes&&info.axes[a];if(!p)return;
     if(!(p.motors||[]).length){rows.push([a.toUpperCase(),"–","–",`<span class="muted">none: ${esc(p.why||"")}</span>`,"–"]);return}
     p.motors.forEach((m,i)=>rows.push([i?"":a.toUpperCase()+(p.ok?"":` <span class="muted">(no map)</span>`),esc(m.stepper),esc(DRAG_DRV[m.driver]||m.driver||"no Trinamic driver"),
       m.ok?esc(m.reading):`<span class="muted">none: ${esc(m.why||"")}</span>`,
-      m.ok?esc([m.switch?`switched to ${m.source} while it measures, then back`:"",m.coolstep_off?"CoolStep off while it measures, then back on":""].filter(Boolean).join("; ")||"nothing is changed"):"–"]));
+      m.ok?esc([m.switch?`switched to ${m.source} while it measures, then back`:"",m.coolstep_off?"CoolStep off while it measures, then back on":""].filter(Boolean).join("; "))+
+        `<div data-drag-cur="${esc(a+":"+m.stepper)}"></div>`:"–"]));
     if(p.ok===false&&p.why&&(p.motors||[]).some(m=>m.ok))rows.push(["","","",`<span class="muted">${esc(p.why)}</span>`,""])});
   return `<div class="mech-drag-axes" id="dragAxes">${tbl(["Axis","Motor","Driver","Load reading","During the test"],rows)}</div>`}
+/* the run current of each motor in the dialog's table, for the reduction chosen: "run current 0.80 A, about 0.60 A while it measures" */
+function dragCurOf(m,cut){const c=m&&m.current;if(!c||!c.can||c.now==null)return null;return {now:+c.now,floor:+c.floor,to:+c.now*(1-cut/100)}}
+function dragCurFill(info){const cut=+(($("dragCut")||{}).value||0);document.querySelectorAll("#cfExtra [data-drag-cur]").forEach(e=>{const [a,n]=e.dataset.dragCur.split(":"),m=((info.axes[a]||{}).motors||[]).find(x=>x.stepper===n),c=dragCurOf(m,cut);
+    e.textContent=!c?"run current not changed (Klipper cannot set it for this driver while it runs)":cut?`run current ${fmt(c.now,2)} A, about ${fmt(c.to,2)} A while it measures, then back`:`run current ${fmt(c.now,2)} A, not changed`})}
 function dragSeconds(info,axes,speed,passes){let s=0;axes.forEach(a=>{const p=info.axes[a];if(!p||!p.ok)return;const v=speed||p.speed;s+=(2*passes+2)*((p.hi-p.lo)/v+1)+8});return s}
 function dragFormWhy(info){const sp=$("dragSpeed"),pa=$("dragPasses"),ax=$("dragAxis");if(!sp||!pa||!ax)return "";
   const v=String(sp.value).trim(),n=String(pa.value).trim(),top=+info.speed_max||0,low=+info.speed_min||5;
   if(v!==""&&(!isFinite(+v)||+v<low))return `Speed must be at least ${fmt(low,0)} mm/s.`;
   if(v!==""&&top&&+v>top)return `Speed is above the printer's max_velocity (${fmt(top,0)} mm/s).`;
   if(!/^\d+$/.test(n)||+n<1||+n>(info.passes_max||8))return `Passes must be a whole number from 1 to ${info.passes_max||8}.`;
-  return ""}
+  const cut=+(($("dragCut")||{}).value||0);let low2="";
+  if(cut)ax.value.toLowerCase().split("").forEach(a=>((info.axes[a]||{}).motors||[]).forEach(m=>{const c=m.ok&&dragCurOf(m,cut);if(c&&c.to<c.floor-1e-9&&!low2)low2=`${cut} % less would set ${m.stepper} to ${fmt(c.to,2)} A, below the least MotionCal sets for it (${fmt(c.floor,2)} A). Choose a smaller reduction.`}));
+  return low2}
 function dragFormNote(info){const sp=$("dragSpeed"),pa=$("dragPasses"),ax=$("dragAxis");if(!sp)return "";const axes=ax.value.toLowerCase().split(""),v=String(sp.value).trim()===""?null:+sp.value,n=+pa.value||3;
   let slow=null;axes.forEach(a=>{const p=info.axes[a];if(!p||!v)return;(p.motors||[]).forEach(m=>{if(!m.ok||!p.speed)return;const t=m.turns_per_s/p.speed*v;if(t<(info.good_turns_per_s||1)&&(slow==null||t<slow))slow=t})});
   const secs=dragSeconds(info,axes,v,n);
   return `About ${secs<90?fmt(Math.ceil(secs/10)*10,0)+" seconds":fmt(Math.ceil(secs/60),0)+" minutes"} in all.`+(slow!=null?` <span class="mech-drag-slow">At this speed the motors make only ${fmt(slow,1)} turns per second. Below about one turn per second the load reading says little (a rule of thumb).</span>`:"")}
-function dragFormCheck(info){const why=dragFormWhy(info),w=$("dragCfWhy"),y=$("cfYes");if(!w)return;
+/* motors of the chosen axes that are read through StallGuard4 (StealthChop): for them Trinamic says the reading gets steadier with more current */
+function dragSg4(info){const ax=$("dragAxis"),box=$("dragSg4");if(!ax||!box)return;const ns=[];
+  ax.value.toLowerCase().split("").forEach(a=>((info.axes[a]||{}).motors||[]).forEach(m=>{if(m.ok&&m.source==="StealthChop"&&!ns.includes(m.stepper))ns.push(m.stepper)}));
+  const cut=+(($("dragCut")||{}).value||0);
+  box.textContent=ns.length?`${ns.join(" and ")} ${ns.length>1?"are":"is"} read in StealthChop (StallGuard4). For that reading Trinamic says it gets steadier with more current, so a run with “no reduction” is worth comparing and may well be the better one here.`+(cut?"":" That is what is chosen now."):""}
+function dragFormCheck(info){dragCurFill(info);dragSg4(info);const why=dragFormWhy(info),w=$("dragCfWhy"),y=$("cfYes");if(!w)return;
   w.innerHTML=why?`<span class="bad">${esc(why)}</span>`:dragFormNote(info);if(y)y.disabled=!!why}
 async function dragStart(info){if(refuseOffline())return;const ok=dragOk(info);if(!ok.length)return;
   const first=cannotStart({moves:true});if(first){flash("Not started: "+first+(/not homed/.test(first)?" Home the printer first (G28).":"")+" Nothing was sent.",true);return}
   let keep={};try{keep=JSON.parse(localStorage.getItem("motioncal.drag")||"{}")||{}}catch(e){}
   const opts=(ok.length>1?[["XY","X and Y"]]:[]).concat(ok.map(a=>[a.toUpperCase(),a.toUpperCase()+" only"]));
   const def=ok.map(a=>fmt(info.axes[a].speed,0)).filter((v,i,l)=>l.indexOf(v)===i).join(" / ");
-  const extra=`<div class="mech-drag-form">
+  const extra=`<p class="small mech-drag-intro" id="dragBefore"><b>Before you start:</b> home the printer, clear the bed, and make sure the toolhead can travel from end to end. The test moves each axis there and back at one steady speed (one warm-up, then the passes) and reads each motor's load from its driver on the way. About a minute per axis.</p>
+    <p class="small mech-drag-intro"><b>What it reads, and what it switches in a driver while it measures</b> (the motor current too, by what you choose below). Each of these is put back when the test ends, also when it fails or is stopped. Nothing is written to printer.cfg.</p>
+    ${dragAxesTable(info)}
+    <div class="mech-drag-form">
     <label class="f" data-fld="md_axis"><span>Axis ${fieldHelp("md_axis")}</span><select id="dragAxis">${opts.map(([v,l])=>`<option value="${v}" ${keep.axis===v?"selected":""}>${l}</option>`).join("")}</select></label>
     <label class="f" data-fld="md_speed"><span>Speed (mm/s) ${fieldHelp("md_speed")}</span><input id="dragSpeed" type="number" min="${esc(info.speed_min||5)}" max="${esc(info.speed_max||"")}" step="any" value="${keep.speed?esc(keep.speed):""}" placeholder="${esc(def)}"></label>
+    <label class="f" data-fld="md_cut"><span>Motor current during the test ${fieldHelp("md_cut")}</span><select id="dragCut">${(info.current_cuts||[0,10,25,40,50]).map(c=>`<option value="${c}" ${String(keep.cut!=null?keep.cut:info.current_cut_default!=null?info.current_cut_default:25)===String(c)?"selected":""}>${c?c+" % less"+(c===(info.current_cut_default!=null?+info.current_cut_default:25)?" (default)":""):"no reduction"}</option>`).join("")}</select></label>
     <label class="f" data-fld="md_passes"><span>Passes ${fieldHelp("md_passes")}</span><input id="dragPasses" type="number" min="1" max="${esc(info.passes_max||8)}" step="1" value="${esc(keep.passes||info.passes_default||3)}"></label></div>
+    <div class="small" id="dragSg4" style="white-space:normal;margin:8px 0 0"></div>
     <div class="small" id="dragCfWhy" style="white-space:normal;margin:8px 0"></div>
-    <div class="banner" id="dragBanner" style="border-color:var(--warn);white-space:normal"><b>The toolhead travels from one end of the axis to the other, several times.</b> Clear the bed and anything the toolhead or the gantry could hit on the way, and stay at the printer. “Stop after this pass” on the Status card ends the test at the end of a stroke. What the test switches in a driver is put back when it ends.</div>`;
+    <div class="banner" id="dragBanner" style="border-color:var(--warn);white-space:normal"><b>The toolhead travels from one end of the axis to the other, several times.</b> Clear the bed and anything the toolhead or the gantry could hit on the way, and stay at the printer. “Stop after this pass” on the Status card ends the test at the end of a stroke.</div>`;
   let yes=false;
   try{yes=await ask("Rail drag map","Moves each axis at one steady speed across nearly its whole travel, there and back, and reads the motors' load on the way. The other axis stands in the middle.","Start",extra,
     ()=>{const x=$("cfExtra");wireFieldHelp(x);x.querySelectorAll("input,select").forEach(e=>{e.addEventListener("input",()=>dragFormCheck(info));e.addEventListener("change",()=>dragFormCheck(info))});dragFormCheck(info)});
@@ -3752,10 +3834,11 @@ async function dragStart(info){if(refuseOffline())return;const ok=dragOk(info);i
     if(dragFormWhy(info))return;
     if(refuseOffline())return;
     const why=cannotStart({moves:true});if(why){flash("Not started: "+why+" Nothing was sent.",true);return}
-    try{localStorage.setItem("motioncal.drag",JSON.stringify({axis,speed,passes}))}catch(e){}
-    const args={AXIS:axis,PASSES:passes};if(speed!=="")args.SPEED=speed;
-    dragShow=null;
-    try{const r=await ep("run",{command:"test_drag",args});flash("Started: "+r.queued)}catch(e){flash(e.message,true)}setTimeout(poll,300)}
+    const cut=String($("dragCut").value);
+    try{localStorage.setItem("motioncal.drag",JSON.stringify({axis,speed,passes,cut}))}catch(e){}
+    const args={AXIS:axis,PASSES:passes,CURRENT_CUT:cut};if(speed!=="")args.SPEED=speed;
+    dragShow=null;const before=((await dragRuns())[0]||{run:{}}).run.id||"";
+    try{const r=await ep("run",{command:"test_drag",args});flash("Started: "+r.queued);dragWait={after:before}}catch(e){flash(e.message,true)}setTimeout(poll,300)}
   finally{const y=$("cfYes");if(y)y.disabled=false}}
 /* the drag maps of the latest runs, newest first: [{run, d}] */
 async function dragRuns(){const out=[];let seen=0;
@@ -3766,73 +3849,107 @@ function dragPill(a){const p=DRAG_PILL[a.verdict]||DRAG_PILL.none;return `<span 
 function dragAxisEl(ax,a){const A=ax.toUpperCase(),box=el("div","mech-drag-axis");box.dataset.dragAxis=ax;
   box.innerHTML=`<h3>${A} axis ${dragPill(a)}</h3>`+(a.text||[]).map(t=>`<p class="mech-drag-text">${esc(t)}</p>`).join("");
   const has=a.status!=="no_data"&&a.bins&&a.bins.length&&a.load&&a.load.fwd;
-  if(has){const vl=[];(a.findings||[]).forEach(f=>{if(f.kind==="tight"&&f.wide){vl.push([f.from,"higher from here"]);vl.push([f.to,"to here"])}else if(f.kind==="tight")vl.push([f.at,"tight spot"]);else if(f.kind==="one_way")vl.push([f.at,"one way only"])});
+  if(has){const vl=[];(a.findings||[]).forEach(f=>{if(f.kind==="tight"&&f.wide){vl.push([f.from,"higher from here"]);vl.push([f.to,"to here"])}else if(f.kind==="tight")vl.push([f.at,"tight spot"]);else if(f.kind==="one_way")vl.push([f.at,"one way only"]);else if(f.kind==="stall"&&!f.wide)vl.push([f.at,"reading at zero"])});
     const ser=[{name:"moving toward +"+A,x:a.bins,y:a.load.fwd,color:"--s1",nomark:true},{name:"moving toward -"+A,x:a.bins,y:a.load.back,color:"--s2",nomark:true}];
     /* the limit as a line: it shows how far a rise is from counting, and keeps the scale from blowing up plain noise */
     if(a.threshold!=null)ser.push({name:"limit for a finding",x:[a.bins[0],a.bins[a.bins.length-1]],y:[a.threshold,a.threshold],color:"--ink2",dash:true,nomark:true});
     box.appendChild(lineChart(ser,
       {xlabel:A+" position (mm)",ylabel:"load (% above the usual reading)",yunit:"%",fit:true,height:240,vlines:vl,xmin:a.range&&a.range[0]!=null?a.range[0]:undefined,xmax:a.range&&a.range[1]!=null?a.range[1]:undefined}));
-    box.insertAdjacentHTML("beforeend",`<p class="small muted mech-drag-how">Up means the motors work harder. 0 % is the usual reading on this axis. ${a.speed!=null?fmt(a.speed,0)+" mm/s, ":""}${a.passes||0} ${a.passes===1?"pass":"passes"}${a.scatter!=null?`, scatter between passes ${fmt(a.scatter,1)} %`:""}${a.threshold!=null?`, limit for a finding ${fmt(a.threshold,0)} % (a rule of thumb)`:""}.</p>`)}
+    box.insertAdjacentHTML("beforeend",`<p class="small muted mech-drag-how">Up means the motors work harder. 0 % is the usual reading on this axis. ${a.speed!=null?fmt(a.speed,0)+" mm/s, ":""}${a.passes||0} ${a.passes===1?"pass":"passes"}${dragCurText(a)?", "+esc(dragCurText(a)):""}${a.scatter!=null?`, scatter between passes ${fmt(a.scatter,1)} %`:""}${a.threshold!=null?`, limit for a finding ${fmt(a.threshold,0)} % (a rule of thumb)`:""}.</p>`)}
   if((a.check||[]).length)box.insertAdjacentHTML("beforeend",`<div class="mech-drag-check"><b>${a.verdict==="even"?"Next":"What to check"}</b><ul>${a.check.map(c=>`<li>${esc(c)}</li>`).join("")}</ul></div>`);
   if((a.notes||[]).length)box.insertAdjacentHTML("beforeend",`<ul class="small muted mech-drag-notes">${a.notes.map(n=>`<li>${esc(n)}</li>`).join("")}</ul>`);
   const ms=Object.keys(a.motors||{}).sort();
   if(ms.length){const det=el("details","mech-drag-motors");det.innerHTML=`<summary>Each motor and the driver's own numbers</summary>`+
-      tbl(["Motor","Driver","Load reading","Usual reading (median)","Lowest to highest","Readings used","Note"],ms.map(n=>{const m=a.motors[n];
-        return [esc(n),esc(DRAG_DRV[m.driver]||m.driver||"–"),esc(m.reading||"–"),m.median_raw!=null?fmt(m.median_raw,0):"–",m.min_raw!=null?fmt(m.min_raw,0)+" to "+fmt(m.max_raw,0):"–",m.samples!=null?fmt(m.samples,0):"–",esc([m.ok?"":m.why,m.switch,m.sgt!=null?(m.sgt_was!=null&&m.sgt!==m.sgt_was?`SGT ${m.sgt} while it measured (the printer's own: ${m.sgt_was})`:`SGT ${m.sgt}`):"",m.failed?m.failed+" readings failed":""].filter(Boolean).join("; "))]}))+
+      tbl(["Motor","Driver","Load reading","Run current","Usual reading (median)","Lowest to highest","Readings used","Note"],ms.map(n=>{const m=a.motors[n],c=m.current;
+        return [esc(n),esc(DRAG_DRV[m.driver]||m.driver||"–"),esc(m.reading||"–"),c?(c.cut&&c.test!==c.run?`${fmt(c.run,2)} A, ${fmt(c.test,2)} A for the measurement`:`${fmt(c.run,2)} A`):"–",m.median_raw!=null?fmt(m.median_raw,0):"–",m.min_raw!=null?fmt(m.min_raw,0)+" to "+fmt(m.max_raw,0):"–",m.samples!=null?fmt(m.samples,0):"–",esc([m.ok?"":m.why,m.switch,m.sgt!=null?(m.sgt_was!=null&&m.sgt!==m.sgt_was?`SGT ${m.sgt} while it measured (the printer's own: ${m.sgt_was})`:`SGT ${m.sgt}`):"",m.failed?m.failed+" readings failed":""].filter(Boolean).join("; "))]}))+
       `<p class="small muted" style="white-space:normal">The driver's number goes down when the motor works harder. The chart turns it around: load = (usual reading − reading) ÷ usual reading, in percent, for each motor; the lines above are the average of the motors that turn.</p>`;
     const ser=[];ms.forEach((n,i)=>{const m=a.motors[n];if(!m.ok||!m.load)return;ser.push({name:n+", toward +"+A,x:a.bins,y:m.load.fwd,color:["--s1","--s2","--s3","--s4"][i%4],nomark:true});ser.push({name:n+", toward -"+A,x:a.bins,y:m.load.back,color:["--s1","--s2","--s3","--s4"][i%4],dash:true,nomark:true})});
     if(ser.length>2)det.appendChild(lineChart(ser,{xlabel:A+" position (mm)",ylabel:"load per motor (%)",yunit:"%",fit:true,height:220}));
     box.appendChild(det)}
   return box}
+/* the motor current of a result in words: "motor current 25 % lower (stepper_x 0.80 → 0.60 A, …)"; "" for a result that does not say */
+function dragCurText(a){if(!a||a.current_cut==null)return "";const ms=Object.keys(a.motors||{}).sort().filter(n=>a.motors[n].current);
+  if(!+a.current_cut)return "motor current as usual"+(ms.length?" ("+ms.map(n=>`${n} ${fmt(a.motors[n].current.run,2)} A`).join(", ")+")":"");
+  return `motor current ${fmt(a.current_cut,0)} % lower`+(ms.length?" ("+ms.map(n=>`${n} ${fmt(a.motors[n].current.run,2)} → ${fmt(a.motors[n].current.test,2)} A`).join(", ")+")":"")}
+function dragCutCell(d){return d.current_cut==null?"–":+d.current_cut?fmt(d.current_cut,0)+" % less":"as usual"}
 function dragLine(d,ax){const a=d.axes&&d.axes[ax];return a?esc(a.headline||"no map"):(d.skipped&&d.skipped[ax]?`<span class="muted">not measured</span>`:"–")}
-async function mechDrag(host,info){const why=mechWhy(info),ok=dragOk(info);
-  host.innerHTML=`<p class="mech-drag-intro">Shows how hard the motors work along the travel of X and of Y. A tight spot, a rail that binds toward one end, or something that pushes one way shows as a rise in the line. Nothing else in MotionCal looks at friction directly.</p>
-    <p class="small mech-drag-intro"><b>Before you start:</b> home the printer, clear the bed, and make sure the toolhead can travel from end to end. The test moves each axis there and back at one steady speed (one warm-up, then the passes) and reads each motor's load from its driver on the way. It takes about a minute per axis. Whatever it switches in a driver is put back when it ends.</p>
-    ${info&&info.axes?dragAxesTable(info):""}
-    <div class="row mech-drag-go"><button class="b primary" type="button" id="dragGo" ${why||!ok.length?"disabled":""}>Start…</button><span class="small muted" id="dragWhy" style="white-space:normal">${esc(why)}</span></div>
-    <div id="dragResult"></div><div id="dragEarlier"></div>`;
-  const go=$("dragGo");if(go)go.onclick=()=>dragStart(info);
-  const list=await dragRuns(),res=$("dragResult"),old=$("dragEarlier");if(!res||!old)return;
-  if(!list.length){res.innerHTML=`<p class="muted mech-drag-none" style="white-space:normal">No drag map has been made yet. The chart of each axis appears here.</p>`;return}
-  const pick=(dragShow&&list.find(e=>e.run.id===dragShow))||list[0],latest=pick===list[0],d=pick.d;
+/* one axis of a result in a few words, for the report tile */
+function dragShort(d,ax){const a=d.axes&&d.axes[ax];if(!a)return d.skipped&&d.skipped[ax]?"not measured":"";
+  const f=a.findings||[],mm=v=>fmt(v,0)+" mm",t=f.filter(x=>x.kind==="tight").sort((p,q)=>q.rise-p.rise),o=f.find(x=>x.kind==="one_way"),r=f.find(x=>x.kind==="rises");
+  const st=f.find(x=>x.kind==="stall");if(a.verdict==="stall"&&st)return st.wide?"possible stall, home again":`possible stall at about ${mm(st.at)}, home again`;
+  if(a.verdict==="even")return "even";
+  if(a.verdict==="tight_spot"&&t.length)return (t[0].wide?`higher from ${fmt(t[0].from,0)} to ${mm(t[0].to)}`:`a tight spot at about ${mm(t[0].at)}`)+(t.length>1?` and ${t.length-1} more`:"");
+  if(a.verdict==="rises"&&r)return `rises toward the ${r.toward==="max"?"high":"low"} end`;
+  if(a.verdict==="one_way"&&o)return `higher one way at about ${mm(o.at)}`;
+  if(a.verdict==="directions_differ")return "the two directions differ";
+  if(a.verdict==="no_verdict")return "no verdict";
+  return "no map"}
+const dragCap=t=>t.charAt(0).toUpperCase()+t.slice(1);
+function dragSub(d){return ["x","y"].map(ax=>{const t=dragShort(d,ax);return t?ax.toUpperCase()+": "+t:""}).filter(Boolean).join(" · ")}
+/* the report page: the latest result (or the earlier one picked), then the other results. Drawn again only when what it shows
+   has changed, so that an opened "Each motor" stays open while the tab refreshes. */
+function dragDraw(host,list){const pick=(dragShow&&list.find(e=>e.run.id===dragShow))||list[0],latest=pick===list[0],d=pick.d;
+  const sig=pick.run.id+"|"+list.map(e=>e.run.id).join(",");if(host.dataset.dragSig===sig&&$("dragResult"))return;host.dataset.dragSig=sig;
+  host.innerHTML=`<div id="dragResult"></div><div id="dragEarlier"></div>`;const res=$("dragResult"),old=$("dragEarlier");
   res.innerHTML=`<h3 class="mech-drag-head" data-drag-run="${esc(pick.run.id)}">${latest?"Latest result":"An earlier result"} <span class="muted small">Run ${esc(pick.run.id)}${pick.run.tag?" · tag "+esc(pick.run.tag):""}</span>${latest?"":` <button class="b" type="button" id="dragLatest">Back to the latest</button>`}</h3>`;
   Object.keys(d.axes).sort().forEach(ax=>res.appendChild(dragAxisEl(ax,d.axes[ax])));
   const extra=[];Object.keys(d.skipped||{}).sort().forEach(ax=>extra.push(`${ax.toUpperCase()} was not measured: ${d.skipped[ax]}`));(d.notes||[]).forEach(n=>extra.push(n));
   if(d.restored===false)extra.unshift("A driver value could not be put back after the test. Restart Klipper to get the drivers back to their printer.cfg values.");
   if(extra.length)res.insertAdjacentHTML("beforeend",`<ul class="small mech-drag-notes ${d.restored===false?"bad":"muted"}">${extra.map(n=>`<li>${esc(n)}</li>`).join("")}</ul>`);
-  res.insertAdjacentHTML("beforeend",`<p class="small muted" style="white-space:normal">The reading was made to notice a stalled motor: a clearly tight spot shows, a slightly dry rail may not. It changes with speed, motor current and temperature, so compare only runs made the same way.</p>`);
+  res.insertAdjacentHTML("beforeend",`<p class="small muted" style="white-space:normal">The reading was made to notice a stalled motor: a clearly tight spot shows, a slightly dry rail may not. It changes with speed, motor current and temperature, so compare only runs made at the same speed and the same current. To measure again, go back to all reports and use “Rail drag map” under Run a mechanics check.</p>`);
   const lb=$("dragLatest");if(lb)lb.onclick=()=>{dragShow=null;renderMech()};
   const rest=list.filter(e=>e!==pick);
-  old.innerHTML=rest.length?`<h3>${latest?"Earlier results":"Other results"}</h3><div class="mech-drag-runs">`+tbl(["Run","X","Y","Speed","Passes",""],rest.map(e=>{const a=e.d.axes.x||e.d.axes.y||{};
-      return [esc(e.run.id)+(e.run.tag?` <span class="muted">· tag ${esc(e.run.tag)}</span>`:""),dragLine(e.d,"x"),dragLine(e.d,"y"),a.speed!=null?fmt(a.speed,0)+" mm/s":"–",e.d.passes_asked!=null?String(e.d.passes_asked):a.passes?String(a.passes):"–",
+  old.innerHTML=rest.length?`<h3>${latest?"Earlier results":"Other results"}</h3><div class="mech-drag-runs">`+tbl(["Run","X","Y","Speed","Current","Passes",""],rest.map(e=>{const a=e.d.axes.x||e.d.axes.y||{};
+      return [esc(e.run.id)+(e.run.tag?` <span class="muted">· tag ${esc(e.run.tag)}</span>`:""),dragLine(e.d,"x"),dragLine(e.d,"y"),a.speed!=null?fmt(a.speed,0)+" mm/s":"–",dragCutCell(e.d),e.d.passes_asked!=null?String(e.d.passes_asked):a.passes?String(a.passes):"–",
         `<button class="b" type="button" data-drag-show="${esc(e.run.id)}">Show</button>`]}))+`</div>`:"";
-  old.querySelectorAll("[data-drag-show]").forEach(b=>b.onclick=()=>{dragShow=b.dataset.dragShow;renderMech().then(()=>{const c=$("mech_drag");if(c)c.scrollIntoView({block:"start"})})})}
+  old.querySelectorAll("[data-drag-show]").forEach(b=>b.onclick=()=>{dragShow=b.dataset.dragShow;renderMech().then(()=>window.scrollTo(0,0))})}
+/* (kept under its old name: the report page on its own) */
+async function mechDrag(host,info){const list=await dragRuns();if(list.length)dragDraw(host,list);else host.innerHTML=`<p class="muted mech-drag-none" style="white-space:normal">No drag map has been made yet.</p>`}
+MECH_FN.drag={
+  tile:info=>({t:"Rail drag map",d:"about 1 min per axis · how hard the motors work along X and Y, to find a tight spot",
+    why:!ready()?"":!info?mechWhy(info):info.available===false||!dragOk(info).length?dragCap(info.why||"no motor of X or Y has a driver whose load reading MotionCal can use."):"",
+    moves:true,start:()=>dragStart(info)}),
+  report:async info=>{const list=await dragRuns();
+    if(!list.length){if(mechOpen==="drag")mechOpen=null;return {sub:"No drag map yet. Run “Rail drag map” above; its chart appears here.",run:""}}
+    /* a drag map started here has finished: open its report, unless a dialog is open or the user has left the tab */
+    if(dragWait&&list[0].run.id!==dragWait.after&&!busy()){const go=tab==="mech"&&!document.querySelector("dialog[open]");dragWait=null;
+      if(go){dragShow=null;setTimeout(()=>{if(tab==="mech"&&!document.querySelector("dialog[open]"))mechOpenReport("drag")},0)}}
+    return {sub:dragSub(list[0].d)||"No map in the latest run.",run:list[0].run.id,draw:host=>dragDraw(host,list)}}};
 /* ---- rail drag map (end) ---- */
 /* ---- lost-steps check (begin) ---- */
-/* The card of motioncal/mech/steps.py. info (from mech_info): available, why, end_line, tolerance, z_hop,
-   sensorless {x,y}, motors {name: {full4_mm, tooth_mm}}, in_print_why, stale, and history: the last ten checks,
-   newest first, each {time, run, in_print, verdict (none | shift | unclear | incomplete), x, y, repeat, headline,
-   cause[], next[], notes[]}. A check runs as a run of its own, so the page draws the tab again when it is over. */
-const MST_KEY="motioncal.mechSteps";
+/* motioncal/mech/steps.py on the Mechanics tab. 0.43.1: a button under "Run a mechanics check", a start dialog that
+   explains the check, and a report page that is always there (the line for the end G-code has to be found before any
+   check was made). info (from mech_info): available, why, end_line, tolerance, z_hop, sensorless {x,y},
+   motors {name: {full4_mm, tooth_mm}}, homing_z, in_print_why, stale, and history: the last ten checks, newest first,
+   each {time, run, in_print, verdict (none | shift | unclear | incomplete), x, y, repeat, headline, cause[], next[],
+   notes[]}. A check runs as a run of its own, so the page draws the tab again when it is over. */
+const MST_KEY="motioncal.mechSteps",MST_LINE="MOTIONCAL_STEP_CHECK IN_PRINT=1";
 function mstMm(v,signed){if(v==null||!isFinite(v))return "–";const r=Math.round(v*100)/100;return (signed&&r>0?"+":"")+(r===0?0:r).toFixed(2)}
 function mstPill(v){return v==="none"?`<span class="pill ok">nothing lost</span>`:v==="shift"?`<span class="pill bad">position lost</span>`:v==="unclear"?`<span class="pill warn">unclear</span>`:`<span class="muted">not finished</span>`}
 function mstWhen(t){return t?new Date(t*1000).toLocaleString([], {dateStyle:"medium",timeStyle:"short"}):""}
-/* why Start is greyed out ("" when it can start) */
-function mstWhy(){const i=mechInfo&&mechInfo.steps,no=mechWhy(i||null);if(no)return no;
-  const why=String(cannotStart({moves:true})||"");
-  return /not homed/.test(why)?"the printer is not homed. Once the motors were switched off or the printer was restarted, Klipper no longer knows where the toolhead was, and there is nothing left to compare.":why}
-function mstLive(){const go=$("mstGo"),w=$("mstGoWhy");if(!go)return;const why=mstWhy();go.disabled=!!why;
-  if(w)w.textContent=why?"Greyed out: "+why.charAt(0).toLowerCase()+why.slice(1):""}
-setInterval(mstLive,1500);
+/* the latest check in one line, for its report tile */
+function mstSub(c){const w={none:"Nothing lost",shift:"Position lost",unclear:"Unclear"}[c.verdict]||"Not finished",when=mstWhen(c.time);
+  return (c.x==null||c.y==null?w:`${w}: X ${mstMm(c.x,true)} mm, Y ${mstMm(c.y,true)} mm`)+(when?" · "+when:"")}
+/* why the check cannot start right now ("" when it can); the tab greys its button out for the same reasons */
+function mstWhy(){const i=mechInfo&&mechInfo.steps,no=mechWhy(i||null);return no||String(cannotStart({moves:true})||"")}
+/* a check started from this tab: when it is over and this tab is still open, its report opens. Not over an open
+   dialog, and not after the user went to another tab (then the tile shows the result). */
+let mstWait=null;
+setInterval(()=>{const w=mstWait;if(!w||!S)return;const f=(S.last&&S.last.finished)||0;if(f===w.fin||busy())return;
+  mstWait=null;if(tab==="mech"&&!document.querySelector("dialog[open]"))mechOpenReport("steps")},700);
 async function mstStart(){if(refuseOffline())return;const info=mechInfo&&mechInfo.steps;if(!info||mstWhy())return;
   let keep={};try{keep=JSON.parse(localStorage.getItem(MST_KEY)||"{}")||{}}catch(e){}
-  const extra=`<div class="form"><label class="f" data-fld="mst_tol"><span>Tolerance (mm) ${fieldHelp("mst_tol")}</span><input id="mstTol" type="number" step="any" value="${esc(keep.tol||"")}" placeholder="${esc(String(info.tolerance))}"></label>
-    <label class="f" data-fld="mst_hop"><span>Z lift (mm) ${fieldHelp("mst_hop")}</span><input id="mstHop" type="number" step="any" value="${esc(keep.hop||"")}" placeholder="${esc(String(info.z_hop))}"></label></div>
-    <div class="small muted" style="white-space:normal;margin-top:8px">An empty field uses the value shown in grey. Options are remembered.</div>`;
   /* (a homing macro that also homes or moves Z would bring the nozzle or probe down onto a print: then the bed has to be clear) */
   const bed=info.homing_z?`<b id="mstBedClear">Take the print off the bed first.</b> On this printer homing X and Y goes through a macro that also moves Z (${esc(info.homing_z)}), so the nozzle or the probe would come down onto whatever lies on the bed.`:
     `<b>Make sure nothing blocks the way to the home position</b>; what lies on the bed can stay if the toolhead clears it.`;
-  const ok=await ask("Lost-steps check",`Z lifts a little, X and Y home twice, and the toolhead comes back to where it is now. It takes about as long as homing X and Y twice. ${bed}`,"Start",extra,()=>wireFieldHelp($("cfExtra")));
+  const extra=`<div class="banner small" id="mstBefore" style="white-space:normal"><b>Run it before anything homes the printer or switches the motors off.</b> Homing wipes out a shift, and once the motors were off Klipper no longer knows where the toolhead was. After either there is nothing left to compare.</div>
+    <div class="small" data-fld="mst_about" style="margin:0 0 8px"><button type="button" class="hbtn wide" data-fh="mst_about" title="What is this?" aria-label="Help: lost-steps check">ⓘ About this check</button></div>
+    <p class="small" id="mstBed" style="white-space:normal">${bed}</p>
+    <p class="small" style="white-space:normal">Nothing is changed on the printer. Z comes back down at the end, unless homing itself moved Z; the report then says so. For a check at the end of every print, the line for your end G-code is in the check's report.</p>
+    <div class="form"><label class="f" data-fld="mst_tol"><span>Tolerance (mm) ${fieldHelp("mst_tol")}</span><input id="mstTol" type="number" step="any" value="${esc(keep.tol||"")}" placeholder="${esc(String(info.tolerance))}"></label>
+    <label class="f" data-fld="mst_hop"><span>Z lift (mm) ${fieldHelp("mst_hop")}</span><input id="mstHop" type="number" step="any" value="${esc(keep.hop||"")}" placeholder="${esc(String(info.z_hop))}"></label></div>
+    <div class="small muted" style="white-space:normal;margin-top:8px">An empty field uses the value shown in grey. Options are remembered.</div>`;
+  const ok=await ask("Lost-steps check",`Did that layer shift come from lost steps? Z lifts a little, X and Y home twice, and the toolhead comes back to where it is now. MotionCal compares where the motors stood with where homing finds them, and says how far the toolhead was from where Klipper thought it was, for X and for Y in mm. It takes about as long as homing X and Y twice.`,"Start",extra,()=>wireFieldHelp($("cfExtra")));
   if(!ok)return;
   if(refuseOffline())return;             // the connection went while the box was open
   /* (the fields carry no min or max of their own: a browser that refuses a value also keeps Cancel from closing the box) */
@@ -3842,32 +3959,44 @@ async function mstStart(){if(refuseOffline())return;const info=mechInfo&&mechInf
   try{localStorage.setItem(MST_KEY,JSON.stringify({tol,hop}))}catch(e){}
   /* the confirmation was given for the printer as it was then: look again at the last moment */
   const why=mstWhy();if(why){flash("Not started: "+why+" Nothing was sent.",true);return}
-  try{const r=await ep("run",{command:"step_check",args});flash("Started: "+r.queued)}catch(e){flash(e.message,true)}setTimeout(poll,300)}
-async function mechSteps(host,info){
-  const no=mechWhy(info),h=(info&&info.history)||[],last=h[0],line=(info&&info.end_line)||"MOTIONCAL_STEP_CHECK IN_PRINT=1";
+  const fin=(S&&S.last&&S.last.finished)||0;
+  try{const r=await ep("run",{command:"step_check",args});flash("Started: "+r.queued);mstWait={fin}}catch(e){flash(e.message,true)}setTimeout(poll,300)}
+/* the report page: the latest result, the line for the end G-code, the last checks. Drawn again with every redraw of
+   the tab, so it only touches the page when something in it changed. */
+function mstReport(host,info){
+  const no=mechWhy(info),h=(info&&info.history)||[],last=h[0],line=(info&&info.end_line)||MST_LINE;
   const list=(a,cls)=>(a&&a.length)?`<ul class="small ${cls||""}">${a.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`:"";
-  let html=`<p class="small" style="white-space:normal">Did that layer shift come from lost steps? This check homes X and Y again and compares: was the toolhead still where Klipper thought it was? A motor that lost steps or a belt that jumped a tooth shows as a distance in mm, for X and for Y. Run it <b>before</b> anything homes the printer or switches the motors off. After that there is nothing left to compare.</p>`;
+  let html="";
   if(no)html+=`<p class="muted small" id="mstNo" style="white-space:normal">${esc(no)}</p>`;
-  else html+=`<div class="row" style="margin:8px 0"><button class="b primary" id="mstGo" type="button">Check now…</button><span class="small muted" id="mstGoWhy" style="white-space:normal"></span></div>`;
   if(last)html+=`<div class="mech-steps-last" id="mstLast"><div class="row" style="gap:8px">${mstPill(last.verdict)}<span class="small muted">${esc(mstWhen(last.time))}${last.in_print?" · at the end of a print":""}</span></div>
      <p style="white-space:normal;margin:6px 0" id="mstHead">${esc(last.headline||"")}</p>${list(last.cause)}${list(last.next)}${list(last.notes,"muted")}</div>`;
   else if(info&&info.available)html+=`<p class="small muted" id="mstNone" style="white-space:normal">${info.stale?"The earlier checks are read when the printer is idle.":"No check has been made yet."}</p>`;
-  if(info&&info.available){
-    const ms=Object.keys(info.motors||{}).sort().map(n=>{const m=info.motors[n];return m&&m.full4_mm?`${esc(n)}: four full steps are ${mstMm(m.full4_mm)} mm${m.tooth_mm?", a belt tooth is "+mstMm(m.tooth_mm)+" mm":""}`:""}).filter(Boolean);
-    const sl=["x","y"].filter(a=>info.sensorless&&info.sensorless[a]).map(a=>a.toUpperCase());
-    html+=`<p class="small muted" id="mstUnits" style="white-space:normal">${ms.length?"The sizes a shift usually has on this printer: "+ms.join("; ")+". ":""}${sl.length?sl.join(" and ")+(sl.length>1?" home":" homes")+" without a switch (sensorless). That repeats more coarsely than a switch, so a small shift cannot always be told from homing itself; the column “Homing repeats to” shows how coarse it is here.":""}</p>`;
+  if(!info||info.available){
+    if(info){
+      const ms=Object.keys(info.motors||{}).sort().map(n=>{const m=info.motors[n];return m&&m.full4_mm?`${esc(n)}: four full steps are ${mstMm(m.full4_mm)} mm${m.tooth_mm?", a belt tooth is "+mstMm(m.tooth_mm)+" mm":""}`:""}).filter(Boolean);
+      const sl=["x","y"].filter(a=>info.sensorless&&info.sensorless[a]).map(a=>a.toUpperCase());
+      html+=`<p class="small muted" id="mstUnits" style="white-space:normal">${ms.length?"The sizes a shift usually has on this printer: "+ms.join("; ")+". ":""}${sl.length?sl.join(" and ")+(sl.length>1?" home":" homes")+" without a switch (sensorless). That repeats more coarsely than a switch, so a small shift cannot always be told from homing itself; the column “Homing repeats to” shows how coarse it is here.":""}</p>
+       <p class="small muted" id="mstAgain" style="white-space:normal">To check now, press <b>Lost-steps check</b> under “Run a mechanics check” (← All mechanics reports), before anything homes the printer or switches the motors off.</p>`}
     html+=`<h3 style="margin:14px 0 4px">At the end of every print</h3>
      <p class="small" style="white-space:normal">Put this line into the end G-code in your slicer, or into your PRINT_END macro: after the last retraction, <b>before</b> the toolhead parks and <b>before</b> the motors are switched off (M84).</p>
      <div class="row mech-steps-line"><code id="mstLine">${esc(line)}</code><button class="b" id="mstCopy" type="button">Copy</button></div>
      <p class="small" style="white-space:normal">There it lifts Z by 5 mm, homes X and Y twice, comes back above the same spot and stays lifted; then your end G-code goes on. The nozzle waits above the print while X and Y home twice and for the seconds MotionCal then needs to store the result, so a drop of plastic may land on the top layer if it is still hot.</p>
      <p class="small" id="mstHeat" style="white-space:normal"><b>Put <code class="mech-steps-code">TURN_OFF_HEATERS</code> before the line.</b> If homing fails there (it can with sensorless homing), Klipper switches the motors off and your end G-code stops at its next move, so what comes after the line does not run.</p>
      <p class="small" style="white-space:normal">In the middle of a print the line does nothing but say so: it runs only when no printing move follows it in the print file, and the check itself never raises an error during a print. The result is in the table below and in History.</p>`;
-    if(info.in_print_why)html+=`<div class="banner small" id="mstMacro" style="white-space:normal"><b>On this printer the line will not run during a print:</b> ${esc(info.in_print_why)}.</div>`;
+    if(info&&info.in_print_why)html+=`<div class="banner small" id="mstMacro" style="white-space:normal"><b>On this printer the line will not run during a print:</b> ${esc(info.in_print_why)}.</div>`;
     if(h.length)html+=`<h3 style="margin:14px 0 4px">The last checks</h3><div id="mstTable">`+tbl(["When","X (mm)","Y (mm)","Homing repeats to (mm)","Result","Made"],
       h.map(c=>[esc(mstWhen(c.time)),mstMm(c.x,true),mstMm(c.y,true),c.repeat==null?"–":mstMm(c.repeat),mstPill(c.verdict),c.in_print?"at the end of a print":"by hand"]))+
       `</div><p class="small muted" style="white-space:normal">X and Y: how far the toolhead stood from where Klipper thought it was; + is toward the higher coordinate. A shift counts when it is larger than the tolerance and clearly larger than homing itself repeats.</p>`}
-  host.innerHTML=html;
-  const go=$("mstGo");if(go)go.onclick=mstStart;const cp=$("mstCopy");if(cp)cp.onclick=()=>copyText(line);mstLive()}
+  if(host._mst===html&&host.firstChild)return;
+  host._mst=html;host.innerHTML=html;
+  const cp=host.querySelector("#mstCopy");if(cp)cp.onclick=()=>copyText(line)}
+async function mechSteps(host,info){mstReport(host,info)}       // (the name the tab's stand-in looks for)
+MECH_FN.steps={
+  tile:info=>({t:"Lost-steps check",d:"~1 min · homes X and Y again: did the printer lose its position?",moves:true,start:mstStart,
+    why:info&&info.available===false?(info.why||"This check cannot run on this printer."):(!info&&ready()?mechWhy(null):"")}),
+  report:async info=>{const c=((info&&info.history)||[])[0];
+    return {sub:c?mstSub(c):info&&info.available===false?(info.why||"This check cannot run on this printer."):"No check yet. Open for the line to put into your end G-code.",
+      run:(c&&c.run)||"",draw:host=>mstReport(host,info)}}};
 /* ---- lost-steps check (end) ---- */
 /* ---- skew and size (begin) ---- */
 /* One printed square, measured by hand (motioncal/mech/square.py). The card is a list of numbered steps: write the
@@ -3944,50 +4073,78 @@ function sqResult(info,r,latest){const k=r.skew||{},z=r.sizes,inp=r.input||{},s=
     ${big}<p style="white-space:normal;margin:6px 0" data-sq-text>${esc(k.text||"")}</p><p class="small muted" style="white-space:normal;margin:2px 0" data-sq-sure>${esc(k.sure||"")}</p>
     ${k.big?`<p class="warn" style="white-space:normal;margin:6px 0" data-sq-far>${esc(k.big)}</p>`:""}${!k.within_reading&&!r.check&&/corexy/i.test(info.kinematics||"")?`<p class="small" style="white-space:normal;margin:6px 0" data-sq-belts>This printer is a CoreXY. There, unequal belt tension is the usual cause of skew: the Belts tab compares the two belts. Put that right first, then measure again.</p>`:""}${(r.warnings||[]).map(w=>`<p class="warn small" style="white-space:normal;margin:4px 0">${esc(w)}</p>`).join("")}
     ${sizes}${use}</div>`}
+/* 0.43.1: the report page. It is drawn once and then only its parts are changed (sqSet: a part is rewritten only when its
+   text differs), because the frame calls draw(host) on every redraw of the tab while the report is open: the form, the
+   field help opened under a field and an opened list stay as the user left them. */
+function sqSet(e,html){if(!e||e._sqH===html)return false;const open=[...e.querySelectorAll("details")].map(d=>d.open);e.innerHTML=html;e._sqH=html;
+  e.querySelectorAll("details").forEach((d,i)=>{if(open[i])d.open=true});return true}
+/* the print of the file, as far as the printer noted it: "" (none seen), running, broken, ended */
+function sqPrintState(info){const plan=info&&info.plan,pr=info&&info.print;if(!plan||!pr||!pr.began||pr.began<plan.made)return "";return pr.broken?"broken":pr.ended?"ended":"running"}
+/* one line for the report tile: the latest result, or what gives one */
+function sqSub(info){const r=info&&(info.results||[])[0];if(!r||!r.skew)return "Print the square, then type your numbers in here.";const k=r.skew,mm=sqMm(Math.abs(+k.mm_per_100));
+  if(r.check)return `Check print: ${mm} mm over 100 mm left with skew correction on.`;
+  return k.within_reading?`Square: ${mm} mm over 100 mm, within what calipers can show.`:`${mm} mm over 100 mm out of square, toward ${k.toward==="+X"?"+X":"−X"}.`}
 async function mechSquare(host,info){const why=mechWhy(info);
-  if(why){host.innerHTML=`<p style="white-space:normal;margin:0 0 6px">MotionCal writes a print file for a flat square. You print it, measure it with calipers and type the numbers in. MotionCal then says how far out of square X and Y are and how far off the sizes are.</p><p class="muted small" style="white-space:normal" data-sq-why>${esc(why)}</p>`;return}
+  if(why&&!host.querySelector("[data-sq-top]")){host.innerHTML=`<p class="muted small" style="white-space:normal" data-sq-why>${esc(why)}</p>`;return}
+  if(!host.querySelector("[data-sq-top]")){
+    const fld=(k,label)=>`<label class="f" data-fld="sq_${k}"><span>${label} ${fieldHelp("sq_"+k)}</span><span class="mech-square-in"><input type="text" inputmode="decimal" autocomplete="off" data-sq-f="${k}" value="${esc(sqForm[k])}"> mm</span></label>`;
+    host.innerHTML=`<div data-sq-top></div>
+     <ol class="mech-square-steps">
+      <li data-sq-step="1"><b>Write the print file.</b> <span data-sq-s1></span></li>
+      <li data-sq-step="2"><b>Print it.</b> <span data-sq-s2></span></li>
+      <li data-sq-step="3"><b>Let it cool on the bed.</b> Take the piece off only when the bed is back at room temperature. A warm piece bends when it is lifted and goes on shrinking.</li>
+      <li data-sq-step="4"><b>Measure it with calipers.</b> The dashes on top number the corners: A one, B two, C three, D four. A is the corner nearest X min, Y min: the front left on most printers. Measure the two diagonals between the flat faces of the cut corners, then side AD. Close the calipers gently, measure above the first layer, and take each length two or three times.
+        <div class="mech-square-fig" data-sq-fig></div></li>
+      <li data-sq-step="5"><b>Type the numbers in.</b><div data-sq-errbox></div>
+        <div class="form mech-square-form" id="sqFormBox">${fld("ac","Diagonal AC")}${fld("bd","Diagonal BD")}${fld("ad","Side AD")}</div>
+        <details class="mech-square-more" ${["ox","ix","oy","iy"].some(k=>sqForm[k]!=="")?"open":""}><summary>Sizes along X and Y (optional)</summary>
+         <div class="form mech-square-form">${fld("ox","Outer width along X")}${fld("ix","Inner width along X")}${fld("oy","Outer width along Y")}${fld("iy","Inner width along Y")}</div></details>
+        <div class="mech-square-go"><button class="b primary" type="button" id="sqGo">Work it out</button><span class="small muted" id="sqGoWhy" style="white-space:normal"></span></div></li>
+      <li data-sq-step="6"><b>Read the result, and use the skew if you want.</b><div data-sq-resbox></div></li>
+     </ol><div data-sq-earlybox></div>`;
+    host.querySelectorAll("[data-sq-f]").forEach(i=>{i.oninput=()=>{sqForm[i.dataset.sqF]=i.value;sqCheck()}});
+    $("sqGo").onclick=()=>sqMeasure()}
+  const Q=x=>host.querySelector(x);
+  if(why){sqSet(Q("[data-sq-top]"),`<div class="mech-square-now warn" data-sq-why>${esc(why)} What is shown below is as the printer last reported it.</div>`);sqCheck();return}
   const su=info.setup||{},plan=info.plan,pr=info.print,g=info.geometry||{},R=info.results||[],T=info.try;
   const shown=(sqShow&&R.find(r=>r.id===sqShow))||R[0]||null,latest=shown===R[0];
   /* what the printer refused of the numbers typed last, until a later result replaces it */
   const bad=T&&T.ok===false&&(!R[0]||T.time>=R[0].time)?T:null;
-  if(bad&&SQ_KEYS.every(k=>sqForm[k]===""))SQ_KEYS.forEach(k=>{if(bad.input&&bad.input[k]!=null)sqForm[k]=String(bad.input[k])});
-  const fileWhy=(su.problems||[])[0]||"";
-  const printed=plan&&pr&&pr.began&&pr.began>=plan.made;
-  const fld=(k,label,ph)=>`<label class="f" data-fld="sq_${k}"><span>${label} ${fieldHelp("sq_"+k)}</span><span class="mech-square-in"><input type="text" inputmode="decimal" autocomplete="off" data-sq-f="${k}" value="${esc(sqForm[k])}" placeholder="${esc(ph)}"> mm</span></label>`;
-  const anySize=["ox","ix","oy","iy"].some(k=>sqForm[k]!=="");
-  host.innerHTML=`<p style="white-space:normal;margin:0 0 8px">MotionCal writes a print file for a flat square frame. You print it, measure it with calipers and type the numbers in. MotionCal then says how far out of square X and Y are, and can set Klipper's own skew correction from it. It also says how far off the sizes along X and Y are; those are reported only.</p>
-   ${sqNow(info.skew)}
-   <ol class="mech-square-steps">
-    <li data-sq-step="1"><b>Write the print file.</b> <span class="row" style="gap:10px;margin:4px 0"><button class="b" type="button" data-sq-file ${fileWhy||!ready()?"disabled":""}>Write the print file…</button>
-      <span class="small muted" style="white-space:normal">${fileWhy?"Greyed out: "+esc(fileWhy):plan?`<span data-sq-plan><code>${esc(plan.name)}</code> is in your G-code folder: a ${sqMm(plan.geometry.size).replace(/\.00$/,"")} mm square, ${esc(sqMin(plan.summary&&plan.summary.time_s))} without heating, ${plan.summary?(plan.summary.filament_mm/1000).toFixed(1):"–"} m of filament. Written ${esc(sqWhen(plan.made))}.${plan.check?` <b data-sq-checkfile>It is a check print: skew correction stays on.</b>`:""}</span>`:"Writing the file heats and moves nothing."}</span></span></li>
-    <li data-sq-step="2"><b>Print it.</b> Start <code>${esc(su.file||"MotionCal_square.gcode")}</code> from Mainsail or Fluidd like any print, with the filament you chose. ${plan&&plan.check?"This file is a check print: skew correction stays as the start lines of the file set it.":"Skew correction is switched off for this print and put back when it ends or is cancelled."} The piece is printed with at most ${fmt(info.accel_cap||3000,0)} mm/s² of acceleration, so that it comes out the same on a fast printer; your limit is put back afterwards.
+  const inputs=[...host.querySelectorAll("[data-sq-f]")];
+  if(bad&&SQ_KEYS.every(k=>sqForm[k]==="")&&!inputs.includes(document.activeElement)){SQ_KEYS.forEach(k=>{if(bad.input&&bad.input[k]!=null)sqForm[k]=String(bad.input[k])});
+    inputs.forEach(i=>{i.value=sqForm[i.dataset.sqF]});if(["ox","ix","oy","iy"].some(k=>sqForm[k]!==""))Q("details.mech-square-more").open=true}
+  /* the grey examples in the fields follow the piece of the file that was written last */
+  const ph={ac:sqMm(g.diagonal),bd:sqMm(g.diagonal),ad:sqMm(g.outer),ox:sqMm(g.outer),ix:sqMm(g.inner),oy:"same as AD",iy:sqMm(g.inner)};
+  inputs.forEach(i=>{if(i.placeholder!==ph[i.dataset.sqF])i.placeholder=ph[i.dataset.sqF]});
+  const ps=sqPrintState(info),printed=ps!=="";
+  sqSet(Q("[data-sq-top]"),sqNow(info.skew)+(ps==="running"?`<div class="mech-square-now" data-sq-state="running">The square is printing now${plan.check?"":", without skew correction"}. Measure it when it has cooled on the bed.</div>`
+    :ps==="broken"?`<div class="mech-square-now warn" data-sq-state="broken">The last print of the square did not finish: Klipper was stopped or restarted while it ran. Step 2 says more.</div>`:""));
+  sqSet(Q("[data-sq-s1]"),`The file is written from <b>Run a mechanics check</b>, with the button <b>Skew and size</b>: go back with “← All mechanics reports”. `+
+    (plan?`<span class="small muted" style="white-space:normal" data-sq-plan><code>${esc(plan.name)}</code> is in your G-code folder: a ${sqMm(plan.geometry.size).replace(/\.00$/,"")} mm square, ${esc(sqMin(plan.summary&&plan.summary.time_s))} without heating, ${plan.summary?(plan.summary.filament_mm/1000).toFixed(1):"–"} m of filament. Written ${esc(sqWhen(plan.made))}.${plan.check?` <b data-sq-checkfile>It is a check print: skew correction stays on.</b>`:""}</span>`
+      :`<span class="small muted" style="white-space:normal" data-sq-noplan>No file has been written yet.</span>`));
+  sqSet(Q("[data-sq-s2]"),`Start <code>${esc(su.file||"MotionCal_square.gcode")}</code> from Mainsail or Fluidd like any print, with the filament you chose. ${plan&&plan.check?"This file is a check print: skew correction stays as the start lines of the file set it.":"Skew correction is switched off for this print and put back when it ends or is cancelled."} The piece is printed with at most ${fmt(info.accel_cap||3000,0)} mm/s² of acceleration, so that it comes out the same on a fast printer; your limit is put back afterwards.
       ${plan&&plan.warning?`<div class="small warn" style="white-space:normal" data-sq-planwarn>${esc(plan.warning)}</div>`:""}
-      ${plan?`<div class="small ${printed&&(pr.restored===false||pr.broken)?"warn":"muted"}" style="white-space:normal" data-sq-print>${!printed?"MotionCal has not seen this file printed yet.":pr.broken?`<span data-sq-broken>The print did not finish: Klipper was stopped or restarted while it ran${pr.ended?" ("+esc(sqWhen(pr.ended))+")":""}. After a restart Klipper runs with the limits of your config and without skew correction until a profile is loaded, so nothing is left to put back. Print the file again for a piece you can measure.</span>`:pr.ended?`The print ${esc(pr.how||"ended")} on ${esc(sqWhen(pr.ended))}. ${pr.restored===false?"The skew correction could NOT be put back: "+esc((pr.problems||[]).join("; "))+".":pr.saved?"The skew correction in force before it is back.":plan.check?(pr.kept?"It was printed with skew correction on.":"It was printed with skew correction OFF: no profile was loaded when the piece started."):"There was no skew correction to switch off."}`:plan.check?"The print is running.":"The print is running, without skew correction."}</div>`:""}</li>
-    <li data-sq-step="3"><b>Let it cool on the bed.</b> Take the piece off only when the bed is back at room temperature. A warm piece bends when it is lifted and goes on shrinking.</li>
-    <li data-sq-step="4"><b>Measure it with calipers.</b> The dashes on top number the corners: A one, B two, C three, D four. A is the corner nearest X min, Y min: the front left on most printers. Measure the two diagonals between the flat faces of the cut corners, then side AD. Close the calipers gently, measure above the first layer, and take each length two or three times.
-      <div class="mech-square-fig">${sqDrawing(g)}<div class="small muted" style="white-space:normal">On a perfect print: AC and BD ${sqMm(g.diagonal)} mm, AD and the outer widths ${sqMm(g.outer)} mm, the inner widths ${sqMm(g.inner)} mm. Your numbers will be a little off; that is the point.</div></div></li>
-    <li data-sq-step="5"><b>Type the numbers in.</b>
-      ${bad?`<div class="twr-err bad" data-sq-err><b>Not taken.</b> ${(bad.errors||[]).map(esc).join("<br>")}</div>`:""}
-      <div class="form mech-square-form" id="sqFormBox">${fld("ac","Diagonal AC",sqMm(g.diagonal))}${fld("bd","Diagonal BD",sqMm(g.diagonal))}${fld("ad","Side AD",sqMm(g.outer))}</div>
-      <details class="mech-square-more" ${anySize?"open":""}><summary>Sizes along X and Y (optional)</summary>
-       <div class="form mech-square-form">${fld("ox","Outer width along X",sqMm(g.outer))}${fld("ix","Inner width along X",sqMm(g.inner))}${fld("oy","Outer width along Y","same as AD")}${fld("iy","Inner width along Y",sqMm(g.inner))}</div></details>
-      <div class="mech-square-go"><button class="b primary" type="button" id="sqGo">Work it out</button><span class="small bad" id="sqGoWhy" style="white-space:normal"></span></div></li>
-    <li data-sq-step="6"><b>Read the result, and use the skew if you want.</b>
-      ${shown?sqResult(info,shown,latest):`<p class="small muted" style="white-space:normal" data-sq-none>No measurement yet. The result appears here.</p>`}</li>
-   </ol>
-   ${R.length>1?`<details class="mech-square-more" data-sq-earlier><summary>Earlier measurements (${R.length-1})</summary>`+tbl(["Measured","Skew","Size X","Size Y","Used",""],R.filter(r=>r!==R[0]).map(r=>[esc(sqWhen(r.time)),
+      ${plan?`<div class="small ${printed&&(pr.restored===false||pr.broken)?"warn":"muted"}" style="white-space:normal" data-sq-print>${!printed?"MotionCal has not seen this file printed yet.":pr.broken?`<span data-sq-broken>The print did not finish: Klipper was stopped or restarted while it ran${pr.ended?" ("+esc(sqWhen(pr.ended))+")":""}. After a restart Klipper runs with the limits of your config and without skew correction until a profile is loaded, so nothing is left to put back. Print the file again for a piece you can measure.</span>`:pr.ended?`The print ${esc(pr.how||"ended")} on ${esc(sqWhen(pr.ended))}. ${pr.restored===false?"The skew correction could NOT be put back: "+esc((pr.problems||[]).join("; "))+".":pr.saved?"The skew correction in force before it is back.":plan.check?(pr.kept?"It was printed with skew correction on.":"It was printed with skew correction OFF: no profile was loaded when the piece started."):"There was no skew correction to switch off."}`:plan.check?"The print is running.":"The print is running, without skew correction."}</div>`:""}`);
+  sqSet(Q("[data-sq-fig]"),`${sqDrawing(g)}<div class="small muted" style="white-space:normal">On a perfect print: AC and BD ${sqMm(g.diagonal)} mm, AD and the outer widths ${sqMm(g.outer)} mm, the inner widths ${sqMm(g.inner)} mm. Your numbers will be a little off; that is the point.</div>`);
+  sqSet(Q("[data-sq-errbox]"),bad?`<div class="twr-err bad" data-sq-err><b>Not taken.</b> ${(bad.errors||[]).map(esc).join("<br>")}</div>`:"");
+  sqSet(Q("[data-sq-resbox]"),shown?sqResult(info,shown,latest):`<p class="small muted" style="white-space:normal" data-sq-none>No measurement yet. The result appears here.</p>`);
+  /* (wired on every draw: the buttons act on the printer's answer of this draw) */
+  const ub=Q("[data-sq-use]");if(ub)ub.onclick=()=>sqUse(info,R[0]);
+  const lb=Q("[data-sq-latest]");if(lb)lb.onclick=()=>{sqShow=null;sqRedraw()};
+  sqSet(Q("[data-sq-earlybox]"),R.length>1?`<details class="mech-square-more" data-sq-earlier><summary>Earlier measurements (${R.length-1})</summary>`+tbl(["Measured","Skew","Size X","Size Y","Used",""],R.filter(r=>r!==R[0]).map(r=>[esc(sqWhen(r.time)),
       r.skew.within_reading?"square":`${sqSg(r.skew.mm_per_100,2)} mm over 100 mm (${sqSg(r.skew.deg,2)}°)`,r.sizes&&r.sizes.x?sqSg(r.sizes.x.error_pct,2)+" %":"–",r.sizes&&r.sizes.y?sqSg(r.sizes.y.error_pct,2)+" %":"–",
-      r.applied&&r.applied.time?esc(sqWhen(r.applied.time)):"–",shown===r?`<span class="muted">shown above</span>`:`<button class="b" type="button" data-sq-show="${esc(r.id)}">Show</button>`]))+`</details>`:""}`;
-  host.querySelectorAll("[data-sq-f]").forEach(i=>{i.oninput=()=>{sqForm[i.dataset.sqF]=i.value;sqCheck()}});
-  const fb=host.querySelector("[data-sq-file]");if(fb)fb.onclick=()=>sqFileOpen(info);
-  $("sqGo").onclick=()=>sqMeasure();
-  const ub=host.querySelector("[data-sq-use]");if(ub)ub.onclick=()=>sqUse(info,R[0]);
-  const lb=host.querySelector("[data-sq-latest]");if(lb)lb.onclick=()=>{sqShow=null;sqRedraw()};
-  host.querySelectorAll("[data-sq-show]").forEach(b=>b.onclick=()=>{sqShow=b.dataset.sqShow;sqRedraw()});
+      r.applied&&r.applied.time?esc(sqWhen(r.applied.time)):"–",shown===r?`<span class="muted">shown above</span>`:`<button class="b" type="button" data-sq-show="${esc(r.id)}">Show</button>`]))+`</details>`:"");
+  host.querySelectorAll("[data-sq-show]").forEach(x=>x.onclick=()=>{sqShow=x.dataset.sqShow;sqRedraw()});
   sqCheck()}
-/* draw this card again from the printer's fresh answer (the other cards of the tab are left as they are) */
-async function sqRedraw(){const host=$("mechBody_square");if(!host)return;let m=null;if(ready()){try{m=await ep("mech_info")}catch(e){m=null}}
-  if(m)mechInfo=Object.assign(mechInfo||{},{square:m.square});
+/* the two parts the tab's frame asks for: the button that opens the file dialog, and the report tile with its page */
+MECH_FN.square={
+  tile:info=>{const why=mechWhy(info)||((info.setup||{}).problems||[])[0]||"";
+    return {t:"Skew and size",d:"Write the print file for the test square (about 16 minutes to print).",why,moves:false,start:()=>sqFileOpen(info)}},
+  report:info=>({sub:sqSub(info),run:"",draw:host=>mechSquare(host,info)})};
+/* draw the report again from the printer's fresh answer (the other checks are left as they are); with the report closed,
+   the tab, so that the tile's line is the latest */
+async function sqRedraw(){const host=$("mechBody_square");if(!host){if(tab==="mech")await renderMech();return}let m=null;if(ready()){try{m=await ep("mech_info")}catch(e){m=null}}
+  if(m){mechInfo=Object.assign(mechInfo||{},{square:m.square});mechReps.square=MECH_FN.square.report(m.square)}
   try{await mechSquare(host,m&&m.square||null)}catch(e){host.innerHTML=`<p class="bad">Could not show this: ${esc(e.message||e)}</p>`}
   wireFieldHelp(host);decorateHelp()}
 /* the form: what stops "Work it out", said beside the button */
@@ -3997,7 +4154,7 @@ function sqCheck(){const go=$("sqGo"),w=$("sqGoWhy");if(!go)return "";let why=""
   if(notNum.length)why="Type plain numbers in millimetres, for example 130.25 ("+notNum.map(k=>k.toUpperCase()).join(", ")+").";
   else if(miss.length===3)why="";else if(miss.length)why="Still missing: "+miss.map(k=>k.toUpperCase()).join(", ")+".";
   if(!why&&sqBusy)why=sqBusy;
-  go.disabled=!!(why||miss.length||!ready());if(w){w.textContent=why;w.className="small "+(sqBusy&&why===sqBusy?"muted":"bad")}return why}
+  go.disabled=!!(why||miss.length||!ready());if(w){w.textContent=why;w.className="small "+(!why||(sqBusy&&why===sqBusy)?"muted":"bad")}return why}
 /* a command of this card is on its way: ask the printer until it has noted the outcome under this request id */
 async function sqAwait(part,req){for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,i<4?250:500));
     try{const m=await ep("mech_info"),t=m&&m.square&&m.square[part];if(t&&t.req===req)return t}catch(e){}}
@@ -4029,7 +4186,8 @@ function sqFileBuild(info,err){const dlg=sqDialog(),F=sqF;let su=info.setup||{};
   const fill=t=>sqLines(t).map(x=>x==="{purge_line}"?"; (MotionCal's purge line, if there is room at the edge of the bed)":x.replaceAll("{nozzle}",F.nozzle_temp).replaceAll("{bed}",F.bed_temp).replaceAll("{chamber}",F.chamber_temp||0)).join("\n");
   const st=su.start||{lines:[],notes:[]},en=su.end||{lines:[],notes:[]},shown=()=>fill(F.start)+"\n… the square"+(F.check?", with skew correction left on":", without skew correction")+" …\n"+fill(F.end);
   dlg.innerHTML=`<div class="twr-head"><h3 style="margin:0">Skew and size square: check before the file is written</h3></div>
-   <p class="small muted" style="margin:4px 0 0;white-space:normal">MotionCal writes <code>${esc(su.file||"MotionCal_square.gcode")}</code> into your G-code folder. You start it from Mainsail or Fluidd like any print. The piece is a flat frame, 2 mm high, with two diagonal bars; about 16 minutes and 2 m of filament at 100 mm.</p>
+   <p class="small" style="margin:4px 0 0;white-space:normal" id="sqAbout"><b>What this is for.</b> A printer whose X and Y are not exactly at a right angle prints squares that lean a little. You print one flat square frame, measure two diagonals and one side with calipers and type the numbers into the report. MotionCal then says how far out of square X and Y are, can set Klipper's own skew correction from it, and says how far off the sizes are.</p>
+   <p class="small muted" style="margin:6px 0 0;white-space:normal">MotionCal writes <code>${esc(su.file||"MotionCal_square.gcode")}</code> into your G-code folder. You start it from Mainsail or Fluidd like any print. The piece is a flat frame, 2 mm high, with two diagonal bars; about 16 minutes and 2 m of filament at 100 mm. Skew correction is switched off while it prints and the acceleration is held to 3000 mm/s²; both are put back when the print ends or is cancelled.</p>
    ${probs.length?`<div class="twr-err bad" id="sqProblems">${probs.map(esc).join("<br>")}</div>`:""}
    <div class="twr-sec"><div class="twr-h3">Size</div>
     <div class="twr-flds">${fld("size","Outer side","mm",su.size_max!=null?`${fmt(su.size_min,0)} to ${fmt(su.size_max,0)} mm fits this bed`:"",`min="${esc(su.size_min)}" max="${esc(su.size_max)}" step="10" placeholder="${esc(su.size_default==null?"":su.size_default)}"`,"sq_size")}</div></div>
@@ -4086,7 +4244,9 @@ function sqFileBuild(info,err){const dlg=sqDialog(),F=sqF;let su=info.setup||{};
     const t=await sqAwait("file_try",req);
     if(!t){again("The printer did not report back. Look at the status card on the Overview.");return}
     if(!t.ok){again(t.error.charAt(0).toUpperCase()+t.error.slice(1)+".");return}
-    dlg.close();flash("The print file was written to your G-code folder.");sqRedraw()};
+    dlg.close();flash("The print file was written to your G-code folder. The next steps are in the report.");
+    /* the next steps in front of the user: the report, when they are still on this tab and no other box is open */
+    if(tab==="mech"&&!$("xsDlg").open&&!$("confirm").open){mechOpenReport("square");await renderMech()}else sqRedraw()};
   if(!dlg.open)dlg.showModal()}
 /* ---- Use…: the common "use now, save later" box ---- */
 function sqUse(info,r){if(!r)return;const k=r.skew||{},s=info.skew||{},name=()=>String(($("xsSqProf")||{}).value||"").trim(),okn=()=>/^[A-Za-z0-9_.\-]{1,40}$/.test(name());
@@ -4111,12 +4271,16 @@ setInterval(()=>{if(tab!=="mech"||document.hidden||!S||!$("sqGo"))return;const d
   if(sig!==sqSig){const first=sqSig==="";sqSig=sig;if(!first&&SQ_KEYS.every(k=>document.activeElement!==document.querySelector(`[data-sq-f="${k}"]`)))sqRedraw()}},1500);
 /* ---- skew and size (end) ---- */
 /* ---- Z backlash (begin) ---- */
-/* The card of MOTIONCAL_TEST_Z_BACKLASH (motioncal/mech/zlash.py). info: whether the printer's probe reads its distance to the
-   bed while Z stands still (the test needs that; a switching probe cannot show lost motion, and the card then says why) and
-   what the setup dialog needs. A result is results.experimental.zlash of a run: the single readings in two groups (Z came
-   down to the measuring height / came up to it), the lost motion, and the smallest difference the run could have shown.
-   Shown: the latest run, or an earlier one picked below. Nothing is offered for saving: Klipper has no such setting. */
-let zlShow=null;
+/* MOTIONCAL_TEST_Z_BACKLASH (motioncal/mech/zlash.py) on the Mechanics tab (0.43.1 layout): the button "Z backlash" under
+   "Run a mechanics check", whose dialog says what the check does, what to do first, which probe was found, and asks for the
+   options; and the report page with the latest result. info: whether the printer's probe reads its distance to the bed while
+   Z stands still (the test needs that; a switching probe cannot show lost motion: the button is greyed out with the reason in
+   short, and the report page gives it in full) and what the dialog needs. A result is results.experimental.zlash of a run: the
+   single readings in two groups (Z came down to the measuring height / came up to it), the lost motion, and the smallest
+   difference the run could have shown. Shown: the latest run, or an earlier one picked below. Nothing is offered for saving:
+   Klipper has no such setting. */
+let zlShow=null,zlWait=null;
+FH.zl_about=HELP.mech_zlash.h;
 const ZL_PILL={none:["ok","None measurable"],lost:["warn","Lost motion"],more:["bad","A lot of lost motion"],reverse:["","Unclear"],error:["bad","No result"]};
 Object.assign(FH,{
 zl_rep:"How many readings are taken from each side. More readings make the smallest visible difference smaller, and take longer: each reading is a short Z move and a moment of standing still. 6 is a good start. Use 10 to 20 when a result says the run was coarse.",
@@ -4143,7 +4307,10 @@ function zlFormCheck(info){const w=$("zlCfWhy"),y=$("cfYes"),xy=$("zlXY");if(!w)
 async function zlStart(info){if(refuseOffline())return;if(!info||!info.available)return;
   const first=cannotStart({moves:true});if(first){flash("Not started: "+first+(/not homed/.test(first)?" Home the printer first (G28).":"")+" Nothing was sent.",true);return}
   const keep=zlKeep(),own=keep.place==="own";
-  const extra=`<div class="mech-zlash-form">
+  const extra=`<p class="small mech-zlash-intro" id="zlBefore"><b>Before you start:</b> home the printer and clear the bed under the probe. The check takes about half a minute. Z and the toolhead go back to where they were, and nothing is changed or saved.</p>
+    <p class="small muted mech-zlash-intro" id="zlProbe">Probe: ${esc(info.probe)}. It reads its distance to the bed while Z stands still, which this check needs.</p>
+    <div class="mech-zlash-intro" data-fld="zl_about"><button type="button" class="hbtn wide" data-fh="zl_about" title="What is this?" aria-label="Help: Z backlash">ⓘ About this check</button></div>
+    <div class="mech-zlash-form">
     <label class="f" data-fld="zl_rep"><span>Readings from each side ${fieldHelp("zl_rep")}</span><input id="zlRep" type="number" min="${esc(info.repeats_min)}" max="${esc(info.repeats_max)}" step="1" value="${esc(keep.rep||info.repeats)}"></label>
     <label class="f" data-fld="zl_step"><span>Approach move (mm) ${fieldHelp("zl_step")}</span><input id="zlStep" type="number" min="${esc(info.step_min)}" max="${esc(info.step_max)}" step="0.05" value="${esc(keep.step&&+keep.step<=info.step_max?keep.step:info.step)}"></label>
     <label class="f" data-fld="zl_place"><span>Place ${fieldHelp("zl_place")}</span><select id="zlPlace"><option value="mid" ${own?"":"selected"}>Probe over the middle of the bed</option><option value="own" ${own?"selected":""}>Another place</option></select></label></div>
@@ -4153,7 +4320,7 @@ async function zlStart(info){if(refuseOffline())return;if(!info||!info.available
     <div class="small" id="zlCfWhy" style="white-space:normal;margin:8px 0"></div>
     <div class="banner" id="zlBanner" style="border-color:var(--warn);white-space:normal"><b>The probe comes down to its measuring height above the bed, as in any probing.</b> Clear the bed under the probe and stay at the printer. During the readings only Z moves, within about two millimetres, and nothing goes lower than the probe itself went. At the end Z and the toolhead go back to where they were. Nothing is changed or saved.</div>`;
   let yes=false;
-  try{yes=await ask("Z backlash",`Brings the ${esc(info.probe)} to its measuring height with one ordinary probe. Then Z goes to one height again and again, by turns from above and from below, and the probe reads its distance to the bed each time.`,"Start",extra,
+  try{yes=await ask("Z backlash",`Measures how much Z movement is lost when Z changes direction: play in a coupler, a lead-screw nut, a Z belt or a gearbox. One ordinary probe brings the ${esc(info.probe)} to its measuring height. Then Z goes to one height again and again, by turns from above and from below, and the probe reads its distance to the bed each time.`,"Start",extra,
     ()=>{const x=$("cfExtra");wireFieldHelp(x);x.querySelectorAll("input,select").forEach(e=>{e.addEventListener("input",()=>zlFormCheck(info));e.addEventListener("change",()=>zlFormCheck(info))});zlFormCheck(info)});
     if(!yes)return;
     if(zlFormWhy(info))return;
@@ -4163,7 +4330,8 @@ async function zlStart(info){if(refuseOffline())return;if(!info||!info.available
     try{localStorage.setItem("motioncal.zlash",JSON.stringify({rep,step,place,x,y}))}catch(e){}
     const args={REPEATS:rep,STEP:step};if(place==="own"){args.X=x;args.Y=y}
     zlShow=null;
-    try{const r=await ep("run",{command:"test_z_backlash",args});flash("Started: "+r.queued)}catch(e){flash(e.message,true)}setTimeout(poll,300)}
+    /* started from this tab: its report opens by itself when the run is there (see zlOpenNew) */
+    try{const r=await ep("run",{command:"test_z_backlash",args});zlWait={since:Date.now(),had:(mechReps.zlash&&mechReps.zlash.run)||""};flash("Started: "+r.queued)}catch(e){flash(e.message,true)}setTimeout(poll,300)}
   finally{const y=$("cfYes");if(y)y.disabled=false}}
 /* the Z backlash results of the latest runs, newest first: [{run, z}] */
 async function zlRuns(){const out=[];let seen=0;
@@ -4205,15 +4373,27 @@ function zlResultHtml(pick,latest){const z=pick.z,rows=z.readings||[];
     <div class="small muted mech-zlash-facts" id="zlFacts">${zlFacts(z)}</div>
     ${rows.some(r=>r.um!=null)?`<details class="mech-zlash-rows"><summary>The single readings</summary>${tbl(["#","Z moved","Reading (µm from the middle)"],rows.map((r,i)=>[String(i+1),r.from==="above"?"down":"up",r.um!=null?fmt(r.um,1):"–"]))}</details>`:""}
     <p class="small muted" id="zlChanged" style="white-space:normal">${esc(z.changed||"Nothing was changed.")}</p>`}
-async function mechZlash(host,info){const why=mechWhy(info),ok=!!(info&&info.available),cannot=!!(info&&info.available===false);
-  host.innerHTML=`<p class="mech-zlash-intro">Measures how much Z movement is lost when Z changes direction: play in a coupler, a lead-screw nut, a Z belt or a gearbox. It uses the printer's own probe and changes nothing.</p>
-    ${cannot?`<p class="mech-zlash-intro" id="zlCannot"><b>This check cannot run on this printer.</b> The reason is under the button.</p>`:`<p class="small mech-zlash-intro" id="zlBefore"><b>Before you start:</b> home the printer and clear the bed under the probe. The probe comes down to its measuring height as in any probing. Then Z moves up and down by a fraction of a millimetre and the probe reads its distance to the bed each time. It takes about half a minute, and Z and the toolhead go back to where they were.</p>`}
-    ${ok?`<p class="small muted mech-zlash-intro" id="zlProbe">Probe: ${esc(info.probe)}. It reads its distance to the bed while Z stands still, which this check needs.</p>`:""}
-    <div class="row mech-zlash-go"><button class="b primary" type="button" id="zlGo" ${ok&&!why?"":"disabled"}>Start…</button><span class="small ${info&&info.available===false?"":"muted"}" id="zlWhy" style="white-space:normal">${esc(why)}</span></div>
-    <div id="zlResult"></div><div id="zlEarlier"></div>`;
-  const go=$("zlGo");if(go)go.onclick=()=>zlStart(info);
-  const list=await zlRuns(),res=$("zlResult"),old=$("zlEarlier");if(!res||!old)return;
-  if(!list.length){res.innerHTML=ok?`<p class="muted mech-zlash-none" style="white-space:normal">No Z backlash test has been run yet. The result appears here, with every single reading.</p>`:"";return}
+/* the reason on a greyed-out button, short; the full one is on the report page and in the help */
+function zlShortWhy(info){const w=mechWhy(info);if(!w||!info||info.available!==false)return w;
+  if(!info.probe)return "This printer has no probe, and the check measures with the probe.";
+  if(info.kind==="switch")return `Needs a probe that reads a distance. The probe here (${info.probe}) only switches.`;
+  return w}
+/* A run started from this tab has arrived: open its report, unless the user has left the tab or a dialog is open. The tab is
+   still being drawn when this is called, so it waits until the frame holds the new report. */
+function zlOpenNew(id){let n=0;const go=()=>{if(tab!=="mech")return;
+    if(!(mechReps.zlash&&mechReps.zlash.run===id&&mechReps.zlash.draw)){if(n++<40)setTimeout(go,150);return}
+    if(document.querySelector("dialog[open]"))return;
+    zlShow=null;mechOpenReport("zlash")};setTimeout(go,0)}
+/* the report page: the latest result (or an earlier one picked below it), or why the check cannot run here. Drawn again on
+   every redraw of the tab, so it is left alone while nothing in it has changed (an opened list of readings stays open). */
+async function mechZlash(host,info,list){list=list||await zlRuns();const cannot=!!(info&&info.available===false);
+  const sig=JSON.stringify([list.map(e=>e.run.id+"|"+e.z.headline),zlShow,cannot,cannot?info.why:""]);
+  if(host.dataset.zlSig===sig&&host.firstChild)return;host.dataset.zlSig=sig;
+  host.innerHTML=(cannot?`<p class="mech-zlash-intro" id="zlCannot"><b>This check cannot run on this printer.</b></p><p class="mech-zlash-intro" id="zlWhy">${esc(info.why||"")}</p>
+      <p class="small muted mech-zlash-intro">The ⓘ beside the heading explains how the check measures and which probes can do it.</p>`:"")+
+    `<div id="zlResult"></div><div id="zlEarlier"></div>`+(cannot?"":`<p class="small muted" id="zlAgain" style="white-space:normal;margin-top:12px">To measure again, go back to all mechanics reports and press “Z backlash” under “Run a mechanics check”.</p>`);
+  const res=$("zlResult"),old=$("zlEarlier");if(!res||!old)return;
+  if(!list.length){res.innerHTML=cannot?"":`<p class="muted mech-zlash-none" style="white-space:normal">No Z backlash test has been run yet. The result appears here, with every single reading.</p>`;return}
   const pick=(zlShow&&list.find(e=>e.run.id===zlShow))||list[0],latest=pick===list[0];
   res.innerHTML=zlResultHtml(pick,latest);
   const lb=$("zlLatest");if(lb)lb.onclick=()=>{zlShow=null;renderMech()};
@@ -4222,6 +4402,16 @@ async function mechZlash(host,info){const why=mechWhy(info),ok=!!(info&&info.ava
       return [esc(e.run.id)+(e.run.tag?` <span class="muted">· tag ${esc(e.run.tag)}</span>`:""),esc(z.headline),z.n_above!=null?`${z.n_above} + ${z.n_below}`:String((z.readings||[]).length),z.step!=null?fmt(z.step,2)+" mm":"–",
         z.probe_x!=null?`X ${zlMm(z.probe_x)}, Y ${zlMm(z.probe_y)}`:"–",`<button class="b" type="button" data-zl-show="${esc(e.run.id)}">Show</button>`]}))+`</div>`:"";
   old.querySelectorAll("[data-zl-show]").forEach(b=>b.onclick=()=>{zlShow=b.dataset.zlShow;renderMech().then(()=>{const c=$("mech_zlash");if(c)c.scrollIntoView({block:"start"})})})}
+/* the two parts the tab's frame asks for: the button, and the report tile with its page */
+MECH_FN.zlash={
+  tile:info=>({t:"Z backlash",d:"about half a minute · how much movement Z loses when it changes direction",why:zlShortWhy(info),moves:true,start:()=>zlStart(info)}),
+  report:async info=>{const list=await zlRuns(),cannot=!!(info&&info.available===false);
+    if(zlWait&&Date.now()-zlWait.since>15*60000)zlWait=null;
+    if(zlWait&&list.length&&list[0].run.id!==zlWait.had){zlWait=null;zlOpenNew(list[0].run.id)}
+    if(!list.length)return cannot?{sub:"Cannot run on this printer. Open to see why.",run:"",draw:host=>mechZlash(host,info,list)}
+      :{sub:"No result yet. Press “Z backlash” above to measure.",run:""};
+    const h=list[0].z.headline;
+    return {sub:h.charAt(0).toUpperCase()+h.slice(1),run:list[0].run.id,draw:host=>mechZlash(host,info,list)}}};
 /* ---- Z backlash (end) ---- */
 /* [js:homing] */
 /* ================================================================ shaper comparison tower (0.40.1)

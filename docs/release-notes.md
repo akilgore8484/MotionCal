@@ -5,6 +5,52 @@ MotionCal's README up to 0.40.2. For what MotionCal is and how to install it
 see [README.md](../README.md), [install.md](install.md) and
 [commands.md](commands.md).
 
+# MotionCal 0.43.1
+
+## Changes in 0.43.1
+
+* **The Mechanics tab is laid out like the Overview and the Experimental
+  tab.** The Status card and the camera are at the top. Below them one card
+  holds the buttons that start the four checks, and one card holds the
+  reports: a tile per check with its latest result in a line. Click a tile to
+  open that report.
+  * What you need to read before a check starts is in its start dialog and
+    behind its ⓘ: what it does, what to do first, and what it changes for its
+    own run.
+  * A check that cannot run on your printer keeps its button, greyed out, with
+    the reason under its name.
+  * The skew and size report holds the drawing of the test piece, the fields
+    for your caliper numbers and the result. The lost-steps report holds the
+    line for your end G-code and the last checks.
+  * The lost-steps check, skew and size, and Z backlash measure and judge
+    exactly as in 0.43.0.
+* **Rail drag map: 100 mm/s by default.** It was 1.5 motor turns per second
+  (60 mm/s on most printers). Still never above `max_velocity`; `SPEED=`
+  and the Speed field in the start dialog are unchanged.
+* **Rail drag map: a lower motor current for the measurement**, 25 % less by
+  default. Choose it in the start dialog under **Motor current during the
+  test**: no reduction, 10, 25, 40 or 50 % less (`CURRENT_CUT=` from the
+  console; `CURRENT_CUT=0` leaves the current alone).
+  * Why: rail friction is a fixed load, so with less current it is a larger
+    share of what the motor can do. For drivers read in SpreadCycle (TMC5160,
+    TMC2130, TMC2240 in SpreadCycle), Trinamic's application note AN-002 adds
+    that the losses which disturb the reading rise with the square of the
+    current. It is a rule of thumb: a run at two settings shows whether it
+    helps on your printer.
+  * On a TMC2209/2226, and a TMC2240 in StealthChop, the same note says the
+    reading gets steadier with more current. There a run with **no
+    reduction** is worth comparing and may be the better one; the dialog says
+    so when it applies.
+  * The current is put back when the test ends, fails or is stopped, together
+    with everything else the test changes. Nothing below 45 % of the
+    configured run current or below 0.25 A is set; such a reduction is refused
+    before anything moves.
+  * If the readings show a stall (three or more readings in a row at zero),
+    the result says "possible stall", names the place, and asks you to home
+    again and choose a smaller reduction.
+  * The report and the list of earlier results show the speed and the current
+    of each run. Compare only runs made at the same speed and current.
+
 # MotionCal 0.43.0
 
 ## New in 0.43.0: the Mechanics tab
