@@ -850,6 +850,9 @@ def experimental_lines(exp):
     if (exp or {}).get("homing"):
         from . import exp_homing
         lines.extend(exp_homing.summary_lines(exp))
+    if any((exp or {}).get(k) for k in ("drag", "stepcheck", "zlash")):
+        from . import mech      # Mechanics tab (0.43.0)
+        lines.extend(mech.summary_lines(exp))
     if (exp or {}).get("extruder") or (exp or {}).get("exttune"):
         from . import exp_extruder
         lines.extend(exp_extruder.summary_lines(exp))

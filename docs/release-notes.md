@@ -5,6 +5,78 @@ MotionCal's README up to 0.40.2. For what MotionCal is and how to install it
 see [README.md](../README.md), [install.md](install.md) and
 [commands.md](commands.md).
 
+# MotionCal 0.43.0
+
+## New in 0.43.0: the Mechanics tab
+
+A new tab under Tools, with four checks of the printer's mechanics. Each card
+has its own ⓘ with how it measures, how to read the result and what to do
+next, and a check that cannot run on your printer says why.
+
+* **Rail drag map.** Shows how hard the motors work along the travel of X and
+  of Y, so a tight spot, a rail that binds toward one end, or something that
+  pushes one way (a cable chain, a rubbing belt) shows as a rise in a chart.
+  It reads each motor's load from its Trinamic driver (TMC2209/2226, TMC2130,
+  TMC5160/2160, TMC2240) while the toolhead crosses the axis at one steady
+  speed, there and back. No accelerometer needed. About a minute per axis.
+  * For its own run the test can change these driver values, and it puts every
+    one back when it ends, fails or is stopped: StealthChop or SpreadCycle
+    (a TMC2209 reports load in StealthChop only, a TMC2130 or TMC5160 in
+    SpreadCycle only), TPWMTHRS, CoolStep, and on TMC2130, TMC5160 and
+    TMC2240 in SpreadCycle the StallGuard values SGT and TCOOLTHRS.
+  * What it can show: the driver's load reading was made to detect a stall. A
+    clearly tight spot shows; a slightly dry rail may not. The reading changes
+    with speed, current and temperature, so compare runs made the same way.
+    The limits in its verdict are rules of thumb.
+  * `MOTIONCAL_TEST_DRAG AXIS=XY CONFIRM=1`
+* **Lost-steps check.** Answers "did that layer shift come from lost steps?".
+  MotionCal notes where the X and Y motors stand, homes X and Y, comes back
+  and compares; then it homes once more to see how well homing itself repeats
+  on your printer. A shift counts only when it is clearly larger than that.
+  The size of a shift is read as a rule of thumb: whole belt teeth point at a
+  belt that jumped on a pulley, a multiple of four full motor steps at lost
+  steps.
+  * From the card after a print, before anything homes the printer or
+    switches the motors off. Or after every print: put
+    `MOTIONCAL_STEP_CHECK IN_PRINT=1` into your end G-code, after the last
+    retraction and before the park move and `M84`. Put `TURN_OFF_HEATERS`
+    before it. The card has the line and what it does.
+  * In a print the line never stops the print with an error. It does nothing,
+    and says why in the console, in the middle of a print, while paused, and
+    when homing X and Y on your printer also moves or homes Z.
+* **Skew and size.** MotionCal writes a print file for a flat square frame
+  (100 mm unless the bed is smaller). You print it, let it cool on the bed,
+  measure two diagonals and one side with calipers and type them in. MotionCal
+  says how far X and Y are out of square, and **Use this skew…** sets
+  Klipper's own skew correction and puts it on the waiting list.
+  * It needs a `[skew_correction]` section in `printer.cfg`; the card says
+    what to add when it is missing. Klipper does not load a stored skew by
+    itself: the start G-code has to run `SKEW_PROFILE LOAD=...`, and the card
+    shows the exact line. With skew correction on, keep parts away from the
+    edges of the bed (Klipper's own caveat).
+  * Size is reported, never changed: the outer and inner width of the frame
+    along X and Y give the error in percent. Equal on both axes usually means
+    filament shrinkage, which belongs in the slicer. Klipper's documentation
+    advises against trimming `rotation_distance` from a measured print.
+  * A **check print** with the correction left on shows what is left.
+* **Z backlash.** How much Z movement is lost when Z changes direction, in
+  micrometres. It needs a probe that reads its distance to the bed while Z
+  stands still: Beacon, Cartographer or another eddy current probe. A probe
+  that only switches (microswitch, inductive, BLTouch, Klicky, Tap) cannot
+  show it, because the play is taken up before the probe switches; on such a
+  printer the card says so and offers no test. Nothing is changed or saved:
+  Klipper has no setting for Z backlash. (Beacon's own console command
+  `BEACON_ESTIMATE_BACKLASH` measures the same thing; the card shows every
+  single reading, takes a steady drift out and keeps the results.)
+  * `MOTIONCAL_TEST_Z_BACKLASH CONFIRM=1`
+
+## Changes in 0.43.0
+
+* **The belt report opens by itself when a belt test is over**, in a box over
+  the page, whatever tab is open. Close or Escape dismisses it. It opens once
+  per run. After **Everything** it opens when the offer to save the input
+  shaper has been closed.
+
 # MotionCal 0.42.5
 
 ## Changes in 0.42.5

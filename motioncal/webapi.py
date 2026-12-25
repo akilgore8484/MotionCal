@@ -28,14 +28,16 @@ import time
 from . import installrev, rundata, runs
 
 LOG_LINES = 80
-SAFE = re.compile(r"^[A-Za-z0-9_.,\-]{1,64}$")
+# \Z, not $: "$" also matches before a newline at the end, and a value goes
+# into a G-code line
+SAFE = re.compile(r"^[A-Za-z0-9_.,\-]{1,64}\Z")
 # Sensor names are printer.cfg section names and can hold one space
 # ("adxl345 hotend", "lis2dw bed"); several are listed with commas.
 CHIP_SAFE = re.compile(r"^[A-Za-z0-9_.\-]+( [A-Za-z0-9_.\-]+)?"
-                       r"(,[A-Za-z0-9_.\-]+( [A-Za-z0-9_.\-]+)?)*$")
-SAFE_LONG = re.compile(r"^[A-Za-z0-9_.,:;\-]{1,200}$")
+                       r"(,[A-Za-z0-9_.\-]+( [A-Za-z0-9_.\-]+)?)*\Z")
+SAFE_LONG = re.compile(r"^[A-Za-z0-9_.,:;\-]{1,200}\Z")
 LONG_ARGS = ("SHAPERS", "CANDIDATES", "SPEEDS", "STEPPER")
-HARMONICS_OK = re.compile(r"^(1[0-6]|[1-9])(,(1[0-6]|[1-9])){0,7}$")
+HARMONICS_OK = re.compile(r"^(1[0-6]|[1-9])(,(1[0-6]|[1-9])){0,7}\Z")
 CHIP_ARGS = ("CHIP", "PHASE_CHIP")
 CHIP_SETTINGS = ("chip", "phase_chip", "verify_chip")
 
@@ -51,7 +53,7 @@ def safe_value(key, value):
     return bool(SAFE.match(value))
 
 
-MOTOR_SAFE = re.compile(r"^[A-Za-z0-9_.\-()]{1,64}$")
+MOTOR_SAFE = re.compile(r"^[A-Za-z0-9_.\-()]{1,64}\Z")
 
 
 def quoted(key, value):
@@ -132,7 +134,11 @@ COMMANDS = {
                          ("STEPPER", "ROUNDS", "RPM", "TAG", "CHIP") + POINT_ARGS, True),
     "stealth_apply": ("MOTIONCAL_STEALTH_APPLY",
                       ("STEPPER", "PWM_OFS", "PWM_GRAD", "SAVE", "QUEUE", "REQ"), False),
+    # Mechanics tab (0.43.0): the rail drag map (motioncal/mech/drag.py)
+    "test_drag": ("MOTIONCAL_TEST_DRAG", ("AXIS", "SPEED", "PASSES", "TAG"), True),
     # sensorless homing tuning (0.40.0, motioncal/exp_homing.py)
+    # Mechanics tab (0.43.0): the lost-steps check
+    "step_check": ("MOTIONCAL_STEP_CHECK", ("TOLERANCE", "Z_HOP", "TAG"), True),
     "tune_homing": ("MOTIONCAL_TUNE_HOMING",
                     ("AXIS", "REPEATS", "PARK", "DIST", "START", "SPEED",
                      "ACCEL", "CURRENT",
@@ -141,6 +147,9 @@ COMMANDS = {
     # command refuses when the axis homes at another speed now
     "homing_apply": ("MOTIONCAL_HOMING_APPLY",
                      ("AXIS", "VALUE", "TESTED_AT", "SAVE", "QUEUE", "REQ"), False),
+    # Mechanics tab, Z backlash (0.43.0, motioncal/mech/zlash.py)
+    "test_z_backlash": ("MOTIONCAL_TEST_Z_BACKLASH",
+                        ("X", "Y", "REPEATS", "STEP", "TAG"), True),
     # extruder tests (0.40.1, motioncal/exp_extruder.py): the motor alone,
     # cold and without filament; NO_FILAMENT=1 is only sent when the user
     # ticked "The filament is out of the extruder"
@@ -160,6 +169,15 @@ COMMANDS = {
     "discard_pending": ("MOTIONCAL_DISCARD_PENDING", (), False),
     # the note about a line MotionCal wrote into an included file and that is gone (0.40.1)
     "includes_seen": ("MOTIONCAL_INCLUDES_SEEN", (), False),
+    # skew and size from one printed square (0.43.0, motioncal/mech/square.py):
+    # nothing here moves the printer; the print file is started by the user
+    "square_file": ("MOTIONCAL_SQUARE_FILE",
+                    ("SIZE", "MATERIAL", "NOZZLE_TEMP", "BED_TEMP", "CHAMBER_TEMP",
+                     "FAN", "CONFIRMED", "CHECK", "REQ"), False),
+    "square_measure": ("MOTIONCAL_SQUARE_MEASURE",
+                       ("AC", "BD", "AD", "OX", "IX", "OY", "IY", "REQ"), False),
+    "square_apply": ("MOTIONCAL_SQUARE_APPLY",
+                     ("ID", "PROFILE", "SAVE", "QUEUE", "REQ"), False),
 }
 DEFAULT_SETTINGS = {
     "chip": "", "vib_max_speed": 300, "vib_speed_step": 10, "vib_angles": 0,
@@ -238,6 +256,8 @@ class WebAPI:
                                  getattr(self, "_ep_" + name))
         wh.register_endpoint("motioncal/stealth_info", self._ep_stealth_info)
         wh.register_endpoint("motioncal/homing_info", self._ep_homing_info)
+        wh.register_endpoint("motioncal/mech_info", self._ep_mech_info)
+        wh.register_endpoint("motioncal/square_lines", self._ep_square_lines)
         wh.register_endpoint("motioncal/extruder_info", self._ep_extruder_info)
         wh.register_endpoint("motioncal/tower_info", self._ep_tower_info)
         wh.register_endpoint("motioncal/driver_report", self._ep_driver_report)
@@ -563,6 +583,25 @@ class WebAPI:
             web_request.send(_plain(self.ml.stealth_info()))
         except ValueError as e:
             raise web_request.error(str(e))
+
+    def _ep_mech_info(self, web_request):
+        """Mechanics tab (0.43.0): what each of its checks can do here."""
+        try:
+            web_request.send(_plain(self.ml.mech_info()))
+        except Exception as e:
+            raise web_request.error("%s" % (e,))
+
+    def _ep_square_lines(self, web_request):
+        """Skew and size square (0.43.0): the start and end lines typed in its
+        dialog, checked and stored where the shaper tower's setup keeps them
+        (motioncal/mech/square.py store_lines). G-code text does not fit a
+        command's parameters, hence an endpoint of its own."""
+        try:
+            from .mech import square
+            web_request.send(_plain(square.store_lines(
+                self.ml, web_request.get_dict("lines", None))))
+        except Exception as e:
+            raise web_request.error("%s" % (e,))
 
     def _ep_homing_info(self, web_request):
         """Sensorless homing tuning: which axes it can serve, and why not."""

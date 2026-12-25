@@ -1,0 +1,1298 @@
+# MotionCal - Mechanics tab: rail drag map
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+"""Rail drag map (0.43.0): how hard each motor works along the travel of X
+and of Y.
+
+How it measures. For each axis the toolhead is moved at one constant speed
+across nearly the whole travel, there and back, several times, with the other
+axis in the middle. While it moves, the load value of every motor that turns
+is read from its Trinamic driver many times a second, and each reading is
+stored with the time of the read. When the stroke is over, each reading gets
+the position the toolhead had at that time, from Klipper's own record of the
+move. Only the constant-speed part of each stroke is used.
+
+The load value is the driver's StallGuard reading:
+
+  TMC2209 / TMC2226   SG_RESULT. The driver gives it in StealthChop only, so
+                      a motor that runs SpreadCycle is switched to StealthChop
+                      for the measurement and back afterwards.
+  TMC2130, TMC5160,   sg_result in DRV_STATUS (StallGuard2). SpreadCycle
+  TMC2160             only, so a motor in StealthChop is switched to
+                      SpreadCycle for the measurement and back afterwards.
+  TMC2240             both exist: SG4_RESULT in StealthChop, sg_result in
+                      SpreadCycle. The one for the mode the motor is in at
+                      the test speed is read; nothing is switched.
+  TMC2208 / 2224 / 2225 and motors without a Trinamic section: no reading.
+
+A higher load gives a LOWER StallGuard number. The result therefore shows
+"load" so that up means harder: load = (median - reading) / median * 100,
+with the median of that motor's readings over the whole axis. It is the
+driver's own number, relative to the axis's usual value, not a force.
+
+CoolStep would change the motor current during the move and with it the
+reading, so it is switched off (semin 0) for the measurement and back on.
+
+Every driver value the test can change for its own run, all put back in a
+`finally` (also when the test fails or is stopped), in reverse order:
+
+  en_spreadcycle / en_pwm_mode   the mode, where the reading needs the other
+  tpwmthrs                       TMC2209: 0, so StealthChop holds at the test speed
+  semin                          0: CoolStep off
+  tcoolthrs                      StallGuard2 drivers with 0 there: opened, as
+                                 Klipper does for a sensorless homing move
+  sgt                            StallGuard2 drivers: shifted when the reading
+                                 sits at an end of its scale (AUTO_SGT)
+
+A motor switched to StealthChop has never tuned itself in that mode on this
+printer. The datasheets' automatic tuning (see exp_stealth.py) wants a
+standstill at run current of 130 ms on the internal clock (AT#1) and then a
+move at 60-300 RPM (AT#2, up to about 400 full steps). So after the switch
+the motors stand for exp_stealth.at1_hold(), make a short slow move that
+brings the driver to run current, stand again, and stand once more after
+each warm-up stroke; the warm-up strokes themselves run at the test speed
+(1.5 turns per second = 90 RPM by default) with a moderate acceleration.
+
+The limits used in the verdict (LIMITS below) are rules of thumb of
+MotionCal's own, and the texts say so.
+
+See motioncal/mech/__init__.py for the outside every module of the Mechanics
+tab has.
+"""
+import json
+import logging
+import math
+import os
+
+from . import MechError
+
+LABEL = ""
+RAW_FILE = "drag.json"
+
+MARGIN = 10.0           # mm kept free at each end of travel (as exp_stealth)
+DEFAULT_REV_S = 1.5     # default speed: this many motor turns per second
+GOOD_REV_S = 1.0        # below this the reading says little (rule of thumb)
+MIN_SPEED = 5.0         # mm/s: nothing slower is attempted
+ACCEL = 1000.0          # mm/s^2 for the strokes (or max_accel if lower): gentle,
+                        # as exp_stealth's own moves in StealthChop
+NUDGE_MM = 2.0          # the short move that brings a driver to run current
+NUDGE_SPEED = 5.0       # mm/s
+PERIOD = 0.025          # s between two rounds of readings
+SETTLE_S = 0.10         # s of constant speed left out at the start of a stroke
+SETTLE_MM = 2.0
+MIN_TRAVEL = 40.0       # mm of constant speed needed for a map
+MAX_PASSES = 8
+MODE_HOLD = 0.4         # s the motors stand after a mode switch, at least
+TPWMTHRS_MAX = 0xfffff
+TCOOL_OPEN = 0xfffff
+# StallGuard2 only: where the zero of the reading lies is set by the driver's
+# SGT. When the reading sits at an end of its scale during the warm-up, SGT
+# is shifted for the measurement (and put back), so that there is something
+# to read. AUTO_SGT = False leaves SGT alone.
+AUTO_SGT = True
+SGT_RANGE = (-64, 63)
+SGT_TRIES = 6           # changes of SGT per axis at most
+SG_LOW = 40             # a median reading below this is too close to zero
+SG_HIGH = 980           # ... above this too close to the top (of 1023)
+
+# rules of thumb (all in % of the axis's median reading)
+LIMITS = {
+    "rise": 8.0,        # a feature must stand out by at least this much
+    "noise": 4.0,       # ... and by this many times the scatter between passes
+    "scatter": 10.0,    # more scatter between passes than this: no verdict
+    "directions": 12.0,  # the two directions must differ by at least this much
+    "min_median": 10,   # counts: a median reading below this is too low to map
+    "pinned": 0.3,      # share of readings at the end of the scale
+    "wide": 0.4,        # a "spot" wider than this share of the travel is a region
+}
+
+# what is read per driver type: (register, field, top of the scale)
+SG4_2209 = ("SG_RESULT", "sg_result", 510)
+SG4_2240 = ("SG4_RESULT", "sg4_result", 1023)
+SG2 = ("DRV_STATUS", "sg_result", 1023)
+READ = {
+    "tmc2209": {"stealth": SG4_2209, "spread": None},
+    "tmc2130": {"stealth": None, "spread": SG2},
+    "tmc5160": {"stealth": None, "spread": SG2},
+    "tmc2240": {"stealth": SG4_2240, "spread": SG2},
+}
+NO_READING = {
+    "tmc2208": "the TMC2208, TMC2224 and TMC2225 have no load reading "
+               "(no StallGuard)",
+    "tmc2660": "the TMC2660 reports its load reading in a different way that "
+               "MotionCal does not read",
+    "tmc5262": "MotionCal does not read the load value of the TMC5262",
+}
+CHECK = {
+    "tight": ["Move the toolhead by hand through that place with the motors off "
+              "(M84) and feel for a rough or stiff spot.",
+              "Look at the rail there: dirt, a dent, a dry or damaged carriage, "
+              "a rail screw that sits proud.",
+              "Check that the rail is straight and, where two rails carry one "
+              "axis, that they are parallel: loosen, move the axis end to end, "
+              "tighten again.",
+              "Look for a belt that rubs a pulley flange or a printed part at "
+              "that position, and for debris in the belt path."],
+    "one_way": ["Look for something that pushes or pulls one way at that place: "
+                "the cable chain or wiring loom, the filament tube, a wire tie.",
+                "Look for a belt that climbs a pulley flange in that direction."],
+    "rises": ["Two rails that are not parallel bind more and more toward one "
+              "end: loosen one rail's screws, move the axis end to end, tighten "
+              "again.",
+              "Look at the cable chain and the filament tube: do they pull "
+              "harder toward that end?",
+              "Check the belt path at that end: an idler that is out of line "
+              "makes the belt rub there."],
+    "directions": ["A small difference between the two directions is normal. "
+                   "A large one fits something that pushes one way: the cable "
+                   "chain, the wiring, a printer that does not stand level.",
+                   "Look for a belt that rides against a flange in one "
+                   "direction only."],
+    "unsure": ["Run the test again once the printer has warmed up, with "
+               "nothing touching the toolhead.",
+               "Try a higher speed: the reading is steadier when the motor "
+               "turns faster.",
+               "Add passes (PASSES=5), so that more readings stand behind "
+               "each point."],
+    "even": ["Nothing to do. Keep this run: a later run made the same way "
+             "(same speed, same current, printer about as warm) shows whether "
+             "something changed."],
+}
+
+
+# ------------------------------------------------------------------ pure parts
+def prefix(section):
+    return str(section or "").split()[0].lower() if section else ""
+
+
+def threshold_speed(tstep, f_clk, step_dist, mres):
+    """The motor speed (mm/s of its own travel) that belongs to a driver
+    speed threshold (TPWMTHRS, THIGH): the reverse of how Klipper turns a
+    speed into such a value. inf for 0 (no threshold)."""
+    if not tstep:
+        return float("inf")
+    return float(f_clk or 12e6) * float(step_dist) / (1 << int(mres or 0)) / float(tstep)
+
+
+def motor_plan(section, f, f_clk, step_dist, v_motor):
+    """What to read from one motor's driver at this motor speed, and what
+    has to change in the driver for the measurement.
+
+    f: register field -> value as Klipper holds them. Returns {"ok", "why",
+    "driver", "mode_now", "source", "reg", "field", "top", "changes" [[field,
+    value for the test], ...], "switch", "coolstep_off", "notes"}."""
+    p = prefix(section)
+    out = {"ok": False, "why": "", "driver": p or None, "mode_now": None,
+           "source": None, "reg": None, "field": None, "top": None,
+           "changes": [], "switch": "", "coolstep_off": False, "notes": []}
+    if not p:
+        out["why"] = ("no Trinamic driver section for this motor, so there is "
+                      "no load reading")
+        return out
+    if p in NO_READING:
+        out["why"] = NO_READING[p]
+        return out
+    if p not in READ:
+        out["why"] = "MotionCal does not read the load value of a %s driver" % p
+        return out
+    spec = READ[p]
+    if "en_spreadcycle" in f:
+        stealth_on = not f.get("en_spreadcycle")
+    elif "en_pwm_mode" in f:
+        stealth_on = bool(f.get("en_pwm_mode"))
+    else:
+        out["why"] = "Klipper's %s section has no StealthChop switch to read" % p
+        return out
+    thr = int(f.get("tpwmthrs", 0) or 0)
+    v_thr = threshold_speed(thr, f_clk, step_dist, f.get("mres", 0))
+    stealth_now = bool(stealth_on and thr < TPWMTHRS_MAX and v_motor < v_thr)
+    out["mode_now"] = "StealthChop" if stealth_now else "SpreadCycle"
+    if spec["stealth"] and spec["spread"]:
+        use = "stealth" if stealth_now else "spread"
+        if stealth_on and thr and thr < TPWMTHRS_MAX and 0.8 * v_thr < v_motor < 1.25 * v_thr:
+            out["notes"].append(
+                "the test speed is close to the speed at which this driver "
+                "changes between StealthChop and SpreadCycle (%.0f mm/s); a "
+                "speed well away from it gives a steadier reading" % v_thr)
+    elif spec["stealth"]:
+        use = "stealth"
+        if not stealth_on:
+            out["changes"].append(["en_spreadcycle", 0])
+        if thr and v_motor > 0.8 * v_thr:
+            out["changes"].append(["tpwmthrs", 0])
+        if not stealth_now:
+            out["switch"] = ("switched to StealthChop for the measurement and "
+                             "back afterwards (this driver gives its load "
+                             "reading only in StealthChop)")
+    else:
+        use = "spread"
+        if stealth_on and thr < TPWMTHRS_MAX and v_motor < 1.25 * v_thr:
+            out["changes"].append(["en_pwm_mode", 0])
+            out["switch"] = ("switched to SpreadCycle for the measurement and "
+                             "back afterwards (this driver gives its load "
+                             "reading only in SpreadCycle)")
+    reg, field, top = spec[use]
+    if reg == "DRV_STATUS":
+        thigh = int(f.get("thigh", 0) or 0)
+        if thigh and v_motor > threshold_speed(thigh, f_clk, step_dist, f.get("mres", 0)):
+            out["why"] = ("at this speed the motor turns above the driver's "
+                          "high-speed threshold (THIGH), where it gives no load "
+                          "reading; use a lower speed")
+            return out
+        if "tcoolthrs" in f and not int(f.get("tcoolthrs") or 0):
+            out["changes"].append(["tcoolthrs", TCOOL_OPEN])
+    if int(f.get("semin", 0) or 0):
+        out["changes"].append(["semin", 0])
+        out["coolstep_off"] = True
+        out["notes"].append("CoolStep is set for this motor; it is switched off "
+                            "for the measurement and back on afterwards, because "
+                            "it changes the motor current while the motor turns")
+    out.update(ok=True, source="StealthChop" if use == "stealth" else "SpreadCycle",
+               reg=reg, field=field, top=top)
+    return out
+
+
+def sgt_step(raw, v, sgt, top=1023):
+    """StallGuard2 only. From the readings of one warm-up stroke: the SGT to
+    try next, or None when the reading is in range (or SGT is at its end).
+    A higher SGT lifts the reading. Steps of 4 while the reading is right at
+    an end of its scale, of 2 when it is only close to it."""
+    vmax = max(v) if v else 0.
+    vals = [r for r, vv in zip(raw, v) if vv >= 0.995 * vmax and vmax > 0]
+    if len(vals) < 8:
+        return None
+    med = _median(vals)
+    if med <= 0:
+        step = 4
+    elif med < SG_LOW:
+        step = 2
+    elif med >= top:
+        step = -4
+    elif med > SG_HIGH:
+        step = -2
+    else:
+        return None
+    new = max(SGT_RANGE[0], min(SGT_RANGE[1], int(sgt) + step))
+    return None if new == int(sgt) else new
+
+
+def sgt_note(name, was, used):
+    return ("%s: SGT was set from %d to %d for the measurement and put back "
+            "afterwards, because with the printer's own setting the reading sat "
+            "at the %s of its scale. Compare this run only with runs that used "
+            "the same SGT" % (name, was, used, "bottom" if used > was else "top"))
+
+
+def default_speed(motors, vmax):
+    """motors: [(rev_mm, share)] with share = motor mm per toolhead mm.
+    The speed at which the slowest-turning motor makes DEFAULT_REV_S turns
+    per second, held below max_velocity."""
+    need = [DEFAULT_REV_S * rev / share for rev, share in motors if rev and share]
+    v = max(need) if need else 60.0
+    return max(MIN_SPEED, min(float(vmax), v))
+
+
+def _median(vals):
+    s = sorted(vals)
+    n = len(s)
+    if not n:
+        return None
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
+
+
+def _theil_sen(x, y):
+    """The median of the slopes between every two points: a straight-line
+    trend that one tight spot does not pull up."""
+    import numpy as np
+    ok = np.isfinite(y)
+    xs, ys = x[ok], y[ok]
+    if len(xs) < 4:
+        return 0.0
+    sl = [(ys[j] - ys[i]) / (xs[j] - xs[i])
+          for i in range(len(xs)) for j in range(i + 1, len(xs))]
+    return float(np.median(sl))
+
+
+def _groups(flags):
+    """Runs of True in a list, as (first, last) index pairs."""
+    out, start = [], None
+    for i, f in enumerate(list(flags) + [False]):
+        if f and start is None:
+            start = i
+        elif not f and start is not None:
+            out.append((start, i - 1))
+            start = None
+    return out
+
+
+def _fmt_mm(v):
+    return "%.0f" % v
+
+
+def analyze_axis(axis, rec):
+    """The result for one axis from its stored readings.
+
+    rec: {"lo", "hi", "speed", "passes", "motors": {name: {"driver",
+    "source", "top", "stroke" [...], "pos" [...], "v" [...], "raw" [...],
+    "failed"}}}. stroke: 0, 1, 2, ...; even strokes run toward the high end
+    of the axis ("fwd"), odd ones back."""
+    import numpy as np
+    A = axis.upper()
+    out = {"axis": axis, "status": "no_data", "verdict": "none", "headline": "",
+           "text": [], "findings": [], "check": [], "scatter": None,
+           "threshold": None, "bins": [], "load": {}, "motors": {},
+           "speed": rec.get("speed"), "range": [rec.get("lo"), rec.get("hi")],
+           "passes": 0, "notes": list(rec.get("notes") or []), "label": LABEL}
+    lo, hi = float(rec["lo"]), float(rec["hi"])
+    usable = {}
+    top_v = 0.0
+    for name, m in sorted((rec.get("motors") or {}).items()):
+        v = np.asarray(m.get("v") or [], dtype=float)
+        if len(v):
+            top_v = max(top_v, float(np.max(v)))
+    trim = max(SETTLE_MM, SETTLE_S * (top_v or float(rec.get("speed") or 0.)))
+    asked = float(rec.get("speed") or 0.)
+    if top_v and asked and top_v < 0.98 * asked:
+        # (a limit of the printer's own, for example a per-axis speed limit)
+        out["speed"] = round(top_v, 2)
+        out["notes"].append("the printer held the speed at %.0f mm/s (%.0f mm/s "
+                            "was asked for)" % (top_v, asked))
+    strokes_seen = 0
+    for name, m in sorted((rec.get("motors") or {}).items()):
+        mo = out["motors"][name] = {
+            "driver": m.get("driver"), "source": m.get("source"),
+            "reading": m.get("reading"), "switch": m.get("switch") or "",
+            "samples": 0, "failed": int(m.get("failed") or 0), "ok": False,
+            "why": "", "median_raw": None, "min_raw": None, "max_raw": None,
+            "sgt": m.get("sgt_used"), "sgt_was": m.get("sgt_was")}
+        raw = np.asarray(m.get("raw") or [], dtype=float)
+        pos = np.asarray(m.get("pos") or [], dtype=float)
+        v = np.asarray(m.get("v") or [], dtype=float)
+        st = np.asarray(m.get("stroke") or [], dtype=int)
+        if not len(raw):
+            mo["why"] = m.get("why") or "the driver gave no reading during the move"
+            continue
+        # the constant-speed part, without its first and last moments
+        keep = (v >= 0.995 * top_v) & (pos >= lo + trim) & (pos <= hi - trim)
+        raw, pos, st = raw[keep], pos[keep], st[keep]
+        n = len(raw)
+        mo["samples"] = int(n)
+        n_strokes = len(set(st.tolist()))
+        strokes_seen = max(strokes_seen, n_strokes)
+        if n < 8 * max(1, n_strokes):
+            mo["why"] = ("too few readings at constant speed (%d): the travel "
+                         "is short for this speed, or the driver answers slowly"
+                         % n)
+            continue
+        med = float(np.median(raw))
+        mo.update(median_raw=med, min_raw=float(np.min(raw)), max_raw=float(np.max(raw)))
+        top = float(m.get("top") or 1023)
+        if float(np.min(raw)) == float(np.max(raw)):
+            mo["why"] = ("the reading did not change during the move (always "
+                         "%d): the driver does not report a load here" % med)
+            continue
+        if float(np.mean(raw <= 0)) > LIMITS["pinned"]:
+            mo["why"] = ("the reading sits at zero for much of the travel, so "
+                         "a rise in load cannot show. A higher speed usually "
+                         "lifts the reading")
+            continue
+        peak = float(np.max(raw))
+        # at the top: at the end of the scale, or stuck at one highest value
+        if float(np.mean(raw >= top)) > LIMITS["pinned"] or (
+                peak >= 500 and float(np.mean(raw == peak)) > 0.5):
+            mo["why"] = ("the reading sits at the top of its scale for much of "
+                         "the travel, so a rise in load would not show. A "
+                         "lower speed usually lowers the reading")
+            continue
+        if med < LIMITS["min_median"]:
+            mo["why"] = ("the reading is close to zero (median %d), too low to "
+                         "tell places apart. A higher speed usually lifts the "
+                         "reading" % med)
+            continue
+        mo["ok"] = True
+        usable[name] = {"load": (med - raw) / med * 100.0, "raw": raw, "pos": pos,
+                        "st": st}
+    if not usable:
+        by = {}
+        for n, m in sorted(out["motors"].items()):
+            if m["why"]:
+                by.setdefault(m["why"], []).append(n)
+        why = "; ".join("%s: %s" % (" and ".join(ns), w) for w, ns in by.items()) \
+            or "nothing was recorded"
+        out["headline"] = "no map"
+        out["text"] = ["No drag map for %s: %s." % (A, why.rstrip("."))]
+        return out
+    passes = max(1, (strokes_seen + 1) // 2)
+    out["passes"] = passes
+    span = (hi - lo) - 2 * trim
+    per_stroke = min(len(u["raw"]) for u in usable.values()) / float(max(1, strokes_seen))
+    nb = int(max(6, min(40, round(span / 10.0))))
+    nb = int(max(4, min(nb, per_stroke // 3)))
+    edges = np.linspace(lo + trim, hi - trim, nb + 1)
+    centers = (edges[:-1] + edges[1:]) / 2.0
+    out["bins"] = [round(float(c), 1) for c in centers]
+    dirs = ("fwd", "back")
+    # per motor: [direction][pass][bin] median load and raw reading
+    per = {}
+    for name, u in usable.items():
+        idx = np.clip(np.digitize(u["pos"], edges) - 1, 0, nb - 1)
+        L = np.full((2, passes, nb), np.nan)
+        R = np.full((2, passes, nb), np.nan)
+        for d in (0, 1):
+            for p in range(passes):
+                sel = (u["st"] == 2 * p + d)
+                if not np.any(sel):
+                    continue
+                for b in range(nb):
+                    s2 = sel & (idx == b)
+                    if np.any(s2):
+                        L[d, p, b] = np.median(u["load"][s2])
+                        R[d, p, b] = np.median(u["raw"][s2])
+        per[name] = (L, R)
+        with np.errstate(all="ignore"):
+            import warnings
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                out["motors"][name]["load"] = {
+                    dn: _list(np.nanmedian(L[d], axis=0)) for d, dn in enumerate(dirs)}
+                out["motors"][name]["raw"] = {
+                    dn: _list(np.nanmedian(R[d], axis=0), 0) for d, dn in enumerate(dirs)}
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        C = np.mean(np.array([per[n][0] for n in sorted(per)]), axis=0)  # [dir][pass][bin]
+        line = np.nanmedian(C, axis=1)                                    # [dir][bin]
+        if passes >= 2:
+            half = (np.nanmax(C, axis=1) - np.nanmin(C, axis=1)) / 2.0
+            cnt = np.sum(np.isfinite(C), axis=1)
+            half = half[cnt >= 2]
+            scatter = float(np.median(half)) if half.size else None
+        else:
+            scatter = None
+    out["load"] = {dn: _list(line[d]) for d, dn in enumerate(dirs)}
+    out["scatter"] = None if scatter is None else round(scatter, 2)
+    thr = max(LIMITS["rise"], LIMITS["noise"] * (scatter or 0.0))
+    if scatter is None:
+        thr = max(thr, 1.5 * LIMITS["rise"])
+    out["threshold"] = round(thr, 1)
+    out["status"] = "ok"
+    names = sorted(usable)
+    left = [n for n in sorted(out["motors"]) if n not in usable]
+    for n in left:
+        out["notes"].append("%s is left out: %s" % (n, out["motors"][n]["why"]))
+    sc_text = ("scatter %.0f %%" % scatter) if scatter is not None else "one pass"
+    have = [int(np.sum(np.isfinite(line[d]))) for d in (0, 1)]
+    if min(have) < max(2, nb // 2):
+        # (a test that was stopped during its first pass)
+        out.update(status="unsure", verdict="no_verdict", headline="no verdict (not finished)")
+        out["text"] = [
+            "The test ended before %s was measured in both directions, so there "
+            "is no verdict. The chart shows what was read." % A]
+        return out
+    if scatter is not None and scatter > LIMITS["scatter"]:
+        out.update(status="unsure", verdict="no_verdict",
+                   headline="no verdict (%s)" % sc_text)
+        out["text"] = [
+            "The passes do not agree with each other: the same place read "
+            "about %.0f %% differently from one pass to the next (more than "
+            "the %.0f %% MotionCal accepts, a rule of thumb). So there is no "
+            "verdict for %s." % (scatter, LIMITS["scatter"], A)]
+        out["check"] = list(CHECK["unsure"])
+        return out
+    # the trend along the travel, and what stands out from it
+    both = np.nanmean(line, axis=0)
+    width = float(centers[-1] - centers[0]) or 1.0
+    slope = _theil_sen(centers, both)
+    rise = slope * width
+    rise_d = [_theil_sen(centers, line[d]) * width for d in (0, 1)]
+    trend = abs(rise) >= thr and all(
+        r * rise > 0 and abs(r) >= thr / 2.0 for r in rise_d)
+    base = np.zeros((2, nb))
+    for d in (0, 1):
+        med_d = float(np.nanmedian(line[d])) if np.any(np.isfinite(line[d])) else 0.0
+        if trend:
+            base[d] = med_d + slope * (centers - float(np.median(centers)))
+        else:
+            base[d] = med_d
+    resid = line - base                                    # [dir][bin]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        every = np.nanmin(C - base[:, None, :], axis=1)    # the weakest pass
+    every = np.where(np.isfinite(every), every, -1e9)
+    r_ok = np.where(np.isfinite(resid), resid, -1e9)
+    two = (r_ok[0] >= thr) & (r_ok[1] >= thr) & (every[0] >= thr / 2) & (every[1] >= thr / 2)
+    findings = []
+    for a, b in _groups(two):
+        seg = np.nanmean(resid[:, a:b + 1], axis=0)
+        w = np.clip(seg, 0, None)
+        at = float(np.sum(w * centers[a:b + 1]) / np.sum(w)) if np.sum(w) > 0 else float(
+            np.mean(centers[a:b + 1]))
+        f = {"kind": "tight", "at": round(at, 1), "from": round(float(edges[a]), 1),
+             "to": round(float(edges[b + 1]), 1), "rise": round(float(np.max(seg)), 1),
+             "wide": bool((edges[b + 1] - edges[a]) > LIMITS["wide"] * (hi - lo))}
+        if len(names) > 1:
+            shares = {}
+            for n in names:
+                ln = np.array([out["motors"][n]["load"][dn] for dn in dirs], dtype=float)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    own = ln - np.nanmedian(ln, axis=1)[:, None]
+                    shares[n] = float(np.nanmean(own[:, a:b + 1]))
+            f["motors"] = {n: round(v, 1) for n, v in shares.items()}
+            hi_n = max(shares, key=lambda n: shares[n])
+            if all(shares[n] < 0.3 * shares[hi_n] for n in names if n != hi_n):
+                f["mainly"] = hi_n
+        findings.append(f)
+    for d, dn in enumerate(dirs):
+        one = (r_ok[d] >= thr) & (every[d] >= thr / 2) & ~two & (r_ok[1 - d] < thr / 2)
+        for a, b in _groups(one):
+            seg = resid[d, a:b + 1]
+            findings.append({
+                "kind": "one_way", "dir": dn,
+                "at": round(float(centers[a:b + 1][int(np.nanargmax(seg))]), 1),
+                "from": round(float(edges[a]), 1), "to": round(float(edges[b + 1]), 1),
+                "rise": round(float(np.nanmax(seg)), 1)})
+    if trend:
+        findings.append({"kind": "rises", "toward": "max" if rise > 0 else "min",
+                         "rise": round(abs(rise), 1),
+                         "from": round(float(centers[0]), 1),
+                         "to": round(float(centers[-1]), 1)})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        diff = float(np.nanmedian(line[0] - line[1]))
+    if math.isfinite(diff) and abs(diff) >= max(thr, LIMITS["directions"]):
+        findings.append({"kind": "directions", "harder": "fwd" if diff > 0 else "back",
+                         "diff": round(abs(diff), 1)})
+    out["findings"] = findings
+    seen = ("in all %d passes" % passes) if passes > 1 else "in the one pass made"
+    text, check = [], []
+
+    def sure(v):
+        return ("" if v >= 2 * thr else " This is only just above the limit of "
+                "%.0f %%: run the test again to see whether it comes back." % thr)
+
+    def add_check(kind):
+        for c in CHECK[kind]:
+            if c not in check:
+                check.append(c)
+    tight = [f for f in findings if f["kind"] == "tight"]
+    for f in tight:
+        if f["wide"]:
+            s = ("Between %s = %s and %s mm the load is about %.0f %% above the "
+                 "rest of the travel, %s and in both directions."
+                 % (A, _fmt_mm(f["from"]), _fmt_mm(f["to"]), f["rise"], seen))
+        else:
+            s = ("A tight spot at about %s = %s mm (from %s to %s mm): the load "
+                 "is about %.0f %% above the rest of the travel there, %s and in "
+                 "both directions." % (A, _fmt_mm(f["at"]), _fmt_mm(f["from"]),
+                                       _fmt_mm(f["to"]), f["rise"], seen))
+        if f.get("mainly"):
+            s += (" It shows mainly on %s: look at that motor's belt path "
+                  "first (idlers, pulley, the belt itself)." % f["mainly"])
+        text.append(s + sure(f["rise"]))
+        add_check("tight")
+    for f in [f for f in findings if f["kind"] == "one_way"]:
+        text.append(
+            "At about %s = %s mm the load is about %.0f %% higher only while "
+            "moving toward %s%s, %s. Something that pushes one way fits that "
+            "better than the rail itself.%s"
+            % (A, _fmt_mm(f["at"]), f["rise"], "+" if f["dir"] == "fwd" else "-", A,
+               seen, sure(f["rise"])))
+        add_check("one_way")
+    for f in [f for f in findings if f["kind"] == "rises"]:
+        end = "high" if f["toward"] == "max" else "low"
+        text.append(
+            "The load rises toward the %s end of %s: about %.0f %% more at %s = "
+            "%s mm than at %s mm, in both directions.%s"
+            % (end, A, f["rise"], A,
+               _fmt_mm(f["to"] if f["toward"] == "max" else f["from"]),
+               _fmt_mm(f["from"] if f["toward"] == "max" else f["to"]),
+               sure(f["rise"])))
+        add_check("rises")
+    for f in [f for f in findings if f["kind"] == "directions"]:
+        text.append(
+            "The two directions differ: moving toward %s%s takes about %.0f %% "
+            "more than moving back, over the whole travel. A driver's reading "
+            "can also differ a little between a motor's two turning directions "
+            "for electrical reasons, so take this as a hint to look, not as a "
+            "fault found." % ("+" if f["harder"] == "fwd" else "-", A, f["diff"]))
+        add_check("directions")
+    if tight:
+        f = max(tight, key=lambda t: t["rise"])
+        out["verdict"] = "tight_spot"
+        head = ("higher between %s and %s mm" % (_fmt_mm(f["from"]), _fmt_mm(f["to"]))
+                if f["wide"] else "a tight spot at about %s = %s mm" % (A, _fmt_mm(f["at"])))
+        if len(tight) > 1:
+            head += " and %d more" % (len(tight) - 1)
+    elif any(f["kind"] == "rises" for f in findings):
+        f = [f for f in findings if f["kind"] == "rises"][0]
+        out["verdict"] = "rises"
+        head = "rises toward the %s end" % ("high" if f["toward"] == "max" else "low")
+    elif any(f["kind"] == "one_way" for f in findings):
+        f = [f for f in findings if f["kind"] == "one_way"][0]
+        out["verdict"] = "one_way"
+        head = "higher in one direction at about %s = %s mm" % (A, _fmt_mm(f["at"]))
+    elif any(f["kind"] == "directions" for f in findings):
+        out["verdict"] = "directions_differ"
+        head = "the two directions differ"
+    else:
+        out["verdict"] = "even"
+        head = "even"
+        text.append(
+            "The load is even along %s: no part of the travel stands out by "
+            "%.0f %% of the usual reading or more (MotionCal's limit for this "
+            "run, a rule of thumb)%s." % (
+                A, thr, "" if scatter is None else
+                ", and the passes agree to about %.0f %%" % scatter))
+        add_check("even")
+    if scatter is None:
+        text.append("Only one pass was made, so there is nothing to compare it "
+                    "with: take this as a first look, and use 3 passes for a "
+                    "result to rely on.")
+    out["headline"] = "%s (%s)" % (head, sc_text)
+    out["text"] = text
+    out["check"] = check
+    return out
+
+
+def _list(arr, digits=2):
+    return [None if not math.isfinite(float(v)) else
+            (int(round(float(v))) if digits == 0 else round(float(v), digits))
+            for v in arr]
+
+
+def _raw_path(run_dir):
+    return os.path.join(run_dir, "raw", RAW_FILE)
+
+
+def analyze(run_dir, meta):
+    """The result for results.json (experimental -> drag)."""
+    dm = (meta or {}).get("drag")
+    if not dm:
+        return None
+    data = {}
+    try:
+        with open(_raw_path(run_dir)) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        data = {}
+    res = {"label": LABEL, "speed_asked": dm.get("speed_asked"),
+           "passes_asked": dm.get("passes"), "axes": {},
+           "skipped": dict(dm.get("skipped") or {}),
+           "notes": list(dm.get("notes") or []),
+           "restored": dm.get("restored"), "limits": dict(LIMITS),
+           "scale": "load = (median reading - reading) / median reading x 100, "
+                    "per motor, with the median over the whole axis; the "
+                    "lines are the average of the motors that turn"}
+    for axis in sorted(dm.get("axes") or {}):
+        plan = dm["axes"][axis]
+        rec = dict(plan)
+        got = (data.get(axis) or {}).get("motors") or {}
+        rec["motors"] = {}
+        for m in plan.get("motors") or []:
+            if not m.get("ok"):
+                continue
+            r = dict(m)
+            r.update(got.get(m["stepper"]) or {})
+            rec["motors"][m["stepper"]] = r
+        a = analyze_axis(axis, rec)
+        a["other"] = plan.get("other")
+        a["warmup"] = plan.get("warmup")
+        for m in plan.get("motors") or []:
+            if not m.get("ok"):
+                a["motors"][m["stepper"]] = {"driver": m.get("driver"), "ok": False,
+                                             "why": m.get("why"), "samples": 0}
+                a["notes"].append("%s is not part of the map: %s"
+                                  % (m["stepper"], m.get("why")))
+        res["axes"][axis] = a
+    return res
+
+
+def summary_lines(res):
+    lines = []
+    for axis in sorted((res or {}).get("axes") or {}):
+        a = res["axes"][axis]
+        lines.append("Rail drag %s: %s" % (axis.upper(), a.get("headline") or "no map"))
+    for axis, why in sorted(((res or {}).get("skipped") or {}).items()):
+        lines.append("Rail drag %s: not measured (%s)" % (axis.upper(), why))
+    return lines
+
+
+# ------------------------------------------------------------------ on the printer
+def _tmc(ml, name):
+    st = ((ml.info or {}).get("steppers") or {}).get(name) or {}
+    drv = st.get("driver") or {}
+    obj = ml.printer.lookup_object(drv["section"], None) if drv.get("section") else None
+    return drv.get("section"), obj
+
+
+FIELDS = ("en_pwm_mode", "en_spreadcycle", "tpwmthrs", "tcoolthrs", "thigh", "mres",
+          "semin", "sgt", "sfilt", "irun")
+
+
+def _fields_now(obj):
+    f = obj.fields
+    out = {}
+    for n in FIELDS:
+        try:
+            if f.lookup_register(n, None) is not None:
+                out[n] = int(f.get_field(n))
+        except Exception:
+            pass
+    return out
+
+
+def _clock(obj):
+    try:
+        return float(obj.mcu_tmc.get_tmc_frequency() or 12e6)
+    except Exception:
+        return 12e6
+
+
+def _autotune(ml, name):
+    key = "autotune_tmc " + name
+    try:
+        return key in (ml.settings or {}) or key in ml._settings_now()
+    except Exception:
+        return key in (ml.settings or {})
+
+
+def _gradients(ml, center):
+    from .. import kinematics
+    kin = ml._toolhead().get_kinematics()
+    steppers = {s.get_name(): s for s in kin.get_steppers()}
+    try:
+        return steppers, kinematics.gradients_from(list(steppers.values()), center)
+    except kinematics.KinematicsError as e:
+        raise MechError(str(e))
+
+
+def _mid(ml):
+    ax = ml.info["axes"]
+    return [(ax[a]["min"] + ax[a]["max"]) / 2.0 for a in ("x", "y")]
+
+
+def axis_plan(ml, axis, speed=None, grads=None, steppers=None):
+    """Everything about one axis before anything moves: the stroke, the
+    speed, and per motor that turns what is read and what is switched."""
+    i = "xy".index(axis)
+    A = axis.upper()
+    ax = (ml.info.get("axes") or {}).get(axis) or {}
+    out = {"axis": axis, "ok": False, "why": "", "motors": [], "notes": [],
+           "speed": None, "speed_asked": speed, "lo": None, "hi": None}
+    if "min" not in ax or "max" not in ax:
+        out["why"] = "this printer has no %s axis that MotionCal knows" % A
+        return out
+    lo, hi = float(ax["min"]) + MARGIN, float(ax["max"]) - MARGIN
+    out.update(lo=lo, hi=hi)
+    mid = _mid(ml)
+    out["other"] = round(mid[1 - i], 3)
+    if grads is None:
+        steppers, grads = _gradients(ml, [mid[0], mid[1], 0.0])
+    turning = [n for n in sorted(grads) if abs(grads[n][i]) > 1e-9]
+    if not turning:
+        out["why"] = "no motor turns for a move along %s" % A
+        return out
+    vmax = float((ml.info.get("limits") or {}).get("max_velocity") or 0.0) or 100.0
+    geo = {}
+    for n in turning:
+        st = (ml.info.get("steppers") or {}).get(n) or {}
+        sd = steppers[n].get_step_dist()
+        rev = sd * int(st.get("microsteps") or 16) * int(
+            st.get("full_steps_per_rotation") or 200)
+        geo[n] = (sd, rev, abs(grads[n][i]))
+    if speed is None:
+        v = default_speed([(g[1], g[2]) for g in geo.values()], vmax)
+        if v >= vmax - 1e-9 and v < DEFAULT_REV_S * max(g[1] / g[2] for g in geo.values()):
+            out["notes"].append("the speed is held at the printer's max_velocity "
+                                "(%.0f mm/s)" % vmax)
+    else:
+        v = float(speed)
+        if v > vmax + 1e-9:
+            out["why"] = ("SPEED=%.0f is above the printer's max_velocity (%.0f "
+                          "mm/s)" % (v, vmax))
+            return out
+        if v < MIN_SPEED:
+            out["why"] = "SPEED must be at least %.0f mm/s" % MIN_SPEED
+            return out
+    out["speed"] = round(v, 2)
+    amax = float((ml.info.get("limits") or {}).get("max_accel") or ACCEL)
+    accel = min(ACCEL, amax)
+    out["accel"] = accel
+    ramp = v * v / (2.0 * accel)
+    cruise = (hi - lo) - 2 * ramp - max(SETTLE_MM, SETTLE_S * v)
+    out["cruise_mm"] = round(cruise, 1)
+    out["seconds_per_stroke"] = round((hi - lo - 2 * ramp) / v + 2 * v / accel, 2) \
+        if hi - lo > 2 * ramp else None
+    any_ok = False
+    slow = []
+    for n in turning:
+        sd, rev, share = geo[n]
+        section, obj = _tmc(ml, n)
+        v_motor = v * share
+        rps = v_motor / rev if rev else 0.0
+        m = {"stepper": n, "section": section, "rev_mm": round(rev, 4),
+             "turns_per_s": round(rps, 2), "autotune": _autotune(ml, n)}
+        if obj is None or getattr(obj, "fields", None) is None:
+            p = motor_plan(None, {}, 12e6, sd, v_motor)
+            if section:
+                p["driver"] = prefix(section)
+                p["why"] = NO_READING.get(prefix(section)) or (
+                    "no [%s] driver found in Klipper" % section)
+        else:
+            f = _fields_now(obj)
+            p = motor_plan(section, f, _clock(obj), sd, v_motor)
+            if p["ok"] and obj.fields.lookup_register(p["field"], None) is None:
+                p.update(ok=False, why="Klipper's %s section does not know the "
+                         "%s register, which holds the load reading"
+                         % (prefix(section), p["reg"]))
+            m["fields"] = f
+            m["original"] = {c[0]: f.get(c[0]) for c in p["changes"]}
+        m.update(p)
+        if m["ok"]:
+            m["reading"] = "%s (%s)" % (m["reg"] if m["reg"] != "DRV_STATUS"
+                                        else "sg_result", m["source"])
+            any_ok = True
+            if rps < GOOD_REV_S:
+                slow.append(n)
+            if m["autotune"]:
+                m["notes"].append(
+                    "TMC Autotune is set up for this motor. The test reads the "
+                    "driver as Autotune has left it and puts back what it "
+                    "changes; a run made after Autotune's values changed is not "
+                    "comparable with one made before")
+        out["motors"].append(m)
+    if slow:
+        out["notes"].append(
+            "at %.0f mm/s %s only %.1f turns per second. Below about one turn "
+            "per second the driver's load reading says little (a rule of "
+            "thumb): use a higher speed if the printer allows it"
+            % (v, " and ".join(slow) + (" make" if len(slow) > 1 else " makes"),
+               min(m["turns_per_s"] for m in out["motors"] if m["stepper"] in slow)))
+    if cruise < MIN_TRAVEL:
+        out["why"] = ("the %s travel is too short for a map at %.0f mm/s: only "
+                      "%.0f mm at constant speed" % (A, v, max(0.0, cruise)))
+        return out
+    if not any_ok:
+        out["why"] = _whys(out["motors"])
+        return out
+    out["ok"] = True
+    return out
+
+
+def _whys(motors):
+    """"stepper_x and stepper_y: <reason>", one part per reason."""
+    by = {}
+    for m in motors:
+        by.setdefault(m.get("why") or "no load reading", []).append(m["stepper"])
+    return "; ".join("%s: %s" % (" and ".join(names), why) for why, names in by.items())
+
+
+def info(ml):
+    """For the dashboard: per axis the motors, their driver, whether the load
+    can be read, whether the mode is switched for the test, and why not."""
+    if ml.info is None:
+        return {"available": False, "why": "MotionCal has no printer information yet"}
+    kin = str(ml.info.get("kinematics") or "").lower()
+    out = {"available": False, "why": "", "label": LABEL, "axes": {},
+           "passes_default": 3, "passes_max": MAX_PASSES, "speed_min": MIN_SPEED,
+           "speed_max": float((ml.info.get("limits") or {}).get("max_velocity") or 0.0),
+           "good_turns_per_s": GOOD_REV_S, "margin": MARGIN, "kinematics": kin}
+    if kin in getattr(ml, "UNSUPPORTED_KIN", ()) or "x" not in (ml.info.get("axes") or {}):
+        out["why"] = ("%s printers are not supported: the test needs separate X "
+                      "and Y axes" % (kin or "this kind of"))
+        return out
+    try:
+        mid = _mid(ml)
+        steppers, grads = _gradients(ml, [mid[0], mid[1], 0.0])
+    except Exception as e:
+        out["why"] = "%s" % (e,)
+        return out
+    for axis in ("x", "y"):
+        p = axis_plan(ml, axis, None, grads, steppers)
+        for m in p["motors"]:
+            m.pop("fields", None)
+        out["axes"][axis] = p
+    ok = [a for a in ("x", "y") if out["axes"][a]["ok"]]
+    out["available"] = bool(ok)
+    if not ok:
+        wx, wy = out["axes"]["x"]["why"], out["axes"]["y"]["why"]
+        out["why"] = ("no motor of X or Y has a driver whose load reading "
+                      "MotionCal can use. " + (
+                          "%s." % wx if wx == wy else "X: %s. Y: %s." % (wx, wy)))
+    return out
+
+
+def _axes_asked(gcmd):
+    a = str(gcmd.get("AXIS", "XY") or "XY").strip().lower()
+    if a not in ("x", "y", "xy"):
+        raise gcmd.error("MotionCal: AXIS must be X, Y or XY")
+    return list(a)
+
+
+def _options(ml, gcmd):
+    vmax = float((ml.info.get("limits") or {}).get("max_velocity") or 0.0) or 100.0
+    speed = gcmd.get_float("SPEED", None, above=0.)
+    passes = gcmd.get_int("PASSES", 3, minval=1, maxval=MAX_PASSES)
+    if speed is not None and speed > vmax:
+        raise gcmd.error("MotionCal: SPEED=%.0f is above the printer's max_velocity "
+                         "(%.0f mm/s)" % (speed, vmax))
+    if speed is not None and speed < MIN_SPEED:
+        raise gcmd.error("MotionCal: SPEED must be at least %.0f mm/s" % MIN_SPEED)
+    return speed, passes
+
+
+def cmd_test_drag(ml, gcmd):
+    """MOTIONCAL_TEST_DRAG [AXIS=X|Y|XY] [SPEED=] [PASSES=3] CONFIRM=1"""
+    from .. import exp_stealth
+    ml._need_info(gcmd)
+    exp_stealth.refuse_if_busy(ml, gcmd)
+    axes = _axes_asked(gcmd)
+    speed, _passes = _options(ml, gcmd)
+    if not ml._guard(gcmd):
+        return
+    # refused before a run is made when nothing could be measured
+    try:
+        plans = {a: axis_plan(ml, a, speed) for a in axes}
+    except MechError as e:
+        raise gcmd.error("MotionCal: %s" % e)
+    if not any(p["ok"] for p in plans.values()):
+        raise gcmd.error("MotionCal: no drag map possible. " + " ".join(
+            "%s: %s." % (a.upper(), plans[a]["why"]) for a in axes))
+    ml._execute(gcmd, ["drivers", "drag"])
+
+
+COMMANDS = (("TEST_DRAG", cmd_test_drag,
+             "Rail drag map: the motor load along X and Y at one constant speed "
+             "[AXIS=X|Y|XY] [SPEED=] [PASSES=3] CONFIRM=1"),)
+
+
+def _set_field(ml, name, field, value):
+    ml.gcode.run_script_from_command("SET_TMC_FIELD STEPPER=%s FIELD=%s VALUE=%d"
+                                     % (name, field, int(value)))
+
+
+def _print_time(ml):
+    mcu = ml.printer.lookup_object("mcu")
+    return mcu.estimated_print_time(ml.reactor.monotonic())
+
+
+def locate(segs, t, i):
+    """(position along axis i, speed) at print time t, from the pieces of a
+    move as Klipper recorded them: (start time, duration, start speed,
+    acceleration, start position, direction). (None, None) when t lies in
+    none of them."""
+    for pt, mt, sv, acc, start, r in segs:
+        if pt <= t <= pt + mt:
+            dt = t - pt
+            return start[i] + r[i] * (sv + 0.5 * acc * dt) * dt, abs(sv + acc * dt)
+    return None, None
+
+
+def _segments(ml, th, t0, t1):
+    """The pieces of the move queued between print times t0 and t1, from
+    Klipper's own record of the toolhead's moves. It is read once the move
+    is over: Kalico and older Klipper keep a move there only from then on.
+    If the record does not hold the whole move yet, Klipper is asked to
+    finish its step generation and the record is read again."""
+    dtq = ml.motion_report.dtrapqs.get("toolhead")
+    if dtq is None:
+        raise MechError("Klipper's record of the toolhead's moves (motion_report) "
+                        "is not there, so a reading cannot be given a position")
+    segs = []
+    for attempt in range(6):
+        moves, _keep = dtq.extract_trapq(t0 - 0.5, t1 + 0.5)
+        segs = [(m.print_time, m.move_t, m.start_v, m.accel,
+                 (m.start_x, m.start_y, m.start_z), (m.x_r, m.y_r, m.z_r)) for m in moves]
+        covered = sum(mt for pt, mt, sv, acc, st, r in segs
+                      if pt >= t0 - 0.05 and pt + mt <= t1 + 0.05 and (sv or acc))
+        if covered >= (t1 - t0) - 0.3:
+            break
+        try:
+            if attempt and not ml._inline_work():
+                ml.reactor.pause(ml.reactor.monotonic() + 0.05)
+            th.flush_step_generation()
+        except Exception:
+            logging.exception("MotionCal: drag map: flushing the moves failed")
+    return segs
+
+
+def _read_one(obj, m):
+    """One load reading: (value, None) or (None, why it is not one)."""
+    try:
+        val = int(obj.mcu_tmc.get_register(m["reg"]))
+    except Exception as e:
+        return None, "%s" % (e,)
+    f = obj.fields
+    if m["reg"] == "DRV_STATUS":
+        try:
+            if f.lookup_register("stealth", None) == "DRV_STATUS" and \
+                    f.get_field("stealth", val, "DRV_STATUS"):
+                return None, "stealth"
+        except Exception:
+            pass
+    return int(f.get_field(m["field"], val, m["reg"])), None
+
+
+def _sample_stroke(ml, motors, objs, t0, t1):
+    """Read every motor's load again and again until the move that was just
+    queued (print time t0..t1) has ended. Returns {stepper: {"t": [print
+    time in the middle of each read], "raw": [...], "failed", "stealth_seen"}}."""
+    reactor = ml.reactor
+    got = {m["stepper"]: {"t": [], "raw": [], "failed": 0, "stealth_seen": 0}
+           for m in motors}
+    inline = bool(ml._inline_work())
+    if inline:
+        # Klipper's batch mode: time does not pass, so the readings are taken
+        # at evenly spaced times of the move
+        n = int(min(400, max(0, (t1 - t0) / PERIOD)))
+        times = [t0 + (k + 0.5) * PERIOD for k in range(n)]
+    deadline = reactor.monotonic() + (t1 - t0) + 10.0
+    k = 0
+    while True:
+        if inline:
+            if k >= len(times):
+                break
+            now = times[k]
+        else:
+            now = _print_time(ml)
+            if now >= t1 or reactor.monotonic() > deadline:
+                break
+            if now < t0:
+                reactor.pause(reactor.monotonic() + min(0.05, t0 - now))
+                continue
+        k += 1
+        began = reactor.monotonic()
+        for m in motors:
+            r = got[m["stepper"]]
+            ta = now if inline else _print_time(ml)
+            val, why = _read_one(objs[m["stepper"]], m)
+            tb = now if inline else _print_time(ml)
+            if val is None:
+                r["failed"] += 1
+                if why == "stealth":
+                    r["stealth_seen"] += 1
+                continue
+            r["t"].append((ta + tb) / 2.0)
+            r["raw"].append(val)
+        if not inline:
+            reactor.pause(max(began + PERIOD, reactor.monotonic() + 0.001))
+    return got
+
+
+def _place(got, segs, i, stroke, into):
+    """Give every reading of a stroke its position and speed and add it to
+    what the run keeps."""
+    for name, g in got.items():
+        r = into[name]
+        r["failed"] += g["failed"]
+        r["stealth_seen"] += g["stealth_seen"]
+        for t, val in zip(g["t"], g["raw"]):
+            pos, vel = locate(segs, t, i)
+            if pos is None:
+                continue
+            r["stroke"].append(stroke)
+            r["pos"].append(round(pos, 3))
+            r["v"].append(round(vel, 3))
+            r["raw"].append(val)
+
+
+def _write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(data, fh, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+def run(ml, gcmd, run_dir, center, meta):
+    """The test itself, as test "drag" of a run. Whatever it changes in a
+    driver is put back when it ends, also when it fails or is stopped."""
+    axes = _axes_asked(gcmd)
+    speed, passes = _options(ml, gcmd)
+    th = ml._toolhead()
+    vmax, amax = ml._cfg_limits()
+    mid = _mid(ml)
+    z = center[2]
+    steppers, grads = _gradients(ml, [mid[0], mid[1], z])
+    res = meta["drag"] = {"label": LABEL, "axes": {}, "skipped": {}, "passes": passes,
+                          "speed_asked": speed, "notes": [], "restored": None}
+    plans = []
+    for a in axes:
+        p = axis_plan(ml, a, speed, grads, steppers)
+        if p["ok"]:
+            plans.append(p)
+        else:
+            res["skipped"][a] = p["why"]
+            ml._msg(gcmd, "drag map %s skipped: %s" % (a.upper(), p["why"]))
+    if not plans:
+        raise MechError("no drag map possible. " + " ".join(
+            "%s: %s." % (a.upper(), w) for a, w in sorted(res["skipped"].items())))
+    data = {}
+    n_strokes = sum(2 * passes + 2 for _ in plans)
+    done = [0]
+    for p in plans:
+        axis = p["axis"]
+        i = "xy".index(axis)
+        A = axis.upper()
+        motors = [m for m in p["motors"] if m["ok"]]
+        objs = {m["stepper"]: _tmc(ml, m["stepper"])[1] for m in motors}
+        rec = {m["stepper"]: {"stroke": [], "pos": [], "v": [], "raw": [],
+                              "failed": 0, "stealth_seen": 0} for m in motors}
+        data[axis] = {"motors": rec}
+        plan_meta = dict(p)
+        plan_meta["notes"] = list(p["notes"])
+        plan_meta["motors"] = [{k: v for k, v in m.items() if k != "fields"}
+                               for m in p["motors"]]
+        plan_meta["warmup"] = True
+        res["axes"][axis] = plan_meta
+        for note in p["notes"]:
+            ml._msg(gcmd, "drag map %s: %s" % (A, note))
+        for m in motors:
+            for note in m["notes"]:
+                ml._msg(gcmd, "%s: %s" % (m["stepper"], note))
+            if m["switch"]:
+                ml._msg(gcmd, "%s is %s" % (m["stepper"], m["switch"]))
+        ml._msg(gcmd, "drag map %s: %.0f mm/s from %s %.0f to %.0f, %d pass%s, "
+                "reading %s" % (A, p["speed"], A, p["lo"], p["hi"], passes,
+                                "" if passes == 1 else "es",
+                                ", ".join("%s %s" % (m["stepper"], m["reading"])
+                                          for m in motors)))
+        a_pt = [mid[0], mid[1], z]
+        b_pt = [mid[0], mid[1], z]
+        a_pt[i], b_pt[i] = p["lo"], p["hi"]
+        changed = []            # (stepper, field, original value), in order
+        try:
+            ml._move(a_pt, ml.travel_speed)
+            th.wait_moves()
+            for m in motors:
+                for field, value in m["changes"]:
+                    orig = m["original"].get(field)
+                    if orig is None:
+                        continue
+                    changed.append((m["stepper"], field, orig))
+                    _set_field(ml, m["stepper"], field, value)
+            from .. import exp_stealth
+            hold = max([MODE_HOLD] + [exp_stealth.at1_hold(_clock(objs[m["stepper"]]))
+                                      for m in motors])
+            if changed:
+                th.dwell(hold)
+                th.wait_moves()
+            ml._set_limits(vmax, p["accel"])
+            # motors now in a StealthChop that has not tuned itself yet
+            fresh = [m["stepper"] for m in motors if m["source"] == "StealthChop"
+                     and any(c[0] in ("en_spreadcycle", "tpwmthrs") for c in m["changes"])]
+            if fresh:
+                # a few slow steps bring the driver to run current, and the
+                # standstill right after them is what it tunes its offset in
+                near = list(a_pt)
+                near[i] += NUDGE_MM
+                ml._move(near, NUDGE_SPEED)
+                ml._move(a_pt, NUDGE_SPEED)
+                th.dwell(hold)
+                th.wait_moves()
+                plan_meta["stealth_tuned_first"] = fresh
+
+            def stroke(s, forward, into, text):
+                ml._stop_point()
+                ml.web.progress(min(1., done[0] / float(n_strokes)),
+                                "drag map %s: %s" % (A, text))
+                t0 = th.get_last_move_time()
+                ml._move(b_pt if forward else a_pt, p["speed"])
+                t1 = th.get_last_move_time()
+                got = _sample_stroke(ml, motors, objs, t0, t1) if into is not None else None
+                th.wait_moves()
+                if got is not None:
+                    _place(got, _segments(ml, th, t0, t1), i, s, into)
+                done[0] += 1
+            # The warm-up: there and back once at least, not measured, so that
+            # drivers and belts have settled. Where a StallGuard2 reading
+            # sits at an end of its scale, SGT is shifted between these
+            # strokes until it does not (SGT_TRIES times at most).
+            shift = [m for m in motors if AUTO_SGT and m["reg"] == "DRV_STATUS"
+                     and (m.get("fields") or {}).get("sgt") is not None]
+            sgt = {m["stepper"]: int(m["fields"]["sgt"]) for m in shift}
+            w = tries = 0
+            while True:
+                tmp = {m["stepper"]: {"stroke": [], "pos": [], "v": [], "raw": [],
+                                      "failed": 0, "stealth_seen": 0} for m in motors}
+                stroke(0, w % 2 == 0, tmp if shift else None, "warm-up")
+                w += 1
+                if fresh:
+                    th.dwell(hold)
+                    th.wait_moves()
+                moved = False
+                for m in shift:
+                    n = m["stepper"]
+                    new = sgt_step(tmp[n]["raw"], tmp[n]["v"], sgt[n], m["top"]) \
+                        if tries < SGT_TRIES else None
+                    if new is None:
+                        continue
+                    if not any(c[0] == n and c[1] == "sgt" for c in changed):
+                        changed.append((n, "sgt", int(m["fields"]["sgt"])))
+                    _set_field(ml, n, "sgt", new)
+                    sgt[n] = new
+                    moved = True
+                if moved:
+                    tries += 1
+                if w >= 2 and w % 2 == 0 and not moved:
+                    break
+            for m in shift:
+                n = m["stepper"]
+                was = int(m["fields"]["sgt"])
+                for pm in plan_meta["motors"]:
+                    if pm["stepper"] == n:
+                        pm.update(sgt_was=was, sgt_used=sgt[n])
+                if sgt[n] != was:
+                    note = sgt_note(n, was, sgt[n])
+                    plan_meta["notes"].append(note)
+                    ml._msg(gcmd, note)
+            for s in range(2 * passes):
+                stroke(s, s % 2 == 0, rec, "pass %d of %d, %s" % (
+                    s // 2 + 1, passes, "there" if s % 2 == 0 else "back"))
+        finally:
+            try:
+                th.wait_moves()
+            except Exception:
+                logging.exception("MotionCal: drag map: waiting for the moves failed")
+            ok = True
+            for name, field, orig in reversed(changed):
+                try:
+                    _set_field(ml, name, field, orig)
+                except Exception:
+                    ok = False
+                    logging.exception("MotionCal: restoring %s of %s failed", field, name)
+                    meta["errors"].append(
+                        "%s: %s was not put back to %s; restart Klipper to get the "
+                        "driver back to its printer.cfg values" % (name, field, orig))
+            res["restored"] = ok if res["restored"] in (None, True) else False
+            try:
+                if changed and ok:
+                    th.dwell(MODE_HOLD)
+                ml._move([center[0], center[1], z], ml.travel_speed)
+                th.wait_moves()
+            except Exception:
+                logging.exception("MotionCal: drag map: moving back failed")
+            try:
+                payload = json.loads(json.dumps(data))
+                off = getattr(ml, "offload", None)
+                if off is not None:
+                    off(_write, _raw_path(run_dir), payload)
+                else:
+                    _write(_raw_path(run_dir), payload)
+            except Exception:
+                logging.exception("MotionCal: drag map: saving the readings failed")
+                meta["errors"].append("drag map: the readings could not be saved")
+        for m in motors:
+            r = rec[m["stepper"]]
+            got = len(r["raw"])
+            if r["stealth_seen"] > max(5, got):
+                res["notes"].append(
+                    "%s: the driver said it was in StealthChop during most of the "
+                    "move, where it gives no load reading of this kind" % m["stepper"])
+            elif r["failed"] > max(5, got // 5):
+                res["notes"].append("%s: %d of %d readings failed (the driver did "
+                                    "not answer)" % (m["stepper"], r["failed"],
+                                                     r["failed"] + got))
+        ml._msg(gcmd, "drag map %s: %s readings" % (A, ", ".join(
+            "%s %d" % (m["stepper"], len(rec[m["stepper"]]["raw"])) for m in motors)))

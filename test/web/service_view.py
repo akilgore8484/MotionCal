@@ -31,7 +31,7 @@ async def main():
         box = await pg.locator("nav#tabs").bounding_box()
         main = await pg.locator("main").bounding_box()
         check(box["height"] > 400 and box["x"] < main["x"], "navigation is a sidebar left of the content")
-        check(await pg.locator("nav button[data-tab]").count() == 10, "ten entries (Drivers since 0.40.0, Sensorless homing since 0.40.3)")
+        check(await pg.locator("nav button[data-tab]").count() == 11, "eleven entries (Drivers since 0.40.0, Sensorless homing since 0.40.3, Mechanics since 0.43.0)")
         check((await pg.locator("#svcPill").inner_text()).strip() == "service on", "service indicator on")
         if SHOTS:
             await pg.screenshot(path=SHOTS + "/overview.png")

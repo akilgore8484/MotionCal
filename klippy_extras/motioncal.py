@@ -281,6 +281,21 @@ class MotionCal:
                 name, self.inc.wrap(getattr(self, "cmd_" + name)),
                 desc=getattr(self, "help_" + name))
 
+        # Mechanics tab (0.43.0): each check of motioncal/mech/ brings its
+        # own commands, as (NAME, handler(ml, gcmd), help)
+        from motioncal import mech
+        for cmd, fn, desc in mech.commands():
+            self.gcode.register_command(
+                "MOTIONCAL_" + cmd,
+                self.inc.wrap(lambda gcmd, fn=fn: fn(self, gcmd)), desc=desc)
+
+    def mech_info(self):
+        """For the dashboard's Mechanics tab: what each check can do here."""
+        from motioncal import mech
+        if self.info is None:
+            raise ValueError("MotionCal has no printer information yet")
+        return mech.info(self)
+
     # -- input shaper: apply / save ---------------------------------------------
     SHAPER_NAMES = ("zv", "mzv", "zvd", "ei", "2hump_ei", "3hump_ei")
 
@@ -1684,7 +1699,10 @@ class MotionCal:
                     self._toolhead().wait_moves()
                     shaper.disable_shaping()
                     shaping_off = True
-                self._move(center, self.travel_speed)
+                if moving != ["stepcheck"]:
+                    # (0.43.0: the lost-steps check compares the place the
+                    # toolhead stands at, so it is not moved away first)
+                    self._move(center, self.travel_speed)
                 self._toolhead().wait_moves()
             for i, t in enumerate(moving):
                 self._stop_point()
@@ -1736,6 +1754,13 @@ class MotionCal:
                         try:
                             exp_stealth.run(self, gcmd, run_dir, center, meta)
                         except exp_stealth.StealthError as e:
+                            raise MotionCalError(str(e))
+                    elif t in ("drag", "stepcheck", "zlash"):
+                        # Mechanics tab (0.43.0): motioncal/mech/
+                        from motioncal import mech
+                        try:
+                            mech.run(self, t, gcmd, run_dir, center, meta)
+                        except mech.MechError as e:
                             raise MotionCalError(str(e))
                     elif t == "homing":
                         from motioncal import exp_homing

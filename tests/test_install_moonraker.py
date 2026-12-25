@@ -474,6 +474,8 @@ class Documents(unittest.TestCase):
     def test_every_command_is_in_the_command_list(self):
         src = open(os.path.join(ROOT, "klippy_extras", "motioncal.py")).read()
         names = set(re.findall(r"help_(MOTIONCAL_[A-Z_]+)\s*=", src)) | {"MOTIONCAL_PHASE"}
+        from motioncal import mech      # the Mechanics tab's checks bring their own (0.43.0)
+        names |= {"MOTIONCAL_" + c[0] for c in mech.commands()}
         self.assertGreater(len(names), 30)
         doc = open(os.path.join(ROOT, "docs", "commands.md"), encoding="utf-8").read()
         missing = sorted(n for n in names if "`%s`" % n not in doc)

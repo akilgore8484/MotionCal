@@ -92,7 +92,7 @@ async def main():
 
         # --- the theme (the Settings tab and its form are gone in 0.21.0; the options live in
         #     each test's start dialog, which test/web/phase_dialogs.py covers)
-        check(await pg.locator("nav button[data-tab]").count() == 10, "ten tabs (Drivers since 0.40.0, Sensorless homing since 0.40.3): no Settings tab")
+        check(await pg.locator("nav button[data-tab]").count() == 11, "eleven tabs (Drivers since 0.40.0, Sensorless homing since 0.40.3, Mechanics since 0.43.0): no Settings tab")
         await pg.emulate_media(color_scheme="dark"); await pg.wait_for_timeout(300)
         await pg.click("nav button[data-tab=phase]"); await pg.wait_for_timeout(1500); n1 = await pg.locator("#t-phase svg").count()
         await pg.emulate_media(color_scheme="light"); await pg.wait_for_timeout(1500)

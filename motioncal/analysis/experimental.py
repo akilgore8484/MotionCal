@@ -511,6 +511,14 @@ def _extruder(run_dir, meta, tune=False):
 
 
 # ------------------------------------------------------------------ all
+def _mech(test, run_dir, meta):
+    """A check of the Mechanics tab (0.43.0); it lives in motioncal/mech/."""
+    if test not in (meta.get("tests") or []):
+        return None
+    from .. import mech
+    return mech.analyze(test, run_dir, meta)
+
+
 def analyze(run_dir, meta, klipper_path=None):
     out = {}
     errors = []
@@ -521,6 +529,9 @@ def analyze(run_dir, meta, klipper_path=None):
                     ("tune", lambda: tune(run_dir, meta)),
                     ("stealth", lambda: _stealth(meta)),
                     ("homing", lambda: _homing(meta)),
+                    ("drag", lambda: _mech("drag", run_dir, meta)),
+                    ("stepcheck", lambda: _mech("stepcheck", run_dir, meta)),
+                    ("zlash", lambda: _mech("zlash", run_dir, meta)),
                     ("extruder", lambda: _extruder(run_dir, meta)),
                     ("exttune", lambda: _extruder(run_dir, meta, True)),
                     ("limits", lambda: limits(meta))):

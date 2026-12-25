@@ -42,6 +42,7 @@ The dashboard has these tabs:
 | History | Every stored run with its report, and a comparison of any two runs. |
 | Drivers | For each motor with a TMC driver: what the chip can do, what it is set to now (read from the chip), where that goes against Trinamic's documents, and what MotionCal would set for the motor you name. |
 | Sensorless homing | Finds the stall sensitivity for an axis that already homes without a switch, by repeated short homing moves, and shows the range of values that work. You choose where the other axis stands meanwhile. |
+| Mechanics | Four checks of the mechanics themselves: a rail drag map (how hard the motors work along each axis, read from the Trinamic drivers), a lost-steps check (homes again and compares, also from a print's end G-code), skew and size from one printed square that you measure with calipers, and Z backlash (with a probe that reads a distance, such as a Beacon or Cartographer). |
 | Experimental | Further tests, each with its own explanation: a ringing check with real stops, the shaper test at several points of the bed, measured driver (chopper) tuning, a speed and acceleration limit test, StealthChop self-tuning, and two extruder tests (vibration against flow, driver tuning) that run without filament. |
 
 Smaller tests on the Overview: a sensor check (is each accelerometer

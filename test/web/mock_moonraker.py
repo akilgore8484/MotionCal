@@ -121,6 +121,12 @@ class Gcode:
         if script.startswith("MOTIONCAL_INCLUDES_SEEN"):
             import mock_incsave     # the note about a line that left an included file (0.40.1)
             return mock_incsave.seen()
+        if script.startswith("MOTIONCAL_"):
+            # Mechanics tab (0.43.0): test/web/mock_mech.py and its mock_mech_<name>.py
+            import mock_mech
+            r = mock_mech.handle(script, DATA, APPLIED)
+            if r is not None:
+                return r
         if script.startswith("MOTIONCAL_HOMING_APPLY"):
             # sensorless homing sensitivity (0.40.0): test/web/mock_homing.py
             import mock_homing
@@ -187,6 +193,11 @@ class Gcode:
                     elif i["kind"] == "extruder":
                         import mock_exttest
                         mock_exttest.put_back(i)
+                    elif isinstance(i.get("undo"), list):
+                        # any other kind: the commands it wrote down for the way back
+                        # (as the real MOTIONCAL_DISCARD_PENDING does)
+                        for line in i["undo"]:
+                            self.run_script(str(line))
                 cfgsave.pending_clear(DATA); return
             if script.startswith("MOTIONCAL_SAVE_PENDING"):
                 items = cfgsave.pending_load(DATA)
@@ -217,6 +228,10 @@ class Gcode:
                             want.setdefault(sec, {}).update(opts)
                         if i.get("autotune_off"):
                             notes.append("TMC autotune switched off for the extruder")
+                    elif i["kind"] != "motor" and isinstance(i.get("want"), dict):
+                        # any other kind that carries its values (as the real save does)
+                        for sec, opts in i["want"].items():
+                            want.setdefault(sec, {}).update(opts)
                 rec = cfgsave.begin(DATA, "batch", kv.get("REQ", ""), {}, True,
                                     "; ".join(i["title"] for i in items), notes)
                 cfgsave.finish(DATA, rec, cfgsave.SAVING, want=want)
@@ -351,6 +366,13 @@ class Gcode:
             for fn in ("meta.json", "results.json"):
                 d = json.load(open(os.path.join(dst, fn))); d["run_id"] = rid
                 json.dump(d, open(os.path.join(dst, fn), "w"))
+            # the new run's report, where the analysis leaves it (0.43.0: the page opens a belt report by itself)
+            for rep in (os.path.join(DATA, "reports", "MotionCal-%s.html" % os.environ["MOCK_NEW_RUN"]),
+                        os.path.join(src, "report.html")):
+                if os.path.isfile(rep):
+                    os.makedirs(os.path.join(DATA, "reports"), exist_ok=True)
+                    shutil.copyfile(rep, os.path.join(DATA, "reports", "MotionCal-%s.html" % rid))
+                    break
         w.end("done (mock)", rid)
         share()
 
@@ -419,6 +441,11 @@ class ML:
             import mock_homing
             return mock_homing.info(DATA)
         self.homing_info = homing_info
+
+        def mech_info():        # Mechanics tab (0.43.0): test/web/mock_mech.py
+            import mock_mech
+            return mock_mech.info(DATA)
+        self.mech_info = mech_info
 
         def extruder_info():    # the two extruder tests: test/web/mock_exttest.py
             import mock_exttest

@@ -38,7 +38,7 @@ async def main():
         await pg.evaluate('ep("settings",{settings:{harmonics:"1,2,4",phase_max_speed:0,phase_chip:"",verify_chip:"",verify_repeats:3,chip:""}}).then(r=>{settings=r.settings})')
         await pg.wait_for_timeout(500)
 
-        check(await pg.locator("nav button[data-tab]").count() == 10, "ten tabs (Drivers since 0.40.0, Sensorless homing since 0.40.3): the Settings tab is gone")
+        check(await pg.locator("nav button[data-tab]").count() == 11, "eleven tabs (Drivers since 0.40.0, Sensorless homing since 0.40.3, Mechanics since 0.43.0): the Settings tab is gone")
         check("Settings" not in await pg.inner_text("nav"), "no tab is called Settings")
 
         # --- Phase: calibrate

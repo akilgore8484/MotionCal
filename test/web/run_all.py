@@ -58,6 +58,7 @@ class U:
 
 M4 = ("shaper_last.json",)
 TWR = ("tower_plan.json", "tower_settings.json", "tower_state.json")
+SQR = ("square.json", "tower_settings.json", "mock_square_mode.txt", "cfg_last.json", "cfg_pending.json")
 UNITS = (
     [U("mock", [T(n)]) for n in ("shaper_save", "reliability", "phase_dialogs", "flows", "everything",
                                   "options", "buttons", "safety", "sensor_check", "help_view",
@@ -143,6 +144,34 @@ UNITS = (
        # X on a TMC5160 with TMC autotune: SGT counts the other way and also feeds CoolStep
        U("mock4", [T("homing_view@sgt", "homing_view", args=("{data}", "sgt"))],
          env={"MOCK_HOMING": "sgt"}, clean=M4 + ("cfg_last.json", "cfg_pending.json")),
+       # Mechanics tab, skew and size from one printed square (0.43.0): the card, the print file, the
+       # measurements, Use… and the waiting list, a check print; then a config without [skew_correction],
+       # and a stored profile that PRINT_START loads
+       U("mock4", [T("mech_square_view", args=("{data}",))], clean=M4 + SQR),
+       U("mock4", [T("mech_square_view@nosection", "mech_square_view", args=("{data}", "nosection"))],
+         env={"MOCK_SQUARE": "nosection"}, clean=M4 + SQR),
+       U("mock4", [T("mech_square_view@loaded", "mech_square_view", args=("{data}", "loaded"))],
+         env={"MOCK_SQUARE": "loaded"}, clean=M4 + SQR),
+       # Mechanics tab (0.43.0), rail drag map: CoreXY on TMC2209; drivers without a load reading;
+       # one axis that can be measured (TMC5160) and one that cannot
+       U("mock4", [T("mech_drag_view", args=("{data}",))], clean=M4),
+       U("mock4", [T("mech_drag_view@none", "mech_drag_view", args=("{data}", "none"))],
+         env={"MOCK_DRAG": "none"}, clean=M4),
+       U("mock4", [T("mech_drag_view@half", "mech_drag_view", args=("{data}", "half"))],
+         env={"MOCK_DRAG": "half"}, clean=M4),
+       # Mechanics tab, the lost-steps check (0.43.0)
+       U("mock4", [T("mech_steps_view", args=("{data}",))], clean=M4 + ("mech_steps.json",)),
+       # 0.43.0: the report of a finished belt test opens by itself (a belt test alone; "Everything")
+       U("mock3", [T("belt_report_open")], env={"MOCK_NEW_RUN": "20261220-073200"}),
+       U("mock", [T("belt_report_open@all", "belt_report_open", args=("all",))],
+         env={"MOCK_NEW_RUN": "20261218-072517"}),
+       # Mechanics tab, Z backlash (0.43.0): a Beacon; a switching probe, which cannot show lost
+       # motion (the card says why and offers no test); no probe
+       U("mock4", [T("mech_zlash_view", args=("{data}",))], clean=M4),
+       U("mock4", [T("mech_zlash_view@switch", "mech_zlash_view", args=("{data}", "switch"))],
+         env={"MOCK_ZLASH": "switch"}, clean=M4),
+       U("mock4", [T("mech_zlash_view@none", "mech_zlash_view", args=("{data}", "none"))],
+         env={"MOCK_ZLASH": "none"}, clean=M4),
        # with the MotionCal service and a fake Klipper socket
        U("mock4", [T("service_view"), T("help_view@service", "help_view")], fixture="service", clean=M4),
        # shaper comparison tower (0.40.1): the tick column, the setup dialog, the file, the result card;

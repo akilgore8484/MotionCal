@@ -71,9 +71,11 @@ class WebAPITest(unittest.TestCase):
         self.assertEqual(set(self.ml.printer.eps), {"motioncal/" + n for n in (
             "run", "stop", "runs", "run_data", "profiles", "settings", "compare", "driver_info",
             # 0.40.0
-            "motors", "driver_report", "stealth_info", "homing_info",
+            "motors", "driver_report", "stealth_info", "homing_info", "mech_info",
             # 0.40.1
-            "tower_info", "extruder_info")})
+            "tower_info", "extruder_info",
+            # 0.43.0: the skew and size square's start and end lines
+            "square_lines")})
 
     def test_run_whitelist(self):
         res = self.call("run", {"command": "test_shaper", "args": {"AXIS": "X"}})

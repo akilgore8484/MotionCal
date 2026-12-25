@@ -1,0 +1,227 @@
+"""Test-only: the rail drag map on the mock printer (0.43.0).
+
+`info(data)` is what motioncal/mech/drag.py's own info() says for a made-up
+printer: CoreXY, 300 x 300, both motors on TMC2209 in SpreadCycle with
+CoolStep set (so the test switches them to StealthChop and CoolStep off).
+MOCK_DRAG=none: TMC2208 drivers, which have no load reading. MOCK_DRAG=half:
+Cartesian, X on a TMC5160 in StealthChop, Y on a TMC2208.
+
+`handle()` takes MOTIONCAL_TEST_DRAG and writes a run. The result in it is
+not typed in: made-up readings (a load that depends on the position, with
+noise, a lower number for a higher load) go through drag.py's own analysis.
+`make_run(data, run_id, kind)` writes one directly, for the browser test:
+
+  even     both axes even
+  tight    X: a tight spot at 180 mm; Y even
+  rises    Y rises toward its high end; X even
+  oneway   X: higher at 100 mm while moving toward -X only
+  dirs     X: moving toward +X is harder over the whole travel
+  unsure   X: the passes do not agree
+  nomap    X: the reading sits at zero
+  belt     X: a tight spot that only stepper_x shows
+
+This file may be distributed under the terms of the GNU GPLv3 license.
+"""
+import json
+import math
+import os
+import random
+import time
+
+from motioncal.mech import drag
+
+MODE = os.environ.get("MOCK_DRAG", "")
+_n = [0]
+
+
+class _Fields:
+    def __init__(self, values):
+        self.values = values
+
+    def lookup_register(self, name, default=None):
+        return "REG" if name in self.values else default
+
+    def get_field(self, name, *a):
+        return self.values[name]
+
+
+class _Driver:
+    def __init__(self, kind, values):
+        self.kind, self.fields, self.mcu_tmc = kind, _Fields(values), self
+
+    def get_tmc_frequency(self):
+        return 12000000.
+
+
+class _Stepper:
+    def __init__(self, name, grad):
+        self.name, self.grad = name, grad
+
+    def get_name(self):
+        return self.name
+
+    def get_step_dist(self):
+        return 40. / 3200
+
+    def calc_position_from_coord(self, p):
+        return sum(g * x for g, x in zip(self.grad, p))
+
+
+class _Printer:
+    """The few things drag.info() asks of MotionCal's Klipper part."""
+    UNSUPPORTED_KIN = ()
+
+    def __init__(self, mode):
+        s2209 = {"en_spreadcycle": 1, "tpwmthrs": 0, "tcoolthrs": 80, "mres": 4, "semin": 5,
+                 "sg_result": 0, "irun": 20}
+        s2208 = {"en_spreadcycle": 1, "tpwmthrs": 0, "mres": 4, "irun": 20}
+        s5160 = {"en_pwm_mode": 1, "tpwmthrs": 0, "tcoolthrs": 0, "thigh": 0, "mres": 4,
+                 "semin": 0, "sg_result": 0, "irun": 20}
+        if mode == "none":
+            kinds = {"stepper_x": ("tmc2208", s2208), "stepper_y": ("tmc2208", s2208)}
+        elif mode == "half":
+            kinds = {"stepper_x": ("tmc5160", s5160), "stepper_y": ("tmc2208", s2208)}
+        else:
+            kinds = {"stepper_x": ("tmc2209", s2209), "stepper_y": ("tmc2209", s2209)}
+        corexy = mode != "half"
+        self.steppers = [_Stepper("stepper_x", (1., 1., 0.) if corexy else (1., 0., 0.)),
+                         _Stepper("stepper_y", (1., -1., 0.) if corexy else (0., 1., 0.)),
+                         _Stepper("stepper_z", (0., 0., 1.))]
+        self.drivers = {"%s %s" % (k, n): _Driver(k, dict(v)) for n, (k, v) in kinds.items()}
+        self.info = {
+            "kinematics": "corexy" if corexy else "cartesian",
+            "steppers": {n: {"microsteps": 16, "full_steps_per_rotation": 200,
+                             "rotation_distance": 40.,
+                             "driver": {"section": "%s %s" % (kinds[n][0], n)}}
+                         for n in kinds},
+            "axes": {"x": {"min": 0., "max": 300.}, "y": {"min": 0., "max": 300.},
+                     "z": {"min": 0., "max": 250.}},
+            "limits": {"max_velocity": 300., "max_accel": 5000.}}
+        self.settings = {"autotune_tmc stepper_y": {}} if not mode else {}
+        self.printer = self
+
+    def lookup_object(self, name, default=None):
+        return self.drivers.get(name, default)
+
+    def _toolhead(self):
+        return self
+
+    def get_kinematics(self):
+        return self
+
+    def get_steppers(self):
+        return list(self.steppers)
+
+    def _settings_now(self):
+        return self.settings
+
+
+def mode_of(data):
+    return MODE
+
+
+def info(data):
+    return drag.info(_Printer(mode_of(data)))
+
+
+def _spot(at, extra, width=30.):
+    return lambda pos: extra * math.exp(-0.5 * ((pos - at) / (width / 2.355)) ** 2)
+
+
+# kind -> axis -> load(position, direction, pass number, motor) as a share
+KINDS = {
+    "even": {},
+    "tight": {"x": lambda pos, d, p, m: _spot(180., 0.30)(pos)},
+    "rises": {"y": lambda pos, d, p, m: 0.25 * (pos - 10.) / 280.},
+    "oneway": {"x": lambda pos, d, p, m: _spot(100., 0.35)(pos) if d < 0 else 0.},
+    "dirs": {"x": lambda pos, d, p, m: 0.2 if d > 0 else 0.},
+    "unsure": {"x": lambda pos, d, p, m: 0.3 * math.sin(1.7 * p + pos / 60.)},
+    "nomap": {"x": lambda pos, d, p, m: 1.0},
+    "belt": {"x": lambda pos, d, p, m: _spot(180., 0.5)(pos) if m == "stepper_x" else 0.},
+}
+
+
+def _readings(plan, load, passes, rng, base=200., noise=3.):
+    """What a run stores for one axis: per motor the stroke, position, speed
+    and raw reading of every sample, the ramps included."""
+    lo, hi, v, acc = plan["lo"], plan["hi"], plan["speed"], plan["accel"]
+    ramp = v * v / (2. * acc)
+    step = v * drag.PERIOD
+    out = {}
+    for m in plan["motors"]:
+        if not m["ok"]:
+            continue
+        r = out[m["stepper"]] = {"stroke": [], "pos": [], "v": [], "raw": [],
+                                 "failed": 0, "stealth_seen": 0}
+        for s in range(2 * passes):
+            d = 1 if s % 2 == 0 else -1
+            n = int((hi - lo) / step)
+            for k in range(n):
+                along = (k + rng.random()) * step
+                pos = lo + along if d > 0 else hi - along
+                edge = min(along, (hi - lo) - along)
+                vel = v if edge >= ramp else math.sqrt(max(0., 2. * acc * edge))
+                f = load(pos, d, s // 2, m["stepper"]) if load else 0.
+                raw = int(max(0, min(1023, round(base * (1. - f) + rng.gauss(0, noise)))))
+                r["stroke"].append(s)
+                r["pos"].append(round(pos, 3))
+                r["v"].append(round(vel, 3))
+                r["raw"].append(raw if vel > 0 else 0)
+    return out
+
+
+def make_run(data, run_id, kind="even", axes="xy", speed=None, passes=3, tag=None,
+             mode=None, restored=True, sgt=None):
+    """Write a drag map run (meta.json, raw/drag.json, results.json)."""
+    pr = _Printer(mode_of(data) if mode is None else mode)
+    rng = random.Random(hash((run_id, kind)) & 0xffff)
+    meta = {"run_id": run_id, "version": "0.43.0", "created": time.time(),
+            "tests": ["drivers", "drag"], "done": ["drivers", "drag"],
+            "command": "MOTIONCAL_TEST_DRAG AXIS=%s CONFIRM=1" % axes.upper(),
+            "warnings": [], "errors": [], "finished": time.time(),
+            "drag": {"label": "", "axes": {}, "skipped": {}, "passes": passes,
+                     "speed_asked": speed, "notes": [], "restored": restored}}
+    if tag:
+        meta["tag"] = tag
+    raw = {}
+    for a in axes:
+        p = drag.axis_plan(pr, a, speed)
+        if not p["ok"]:
+            meta["drag"]["skipped"][a] = p["why"]
+            continue
+        for m in p["motors"]:
+            m.pop("fields", None)
+        p["warmup"] = True
+        if sgt:         # as when the test had to shift SGT to get a reading
+            for m in p["motors"]:
+                if m["ok"] and m["reg"] == "DRV_STATUS":
+                    m.update(sgt_was=sgt[0], sgt_used=sgt[1])
+                    p["notes"].append(drag.sgt_note(m["stepper"], sgt[0], sgt[1]))
+        meta["drag"]["axes"][a] = p
+        raw[a] = {"motors": _readings(p, KINDS[kind].get(a), passes, rng)}
+    d = os.path.join(data, "runs", run_id)
+    os.makedirs(os.path.join(d, "raw"), exist_ok=True)
+    with open(os.path.join(d, "raw", drag.RAW_FILE), "w") as f:
+        json.dump(raw, f)
+    exp = {"drag": drag.analyze(d, meta)}
+    res = {"run_id": run_id, "analysis_version": "0.43.0", "experimental": exp,
+           "errors": [], "summary": drag.summary_lines(exp["drag"])}
+    for name, obj in (("meta.json", meta), ("results.json", res)):
+        with open(os.path.join(d, name), "w") as f:
+            json.dump(obj, f)
+    return res
+
+
+def handle(script, data, applied):
+    if not script.startswith("MOTIONCAL_TEST_DRAG"):
+        return None
+    applied.append(script)
+    kv = dict(x.split("=") for x in script.split()[1:])
+    if kv.get("CONFIRM") != "1":
+        raise Exception("repeat the command with CONFIRM=1")
+    _n[0] += 1
+    make_run(data, time.strftime("20270201-%H%M%S") + "-%d" % _n[0], "tight",
+             axes=kv.get("AXIS", "XY").lower(),
+             speed=float(kv["SPEED"]) if kv.get("SPEED") else None,
+             passes=int(kv.get("PASSES", 3)))
+    return True
