@@ -418,6 +418,49 @@ def _fmt_mm(v):
     return "%.0f" % v
 
 
+def stall_tail(raw, v, pos=None, stroke=None):
+    """A stall that persists (0.44.0, finding 17): readings at constant speed
+    that were not zero, then zero to the end, STALL_READINGS or more of them.
+    -> (index into the constant-speed readings of the first zero, position of
+    that reading or None) or None. stroke: only that stroke's readings are
+    looked at for the tail (the check after each stroke), the earlier ones
+    only for "was not zero before"."""
+    import numpy as np
+    raw = np.asarray(raw if raw is not None else [], dtype=float)
+    v = np.asarray(v if v is not None else [], dtype=float)
+    if not len(raw) or len(v) != len(raw):
+        return None
+    keep = v >= 0.995 * float(np.max(v))
+    idx = np.nonzero(keep)[0]
+    if stroke is not None:
+        st = np.asarray(stroke[-len(raw):] if len(stroke) >= len(raw) else stroke)
+        if len(st) == len(raw):
+            last = st[idx][-1] if len(idx) else None
+            tail_idx = idx[st[idx] == last] if last is not None else idx
+        else:
+            tail_idx = idx
+    else:
+        tail_idx = idx
+    if len(tail_idx) < STALL_READINGS:
+        return None
+    z = raw[tail_idx] <= 0
+    if not z[-1]:
+        return None
+    k = len(z)
+    while k > 0 and z[k - 1]:
+        k -= 1
+    run = len(z) - k
+    if run < STALL_READINGS:
+        return None
+    first = tail_idx[k]
+    if not np.any(raw[idx[idx < first]] > 0):
+        return None                     # never read anything but zero
+    p = None
+    if pos is not None and len(pos) == len(raw):
+        p = float(np.asarray(pos, dtype=float)[first])
+    return int(first), p
+
+
 def analyze_axis(axis, rec):
     """The result for one axis: the map (_map_axis), then what the motor
     current of the test adds to it: the currents used, and a reading that
@@ -438,6 +481,23 @@ def analyze_axis(axis, rec):
         raw = np.asarray(m.get("raw") or [], dtype=float)
         v = np.asarray(m.get("v") or [], dtype=float)
         pos = np.asarray(m.get("pos") or [], dtype=float)
+        # 0.44.0: checked before the "reports no load" skip below: normal
+        # readings, then zero to the end, is a stall whatever its share,
+        # placed where the first zero was read
+        tail = stall_tail(raw, v, pos) if len(raw) and len(v) == len(raw) else None
+        if tail is not None:
+            keep = v >= 0.995 * float(np.max(v))
+            n0 = int(np.sum(keep & (raw <= 0)))
+            stalls.append({"motor": name, "readings": n0, "persists": True,
+                           "share": round(n0 / float(max(1, int(np.sum(keep)))), 3),
+                           "at": round(tail[1], 1) if tail[1] is not None else None})
+            continue
+        if len(raw) and float(np.max(raw)) <= 0 and len(v) == len(raw):
+            # zero for the whole axis: a driver that reports nothing here,
+            # or a motor stalled since the warm-up
+            stalls.append({"motor": name, "readings": len(raw), "share": 1.0,
+                           "at": None, "all_zero": True})
+            continue
         if not len(raw) or float(np.min(raw)) == float(np.max(raw)):
             continue                    # nothing read, or a driver that reports no load
         keep = v >= 0.995 * float(np.max(v))
@@ -457,9 +517,11 @@ def analyze_axis(axis, rec):
     less = (" The motor current was %.0f %% lower than usual for this test: run "
             "it again with a smaller reduction." % cut) if cut else ""
     if stalls:
-        st = max(stalls, key=lambda x: x["readings"])
-        who = " and ".join(sorted(x["motor"] for x in stalls))
-        if st["share"] > LIMITS["pinned"] or out["status"] == "no_data":
+        lasting = [x for x in stalls if x.get("persists") and x.get("at") is not None]
+        st = max(lasting or stalls, key=lambda x: x["readings"])
+        who = " and ".join(sorted(x["motor"] for x in (lasting or stalls)))
+        if not lasting and (st["share"] > LIMITS["pinned"] or out["status"] == "no_data"
+                            or st.get("at") is None):
             # at zero for much of the travel, or no map at all (said above):
             # no place to name; a stall cannot be told from a reading out of range
             out["text"].append(
@@ -470,10 +532,11 @@ def analyze_axis(axis, rec):
             where = "at about %s = %s mm" % (A, _fmt_mm(st["at"]))
             out["findings"].insert(0, dict(st, kind="stall", wide=False))
             out["text"].insert(0, (
-                "The load reading of %s fell to zero %s. Zero is where the driver "
+                "The load reading of %s fell to zero %s%s. Zero is where the driver "
                 "sees a stalled motor, so the motor may have lost steps and the "
                 "printer's position may be off. Home the printer again before you "
-                "print.%s" % (who, where, less)))
+                "print.%s" % (who, where, " and stayed there" if st.get("persists")
+                              else "", less)))
             out["verdict"] = "stall"
             out["headline"] = "possible stall %s: home again" % where
             out["check"] = ["Home the printer again (G28) before you print."] + (
@@ -1114,6 +1177,53 @@ def axis_plan(ml, axis, speed=None, grads=None, steppers=None, cut=0.0):
     return out
 
 
+def cut_default(plans):
+    """(per cent, sentence): the current reduction a drag map uses when none
+    is asked for (0.44.0, Alan's decision on finding 44). None (0 %) when any
+    motor read for these axes is read in StealthChop (TMC2209/2226, and a
+    TMC2240 in StealthChop): Trinamic says that reading gets steadier with
+    more current. 25 % less on the others. plans: axis_plan results."""
+    stealth, other = [], []
+    for p in plans:
+        for m in p.get("motors") or []:
+            if not m.get("ok"):
+                continue
+            name = "%s (%s)" % (m["stepper"], (m.get("driver") or "?").upper())
+            if m.get("source") == "StealthChop":
+                if name not in stealth:
+                    stealth.append(name)
+            elif name not in other:
+                other.append(name)
+    if stealth:
+        return 0.0, ("No current reduction: %s %s read in StealthChop, where "
+                     "Trinamic says the load reading is steadier with more "
+                     "current." % (" and ".join(stealth),
+                                   "is" if len(stealth) == 1 else "are"))
+    if other:
+        return CUT_DEFAULT, ("%.0f %% less current: the load reading of %s "
+                             "shows the load more clearly at a lower current "
+                             "(a rule of thumb)." % (CUT_DEFAULT, " and ".join(other)))
+    return CUT_DEFAULT, ""
+
+
+def _stop_on_stall(rec, A):
+    """After a measured stroke (0.44.0, finding 17): a motor whose reading
+    fell to zero and stayed there to the end of the stroke has most likely
+    stalled; the strokes stop here (the caller's finally puts everything
+    back) instead of driving on with a lost position."""
+    for n, m in sorted(rec.items()):
+        if not m.get("raw"):
+            continue
+        hit = stall_tail(m["raw"], m["v"], m.get("pos"), m.get("stroke"))
+        if hit is not None:
+            where = (" at about %s = %s mm" % (A, _fmt_mm(hit[1]))
+                     if hit[1] is not None else "")
+            raise MechError(
+                "possible stall: the load reading of %s fell to zero%s and "
+                "stayed there, so the motor may have lost steps. The test was "
+                "stopped; home the printer again (G28) before you print" % (n, where))
+
+
 def _whys(motors):
     """"stepper_x and stepper_y: <reason>", one part per reason."""
     by = {}
@@ -1151,6 +1261,12 @@ def info(ml):
         out["axes"][axis] = p
     ok = [a for a in ("x", "y") if out["axes"][a]["ok"]]
     out["available"] = bool(ok)
+    # 0.44.0 (finding 44): the default reduction per choice the dialog offers
+    out["cut_defaults"], out["cut_why"] = {}, {}
+    for key, axes in (("X", ("x",)), ("Y", ("y",)), ("XY", ("x", "y"))):
+        c, why = cut_default([out["axes"][a] for a in axes])
+        out["cut_defaults"][key] = int(round(c))
+        out["cut_why"][key] = why
     if not ok:
         wx, wy = out["axes"]["x"]["why"], out["axes"]["y"]["why"]
         out["why"] = ("no motor of X or Y has a driver whose load reading "
@@ -1175,8 +1291,18 @@ def _options(ml, gcmd):
                          "(%.0f mm/s)" % (speed, vmax))
     if speed is not None and speed < MIN_SPEED:
         raise gcmd.error("MotionCal: SPEED must be at least %.0f mm/s" % MIN_SPEED)
-    cut = gcmd.get_float("CURRENT_CUT", CUT_DEFAULT, minval=0., maxval=CUT_MAX)
+    cut = gcmd.get_float("CURRENT_CUT", None, minval=0., maxval=CUT_MAX)
     return speed, passes, cut
+
+
+def _default_cut(ml, axes, speed):
+    """CURRENT_CUT not given: the rule of cut_default for the asked axes."""
+    try:
+        plans = [axis_plan(ml, a, speed) for a in axes]
+    except Exception:
+        logging.exception("MotionCal: drag map default current not worked out")
+        return CUT_DEFAULT, ""
+    return cut_default(plans)
 
 
 def cmd_test_drag(ml, gcmd):
@@ -1187,6 +1313,10 @@ def cmd_test_drag(ml, gcmd):
     exp_stealth.refuse_if_busy(ml, gcmd)
     axes = _axes_asked(gcmd)
     speed, _passes, cut = _options(ml, gcmd)
+    if cut is None:
+        cut, why = _default_cut(ml, axes, speed)
+        if why:
+            gcmd.respond_info("MotionCal: drag map: %s" % why)
     if not ml._guard(gcmd):
         return
     # refused before a run is made when nothing could be measured
@@ -1389,6 +1519,9 @@ def run(ml, gcmd, run_dir, center, meta):
     driver is put back when it ends, also when it fails or is stopped."""
     axes = _axes_asked(gcmd)
     speed, passes, cut = _options(ml, gcmd)
+    cut_why = None
+    if cut is None:
+        cut, cut_why = _default_cut(ml, axes, speed)
     th = ml._toolhead()
     vmax, amax = ml._cfg_limits()
     mid = _mid(ml)
@@ -1397,6 +1530,9 @@ def run(ml, gcmd, run_dir, center, meta):
     res = meta["drag"] = {"label": LABEL, "axes": {}, "skipped": {}, "passes": passes,
                           "speed_asked": speed, "notes": [], "restored": None,
                           "current_cut": cut}
+    if cut_why is not None:
+        res["current_cut_default"] = True
+        res["current_cut_why"] = cut_why
     plans = []
     for a in axes:
         p = axis_plan(ml, a, speed, grads, steppers, cut=cut)
@@ -1520,6 +1656,8 @@ def run(ml, gcmd, run_dir, center, meta):
                 th.wait_moves()
                 if got is not None:
                     _place(got, _segments(ml, th, t0, t1), i, s, into)
+                    if into is rec:
+                        _stop_on_stall(rec, A)
                 done[0] += 1
             # The warm-up: there and back once at least, not measured, so that
             # drivers and belts have settled. Where a StallGuard2 reading

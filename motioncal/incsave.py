@@ -49,6 +49,108 @@ def _first(word_of):
     return (word_of.split() or [""])[0].lower()
 
 
+# -- the catch-all (0.44.0, findings 2 and 3) ------------------------------------
+# Klipper takes any exception out of a G-code command or an API endpoint that is
+# not its own command error as fatal: "Internal error on command" and a shutdown.
+# Every MotionCal command passes through IncludeSaver.wrap and every motioncal/
+# endpoint through webapi's registration, and both turn such an exception into a
+# command error with this text. Settings a test changed are put back in its own
+# `finally` blocks before the exception gets here.
+def _command_error_class(printer):
+    cls = getattr(printer, "command_error", None)
+    if isinstance(cls, type) and issubclass(cls, BaseException):
+        return cls
+    try:
+        import gcode as _kgcode         # klippy's own module, when it runs
+        return _kgcode.CommandError
+    except Exception:
+        return None
+
+
+def is_command_error(exc, printer, extra=None):
+    """True for Klipper's command error (gcmd.error, web_request.error and
+    printer.command_error are all of that class)."""
+    for cls in (_command_error_class(printer), extra):
+        if isinstance(cls, type) and isinstance(exc, cls):
+            return True
+    return False
+
+
+def internal_error_text(where, exc):
+    text = str(exc).strip() or type(exc).__name__
+    return ("MotionCal: internal error in %s: %s (details in klippy.log)"
+            % (where, text.splitlines()[0][:300]))
+
+
+def known_error_text(exc):
+    """A MotionCal error class that slipped out (the text is meant for the
+    user): "MotionCal: <text>"."""
+    text = str(exc).strip()
+    return text if text.startswith("MotionCal") else "MotionCal: " + text
+
+
+def _known(exc):
+    return type(exc).__name__ in ("MotionCalError", "ExpError", "StealthError",
+                                  "MechError", "HomingError", "ExtruderError",
+                                  "PhaseError", "TowerError", "IncludeError",
+                                  "KinematicsError", "MotorError", "RunError",
+                                  "ProfileError")
+
+
+# names whose values are words, not numbers
+_WORD_PARAMS = ("TAG", "RUN", "CHIP", "PHASE_CHIP", "STEPPER", "MOTOR",
+                "BEFORE", "AFTER", "INCLUDES", "AXIS", "SKIP", "MODE")
+
+
+def non_finite_param(gcmd):
+    """(NAME, value) of the first parameter that is "nan", "inf" or a number
+    too large to be finite, or None. Klipper's own get_float takes "nan" as a
+    number and its minval/maxval checks let it through (finding 2)."""
+    import math
+    import re
+    try:
+        params = gcmd.get_command_parameters()
+    except Exception:
+        return None
+    for name, value in sorted((params or {}).items()):
+        if str(name).upper() in _WORD_PARAMS:
+            continue
+        for tok in re.split(r"[,/:]", str(value)):
+            tok = tok.strip()
+            if not tok:
+                continue
+            try:
+                v = float(tok)
+            except ValueError:
+                continue
+            if not math.isfinite(v):
+                return str(name).upper(), str(value)
+    return None
+
+
+def wrap_endpoint(printer, name, func):
+    """A motioncal/ API endpoint handler with the catch-all around it: an
+    exception that is not a command error becomes web_request.error."""
+    def run(web_request):
+        try:
+            return func(web_request)
+        except Exception as e:
+            err = getattr(web_request, "error", None)
+            if is_command_error(e, printer, err):
+                raise
+            if _known(e):
+                text = known_error_text(e)
+            else:
+                logging.exception("MotionCal: internal error in %s", name)
+                text = internal_error_text(name, e)
+            if err is None:
+                raise
+            raise err(text)
+    run.__doc__ = getattr(func, "__doc__", None)
+    run.__name__ = getattr(func, "__name__", "endpoint")
+    return run
+
+
 def stage(ml):
     """Where save code puts its values (section, option, value): MotionCal's
     own list when ml has one, else Klipper's configfile as before."""
@@ -89,6 +191,9 @@ class IncludeSaver:
         self._status = None
         self._asked = None          # the plan of the last refused save
         self.gone = []              # lines of MotionCal's that left a file
+        # sections to take out of Klipper's SAVE_CONFIG block at the save
+        # (0.44.0, finding 5: an [autotune_tmc ...] being switched off)
+        self.removals = []
 
     # -- wiring ----------------------------------------------------------------
     def wrap(self, func):
@@ -99,16 +204,43 @@ class IncludeSaver:
             outer = self.depth == 0
             if outer:
                 self.staged = {}
+                self.removals = []
                 self.allow = self._param(gcmd, "INCLUDES")
                 self.direct = self._param(gcmd, "SAVE") == "1"
             self.depth += 1
             try:
+                if outer:
+                    bad = non_finite_param(gcmd)
+                    if bad is not None and getattr(gcmd, "error", None):
+                        raise gcmd.error("MotionCal: %s=%s is not a usable "
+                                         "number" % bad)
                 return func(gcmd)
+            except Exception as e:
+                printer = getattr(self.ml, "printer", None)
+                err = getattr(gcmd, "error", None)
+                if is_command_error(e, printer, err):
+                    raise
+                try:
+                    name = gcmd.get_command()
+                except Exception:
+                    name = getattr(func, "__name__", "a MotionCal command")
+                    name = name[4:] if name.startswith("cmd_") else name
+                if _known(e):
+                    logging.info("MotionCal: %s refused: %s", name, e)
+                    text = known_error_text(e)
+                else:
+                    logging.exception("MotionCal: internal error in %s", name)
+                    text = internal_error_text(name, e)
+                if err is None:
+                    raise
+                raise err(text)
             finally:
                 self.depth -= 1
                 if outer:
                     self.staged = {}
+                    self.removals = []
                     self.allow, self.direct = None, False
+                    cfgsave.PROTECTED.clear()
         run.__doc__ = getattr(func, "__doc__", None)
         return run
 
@@ -122,6 +254,67 @@ class IncludeSaver:
 
     def put(self, section, option, value):
         self.staged[(section, str(option).lower())] = str(value)
+
+    def remove(self, section):
+        """Take [section] out of Klipper's SAVE_CONFIG block at this save
+        (configfile.remove_section, just before SAVE_CONFIG). Values staged
+        for that section are then not saved. Put back if the save fails."""
+        if section.lower() not in [r.lower() for r in self.removals]:
+            self.removals.append(section)
+
+    def _remove_sections(self, sections):
+        """configfile.remove_section for each; returns what is needed to put
+        Klipper's list back (or None where this firmware has no such call)."""
+        cfg = self.ml.printer.lookup_object("configfile")
+        if not sections or not hasattr(cfg, "remove_section"):
+            return None
+        fc, holder = self._autosave()
+        undo = None
+        if fc is not None:
+            undo = {"flag": bool(getattr(holder, "save_config_pending", False)),
+                    "pending": dict(holder.status_save_pending), "sections": {}}
+            for sec in sections:
+                if fc.has_section(sec):
+                    undo["sections"][sec] = [(o, fc.get(sec, o, raw=True))
+                                             for o in fc.options(sec)]
+        for sec in sections:
+            cfg.remove_section(sec)
+            logging.info("MotionCal: [%s] taken out of Klipper's list for SAVE_CONFIG", sec)
+        return undo
+
+    def _klipper_removing(self):
+        """Sections Klipper itself takes out at its next SAVE_CONFIG (removed
+        this session, e.g. BED_MESH_PROFILE REMOVE): going away anyway (R5 7)."""
+        fc, holder = self._autosave()
+        if fc is None:
+            return []
+        return [s for s, v in holder.status_save_pending.items() if v is None]
+
+    def _block_left(self, removals):
+        """True when Klipper's list of saved sections is empty after the
+        removals while printer.cfg's SAVE_CONFIG block still holds one of
+        them: Klipper's SAVE_CONFIG would write nothing then."""
+        fc, _ = self._autosave()
+        if fc is None or fc.sections():
+            return False
+        held = set(" ".join(s.lower().split())
+                   for s in cfgsave.autosave_options(self.main()))
+        return any(" ".join(r.lower().split()) in held for r in removals)
+
+    def _unremove(self, undo):
+        fc, holder = self._autosave()
+        if fc is None or not undo:
+            return
+        try:
+            for sec, items in undo["sections"].items():
+                if not fc.has_section(sec):
+                    fc.add_section(sec)
+                for o, v in items:
+                    fc.set(sec, o, v)
+            holder.status_save_pending = undo["pending"]
+            holder.save_config_pending = undo["flag"]
+        except Exception:
+            logging.exception("MotionCal: putting back a removed section failed")
 
     # -- the config files --------------------------------------------------------
     def main(self):
@@ -226,8 +419,8 @@ class IncludeSaver:
                 smooth = getattr(ml, "_shaper_types", lambda: ((), ()))()[1]
                 if t in smooth or ("smoother_freq_" + a) in have:
                     opts["smoother_freq_" + a] = "%.1f" % float(f)
-                if d is not None:
-                    opts["damping_ratio_" + a] = "%.3f" % float(d)
+                # (0.44.0: no damping in the row means Klipper's default 0.1)
+                opts["damping_ratio_" + a] = "%.3f" % (0.1 if d is None else float(d))
                 add("input_shaper", opts)
             elif kind == "motor":
                 add(item["section"], item.get("options"))
@@ -415,6 +608,14 @@ class IncludeSaver:
         nothing of MotionCal's is left in Klipper's list of unsaved values."""
         ml = self.ml
         staged, self.staged = dict(self.staged), {}
+        removals, self.removals = list(self.removals), []
+        gone = set(r.lower() for r in removals)
+        for k in [k for k in staged if k[0].lower() in gone]:
+            # e.g. a homing value for an [autotune_tmc ...] switched off in the
+            # same save: that section must not come back with only this option
+            logging.info("MotionCal: [%s] %s not saved: the section is being "
+                         "switched off", k[0], k[1])
+            del staged[k]
         want = {}
         for (sec, opt), val in staged.items():
             want.setdefault(sec, {})[opt] = val
@@ -476,11 +677,32 @@ class IncludeSaver:
         in_files.update(plan["kept"])
         rest = [(k, v) for k, v in staged.items() if k not in in_files]
         snap = self._snapshot([k for k, _ in rest])
+        undo = dropped = None
         try:
             cfg = ml.printer.lookup_object("configfile")
+            undo = self._remove_sections(removals)
             for (sec, opt), val in rest:
                 cfg.set(sec, opt, val)
-            if rest or self._klipper_pending():
+            if not rest and removals and self._block_left(removals):
+                # 0.44.0 (R2 1): Klipper's list is empty now, and its
+                # SAVE_CONFIG then writes nothing, so the removed section
+                # would stay in the block: MotionCal takes the block out
+                # itself (it holds nothing else), then restarts
+                dropped = cfgsave.drop_autosave_block(
+                    self.main(), list(removals) + self._klipper_removing(),
+                    self.backups(), os.path.dirname(os.path.abspath(self.main())),
+                    self._reader())
+                ml._msg(gcmd, "%s taken out of the SAVE_CONFIG block at the end of "
+                        "%s by MotionCal itself: the block held nothing else, and "
+                        "Klipper's SAVE_CONFIG writes nothing then. A copy of the "
+                        "file is in %s. Klipper restarts" % (
+                            ", ".join("[%s]" % r for r in removals),
+                            os.path.basename(self.main()), dropped))
+                if hasattr(ml.gcode, "request_restart"):
+                    ml.gcode.request_restart("restart")
+                else:
+                    ml.gcode.run_script_from_command("RESTART")
+            elif rest or self._klipper_pending():
                 ml.gcode.run_script_from_command("SAVE_CONFIG")
             else:
                 # everything went into included files: restart as SAVE_CONFIG does
@@ -491,6 +713,13 @@ class IncludeSaver:
                     ml.gcode.run_script_from_command("RESTART")
         except Exception as e:
             out = self._withdraw(snap) if rest else True
+            self._unremove(undo)
+            if dropped:
+                try:
+                    import shutil
+                    shutil.copy2(dropped, os.path.realpath(self.main()))
+                except OSError:
+                    logging.exception("MotionCal: putting printer.cfg back failed")
             bad = cfgsave.include_restore(done)
             try:
                 if done:

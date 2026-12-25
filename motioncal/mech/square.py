@@ -472,12 +472,18 @@ def _ticks(geo):
     L, sp = geo["size"], geo["spacing"]
     y_front, y_back = geo["wall"] / 2., L - geo["wall"] / 2.
     first = geo["chamfer"] + 6.
+    # 0.44.0 (E.md 4): on a small square the 5 mm pitch made C's three and
+    # D's four dashes on the back wall run into one bar. The pitch shrinks
+    # so that the gap between the two groups stays at least two pitches
+    # (D spans 3.6 pitches, C 2.6, gap = L - 2 first - 6.2 pitches).
+    pitch = max(1.5, min(5., (L - 2. * first) / 8.2))
+    dash = min(3., 0.6 * pitch)
     out = []
     for count, x0, sign, y in ((1, first, 1., y_front), (2, L - first, -1., y_front),
                                (3, L - first, -1., y_back), (4, first, 1., y_back)):
         for k in range(count):
-            xs = x0 + sign * 5. * k
-            xe = xs + sign * 3.
+            xs = x0 + sign * pitch * k
+            xe = xs + sign * dash
             out.append([(xs, y - sp / 2.), (xe, y - sp / 2.),
                         (xe, y + sp / 2.), (xs, y + sp / 2.)])
     return out
@@ -693,7 +699,7 @@ def _setup(kinfo, settings, raw=None):
                       "proposal": list(s.get("proposal") or s["lines"]),
                       "confirmed": bool(s["confirmed"]),
                       "macro": (s.get("macro") or {}).get("name") or "",
-                      "hash": (s.get("macro") or {}).get("hash") or ""}
+                      "hash": s.get("hash") or (s.get("macro") or {}).get("hash") or ""}
     out["confirmed"] = out["start"]["confirmed"] and out["end"]["confirmed"]
     # for a check print: which macros load a skew profile, and whether the
     # start lines as they stand do
@@ -721,7 +727,8 @@ def store_lines(ml, lines):
                              "home and heat")
         tp.check_filled(tp.fill(clean, 200, 60, 0), which)
         m = shown[which].get("macro") or {}
-        st[which] = {"macro": m.get("name") or "", "hash": m.get("hash") or "",
+        st[which] = {"macro": m.get("name") or "",
+                     "hash": shown[which].get("hash") or m.get("hash") or "",
                      "lines": clean, "time": time.time()}
     _off(ml, tp.settings_store, ml.data_dir, st)
     return _setup(k, st, getattr(ml, "settings", None))
@@ -1331,7 +1338,12 @@ class PrintGuard:
             return self.reactor.NEVER
         return eventtime + self.WATCH
 
-    def _put_back(self, run):
+    # 0.44.0 (E.md 5): after these the skew correction is left off, as after
+    # any cancelled print (the user's cancel macro may have cleared it on
+    # purpose); only the acceleration is put back
+    SKEW_LEFT_OFF = ("was cancelled", "stopped with an error", "was reset")
+
+    def _put_back(self, run, skew=True):
         """Send what puts the remembered state back and read it back; the
         memory is dropped first, so that nothing runs this twice. `run` must
         be a way to run G-code in turn (inside a command, or with the G-code
@@ -1352,13 +1364,14 @@ class PrintGuard:
             if now is None or abs(now - saved["accel"]) > 0.5:
                 problems.append("max_accel is %s, was %s" % (
                     _n(now) if now is not None else "unknown", _n(saved["accel"])))
-        if not saved["keep"]:
+        if not saved["keep"] and skew:
             problems += put_factors(self.ml, saved["factors"], run)
         return saved, problems
 
     def _restore(self, how, from_command=False, respond=None):
         if self.saved is None:
             return False
+        skew = from_command or how not in self.SKEW_LEFT_OFF
         if from_command:
             saved, problems = self._put_back(self.gcode.run_script_from_command)
         else:
@@ -1366,17 +1379,24 @@ class PrintGuard:
             # (a cancel macro) and keep everything else out meanwhile
             get = getattr(self.gcode, "get_mutex", None)
             if get is None:
-                saved, problems = self._put_back(self.gcode.run_script)
+                saved, problems = self._put_back(self.gcode.run_script, skew)
             else:
                 with get():
-                    saved, problems = self._put_back(self.gcode.run_script_from_command)
+                    saved, problems = self._put_back(
+                        self.gcode.run_script_from_command, skew)
         if saved is None:               # END ran while this waited its turn
             return False
         f = saved["factors"]
         on = bool(f) and any(abs(v) > 1e-12 for v in f)
         parts = []
+        left_off = not skew and not saved["keep"]
         if saved["check"]:
             parts.append("Skew correction was left as it was")
+        elif left_off:
+            parts.append("Skew correction is left off, as after any cancelled "
+                         "print%s" % ("; load your profile again (SKEW_PROFILE "
+                                      "LOAD=...) before the next print, if its "
+                                      "start lines do not" if on else ""))
         elif f is not None:
             parts.append("Skew correction is back as it was: %s"
                          % (in_degrees(f) if on else "off"))
@@ -1393,7 +1413,8 @@ class PrintGuard:
                 if parts else "")
         self.last = {"time": time.time(), "how": how, "problems": problems}
         self._note(ended=self.last["time"], how=how, problems=problems,
-                   restored=(not problems) if parts else None)
+                   restored=(not problems) if parts else None,
+                   skew_left_off=bool(left_off))
         logging.info(msg)
         try:
             (respond or self.gcode.respond_info)(msg)
@@ -1606,7 +1627,10 @@ def cmd_apply(ml, gcmd):
         if queue:
             cfgsave.pending_add(ml.data_dir, {
                 "key": "skew", "kind": "skew", "title": title, "want": want,
-                "before": before, "undo": ["MOTIONCAL_SQUARE_APPLY UNDO=1"]})
+                "before": before, "undo": ["MOTIONCAL_SQUARE_APPLY UNDO=1"],
+                # 0.44.0: which result was used, so that the undo can say
+                # so on that result (finding 33)
+                "result_id": rec.get("id")})
             ml._pending_cache = None
         cfgsave.finish(ml.data_dir, crec, cfgsave.APPLIED, now=want, queued=queue)
         ml._cfg_cache = None
@@ -1659,7 +1683,30 @@ def _undo(ml, gcmd):
     if problems:
         raise gcmd.error("MotionCal: the skew correction is not back as it was: %s"
                          % "; ".join(problems))
+    _forget_applied(ml, (item or {}).get("result_id"), name)
     ml._msg(gcmd, "skew correction and the profile %s are back as they were" % name)
+
+
+def _forget_applied(ml, rid, name):
+    """After "put everything back" (0.44.0, finding 33): the result that was
+    used no longer reads "used, stored as profile ...". rid: the result's id
+    as the waiting list noted it; for an entry written before 0.44.0, the
+    newest result used with that profile."""
+    try:
+        d = _off(ml, load, ml.data_dir)
+        results = d.get("results") or []
+        hit = [r for r in results if rid and r.get("id") == rid]
+        if not hit and not rid:
+            used = [r for r in results if (r.get("applied") or {}).get("profile") == name]
+            used.sort(key=lambda r: (r.get("applied") or {}).get("time") or 0, reverse=True)
+            hit = used[:1]
+        if not hit:
+            return
+        for r in hit:
+            r["applied"] = None
+        _off(ml, update, ml.data_dir, results=results)
+    except Exception:
+        logging.exception("MotionCal square: noting the undo failed")
 
 
 COMMANDS = (

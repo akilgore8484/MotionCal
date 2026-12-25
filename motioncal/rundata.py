@@ -16,7 +16,7 @@ import threading
 # small things needed here are the same as in runs.py; a test compares them.
 
 PORT_FILE = "service_port.json"   # where the MotionCal service notes its port
-RUN_ID = re.compile(r"^\d{8}-\d{6}(-\d{1,3})?$")
+RUN_ID = re.compile(r"^\d{8}-\d{6}(-\d{1,3})?\Z")     # \Z: no newline (0.44.0)
 
 
 def is_run_id(text):
@@ -50,7 +50,7 @@ def plain(o):
     return str(o)
 
 
-def fresh_results(meta, results):
+def fresh_results(meta, results, rating=True):
     """Stored results as the page should see them now. A sensorless homing
     result worked out by an earlier version is worked out again from the
     run's meta (exp_homing.refresh; pure, a few dozen trial moves), so that
@@ -65,6 +65,14 @@ def fresh_results(meta, results):
             return exp_homing.refresh(meta, results) or results
     except Exception:
         logging.exception("motioncal: stored homing result left as it is")
+    # 0.44.0: a belt result of an earlier version gets the new rating from
+    # its stored curves (in memory; the file stays as it is)
+    try:
+        if rating and isinstance(results, dict) and results.get("belts"):
+            from .analysis import belts
+            belts.add_stored_ratings(results)
+    except Exception:
+        logging.exception("motioncal: stored belt result left without rating")
     return results
 
 
@@ -134,6 +142,8 @@ class RunStore:
             meta = read_json(os.path.join(d, "meta.json"))
         except Exception:
             return None
+        if not isinstance(meta, dict):
+            return None
         kind = "measurement"
         summary = []
         if sig[1] is not None:
@@ -144,7 +154,8 @@ class RunStore:
             try:
                 res = read_json(os.path.join(d, "results.json"))
                 self._maps[rid] = (sig[2], maps_bytes(res))
-                summary = fresh_results(meta, res).get("summary") or []
+                summary = fresh_results(meta, res, rating=False).get(
+                    "summary") or []
             except Exception:
                 pass
         entry = {"id": rid, "created": meta.get("created"),
@@ -226,9 +237,16 @@ class RunStore:
             p = os.path.join(d, name + ".json")
             if os.path.exists(p):
                 try:
-                    out[name] = read_json(p)
+                    v = read_json(p)
                 except Exception as e:
                     out[name + "_error"] = str(e)
+                    continue
+                if isinstance(v, dict):
+                    out[name] = v
+                else:
+                    # 0.44.0 (J.md 8): valid JSON of the wrong shape
+                    out[name + "_error"] = "%s.json is not what MotionCal " \
+                        "writes (no object)" % name
         if "meta" not in out:
             return None
         if "results" in out:        # before the driver snapshot is dropped

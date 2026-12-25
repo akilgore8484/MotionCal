@@ -6,6 +6,8 @@ toolhead displacement u that moves the target motor by 1 mm while every other
 motion stepper stays still.
 """
 
+import math
+
 import numpy as np
 
 
@@ -88,6 +90,18 @@ def lift_axis_limits(kin, accel):
         if new != list(arr):
             saved["max_accels"] = arr
             kin.max_accels = tuple(new) if isinstance(arr, tuple) else new
+            # limited_cartesian keeps the length of the X/Y limit pair apart
+            hyp = getattr(kin, "xy_hypot_accel", None)
+            if isinstance(hyp, (int, float)) and not isinstance(hyp, bool):
+                saved["xy_hypot_accel"] = hyp
+                kin.xy_hypot_accel = math.hypot(new[0], new[1])
+    # 0.44.0 (finding 23): with scale_xy_accel on, Kalico scales every move's
+    # acceleration by a ratio of the limits, so raising them is not enough;
+    # scaling is switched off for the sweep, as Kalico's own resonance test does
+    sc = getattr(kin, "scale_per_axis", None)
+    if isinstance(sc, bool) and sc:
+        saved["scale_per_axis"] = sc
+        kin.scale_per_axis = False
 
     def restore():
         for name, v in saved.items():

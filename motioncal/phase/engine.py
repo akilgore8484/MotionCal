@@ -219,9 +219,51 @@ class PhaseMotor:
         return phases * self.stepper.get_step_dist() if phases else None
 
     # --- profile ----------------------------------------------------------
+    def check_profile(self, profile):
+        """Raise PhaseError when the helper cannot hold this profile (too
+        many harmonics, a harmonic above its highest order, too many points
+        in a series). Touches nothing (0.44.0: checked before loading, so a
+        refused table never leaves half of itself in the helper)."""
+        if not profile:
+            return
+        harm = list(profile.harmonics)
+        nat = getattr(self, "native", None)
+        if nat is None:
+            return
+        mh = getattr(nat, "max_harm", None)
+        mo = getattr(nat, "max_order", None)
+        if mh is not None and len(harm) > mh:
+            raise PhaseError("%s: %d harmonics, at most %d"
+                             % (self.name, len(harm), mh))
+        if any(int(h) < 1 or (mo is not None and int(h) > mo) for h in harm):
+            raise PhaseError("%s: harmonics %s outside the helper's limits"
+                             % (self.name, harm))
+        for key in ("neg", "pos"):
+            for h in harm:
+                pts = profile.series(key, h)
+                if len(pts) > nat.max_pts:
+                    raise PhaseError("%s H%d %s: %d points, at most %d"
+                                     % (self.name, h, key, len(pts),
+                                        nat.max_pts))
+
     def load(self, profile):
-        """Push a tables.MotorProfile (None clears)."""
-        self.profile = profile
+        """Push a tables.MotorProfile (None clears). A profile the helper
+        refuses leaves the motor with no profile at all (never half of one:
+        0.43.1 kept self.profile set and the series loaded so far)."""
+        self.check_profile(profile)
+        try:
+            self._load(profile)
+        except Exception:
+            self.profile = None
+            try:
+                arr = self.native.ffi.new("int[]", 1)
+                self.lib.mc_phase_set_harmonics(self.wrapper, 0, arr)
+            except Exception:
+                logging.exception("motioncal: %s: clearing the phase helper "
+                                  "failed", self.name)
+            raise
+
+    def _load(self, profile):
         harm = profile.harmonics if profile else []
         n = len(harm)
         arr = self.native.ffi.new("int[]", max(n, 1))
@@ -231,6 +273,7 @@ class PhaseMotor:
             raise PhaseError("%s: harmonics %s outside the helper's limits"
                              % (self.name, harm))
         if not profile:
+            self.profile = None
             return
         mm_per_rad = profile.period_mm / (2. * math.pi)
         for d, key in ((0, "neg"), (1, "pos")):
@@ -254,6 +297,7 @@ class PhaseMotor:
         g[1] = profile.ramp_speed(self.engine.motor_accel())
         self.ramp_speed = g[1]
         self.lib.mc_phase_set_gain(self.wrapper, *g)
+        self.profile = profile          # only once every part is in
 
     # --- per flush --------------------------------------------------------
     def mute_state(self):
@@ -353,6 +397,8 @@ class PhaseMotor:
     def status(self):
         p = self.profile
         return {"attached": self.attached, "wanted": self.wanted,
+                # 0.44.0: Off or Clear pressed; stays off after a restart
+                "kept_off": bool(getattr(self, "kept_off", False)),
                 "active": self.attached and self.mute_reason is None,
                 "muted": self.mute_reason,
                 "harmonics": list(p.harmonics) if p else [],

@@ -5,7 +5,10 @@
 #   MOTIONCAL_PHASE ACTION=RESTORE STEPPER=   go back to the previous profile
 #   MOTIONCAL_PHASE ACTION=REBUILD [STEPPER=] build the table again from its
 #                                             calibration's stored readings
-#   MOTIONCAL_PHASE ACTION=CLEAR STEPPER=     remove the profile (off)
+#   MOTIONCAL_PHASE ACTION=CLEAR STEPPER=     unload the profile and move its
+#                                             file aside (.cleared.json)
+#   Off and Clear are remembered per motor (a marker phase/off-<stepper>)
+#   and last across restarts until ON or a new calibration (0.44.0).
 #   MOTIONCAL_PHASE ACTION=SET STEPPER= H= MAG=<rad> [PHA=<rad>]
 #                   [DIR=POS|NEG|BOTH]     constant correction, for testing
 #   MOTIONCAL_PHASE ACTION=REF STEPPER= MSCNT=0..1023
@@ -125,6 +128,16 @@ class PhaseControl:
                                            "not be loaded (%s)" % (n, e))
                 if self.store.notes.get(n):
                     logging.warning("motioncal: %s", self.store.notes[n])
+                # 0.44.0: Off and Clear are remembered across restarts
+                try:
+                    m.kept_off = self.store.is_off(n)
+                except Exception:
+                    logging.exception("motioncal: %s kept-off marker not "
+                                      "read", n)
+                    m.kept_off = False
+                if m.kept_off:
+                    logging.info("motioncal: %s phase correction kept off "
+                                 "(switched off by the user)", n)
             self.engine.connect()
             self._wrap_commands()
         except Exception as e:
@@ -268,7 +281,8 @@ class PhaseControl:
         where waiting is allowed."""
         if self.engine is None or not self.autostart_wanted:
             return
-        names = [n for n, m in self.engine.motors.items() if m.profile]
+        names = [n for n, m in self.engine.motors.items()
+                 if m.profile and not getattr(m, "kept_off", False)]
         if not names:
             return
         # When nothing needs waiting for it can be done at once (always so in
@@ -337,7 +351,8 @@ class PhaseControl:
                 retry and not getattr(self, "autostart_error", None)):
             return False
         names = [n for n, m in engine.motors.items()
-                 if m.profile and not m.attached]
+                 if m.profile and not m.attached
+                 and not getattr(m, "kept_off", False)]
         if not names:
             self.autostart_error = None
             return True
@@ -387,6 +402,8 @@ class PhaseControl:
                 state = "ON"
             elif st["attached"]:
                 state = "on, held back: %s" % st["muted"]
+            elif st.get("kept_off"):
+                state = "off (kept off after restart)"
             else:
                 state = "off"
             lines.append("%s: %s; harmonics %s; %d table points%s"
@@ -395,6 +412,47 @@ class PhaseControl:
                             st["points"],
                             "; " + st["source"] if st["source"] else ""))
         gcmd.respond_info("MotionCal phase correction\n" + "\n".join(lines))
+
+    def _keep(self, gcmd, names, off, why):
+        """Remember (off=True) or forget the user's Off per motor, so that it
+        lasts across restarts (0.44.0). A marker that cannot be written is
+        said; the switch itself has already happened."""
+        for n in names:
+            m = self.engine.motors[n]
+            try:
+                if off:
+                    self.store.mark_off(n, why)
+                else:
+                    self.store.clear_off(n)
+                m.kept_off = off
+            except OSError as e:
+                m.kept_off = off
+                gcmd.respond_info(
+                    "MotionCal: %s: %s, but this could not be stored (%s), so "
+                    "%s" % (n, "switched off" if off else "switched on", e,
+                            "it comes back on at the next Klipper start"
+                            if off else "it stays off after the next Klipper "
+                            "start; press On again then"))
+
+    def released(self, name, gcmd=None):
+        """A new table was calibrated for this motor: Off no longer holds.
+        A marker that cannot be removed is said (R1): the new table would
+        otherwise stay off after the next restart without a word."""
+        m = self.engine.motors.get(name) if self.engine else None
+        try:
+            self.store.clear_off(name)
+        except OSError as e:
+            logging.exception("motioncal: %s kept-off marker not removed", name)
+            text = ("MotionCal: %s: the note that kept phase correction off "
+                    "could not be removed (%s), so the new table stays off "
+                    "after the next Klipper start; press On then" % (name, e))
+            try:
+                (gcmd.respond_info if gcmd is not None
+                 else self.gcode.respond_info)(text)
+            except Exception:
+                logging.exception("motioncal: message not sent")
+        if m is not None:
+            m.kept_off = False
 
     # -- command -----------------------------------------------------------
     help_PHASE = "MotionCal phase correction: status, on/off, profiles"
@@ -414,6 +472,11 @@ class PhaseControl:
                                      % ", ".join(missing))
             self.engine.set_enabled(names, action == "ON")
             self.autostart_error = None      # the user has decided
+            # R1: only motors that have a table are remembered as kept off
+            # (a motor never calibrated is simply off); ON clears any marker
+            keep = names if action == "ON" else [
+                n for n in names if self.engine.motors[n].profile is not None]
+            self._keep(gcmd, keep, action == "OFF", "switched off")
             self._report(gcmd)
         elif action == "SET":
             name = self._motors(gcmd, True)[0]
@@ -451,15 +514,43 @@ class PhaseControl:
             name = self._motors(gcmd, True)[0]
             self.engine.set_enabled([name], False)
             self.engine.load(name, None)
+            # 0.44.0: the table file is moved aside, not left to be loaded
+            # again at the next start
+            try:
+                aside = self.store.move_aside(name)
+            except OSError as e:
+                aside = None
+                gcmd.respond_info(
+                    "MotionCal: %s: the stored table could not be moved aside "
+                    "(%s); it stays off all the same" % (name, e))
+            if aside:
+                gcmd.respond_info("MotionCal: %s: the stored table was moved "
+                                  "to %s" % (name, os.path.basename(aside)))
+            self._keep(gcmd, [name], True, "cleared")
             self._report(gcmd)
         elif action == "REBUILD":
             self._rebuild(gcmd)
         elif action == "RESTORE":
             name = self._motors(gcmd, True)[0]
-            if not self.store.restore_previous(name):
+            try:
+                done = self.store.restore_previous(name)
+            except (OSError, ValueError, KeyError, TypeError,
+                    tables.ProfileError) as e:
+                # 0.44.0: a damaged .prev file is a refusal, not a shutdown;
+                # the table in use is unchanged
+                raise gcmd.error(
+                    "MotionCal: %s: the previous table cannot be read (%s: "
+                    "%s); nothing was changed" % (name, type(e).__name__, e))
+            if not done:
                 raise gcmd.error("MotionCal: no previous profile for %s"
                                  % name)
-            self.engine.load(name, self.store.load(name))
+            try:
+                self.engine.load(name, self.store.load(name))
+            except (eng.PhaseError, ValueError) as e:
+                raise gcmd.error(
+                    "MotionCal: %s: the previous table was put back on disk "
+                    "but cannot be loaded (%s); phase correction is off for "
+                    "this motor" % (name, e))
             self._report(gcmd)
         elif action == "REF":
             name = self._motors(gcmd, True)[0]

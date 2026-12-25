@@ -1178,11 +1178,25 @@ def analyze(kin, passes, f_range=DEFAULT_RANGE_HZ):
     warnings = []
     frac_above = float(np.mean(above)) if above else 0.
     if frac_above > 0.5:
-        warnings.append("%.0f %% of the vibration lies above %.0f Hz; pick a "
-                        "higher frequency range" % (100 * frac_above, f_range))
+        # 0.44.0 (I.md also-noticed): no setting changes the range, so no
+        # advice to pick another one
+        warnings.append("%.0f %% of the vibration lies above %.0f Hz, the top "
+                        "of the range this test measures, so the figures here "
+                        "show only part of it" % (100 * frac_above, f_range))
+    try:
+        flat = np.asarray(surf, float)
+        dead = bool(flat.size) and not np.any(flat > 0)
+    except (TypeError, ValueError):
+        dead = False
+    if dead:
+        # 0.44.0 (I.md also-noticed): a sensor whose readings never changed
+        warnings.append("the sensor's readings did not change during the "
+                        "test (no vibration at any speed): check that it is "
+                        "connected and is the one on the toolhead, then run "
+                        "the test again")
     for m, p in profiles.items():
         if p.get("warning"):
-            warnings.append("motor %s: %s" % (m, p["warning"]))
+            warnings.append("%s: %s" % (motor_name(m), p["warning"]))
     out = {"kinematics": kin, "speeds": speeds,
            "measured": {str(a): v for a, v in measured.items()},
            "angles": angles, "surface": surf, "kind": kind,
@@ -1193,13 +1207,25 @@ def analyze(kin, passes, f_range=DEFAULT_RANGE_HZ):
                 "motor_profiles": profiles, "symmetry_pct": sym,
                 "f_range": f_range, "energy_above_range": frac_above,
                 "warnings": warnings})
+    if is_corexy(kin):
+        out["motor_names"] = dict(COREXY_MOTOR_NAMES)       # 0.44.0
     return out
 
 
 # -- plain words for the report and the summary line --------------------------------------
 # (the dashboard says the same in web/index.html: viWhere, viAvoidLine, ...)
-MOTOR_NAMES = {"a": "motor A", "b": "motor B", "x": "the X motor",
-               "y": "the Y motor"}
+# 0.44.0 (0.43.1 review, finding 41; the owner's decision): Voron's letters
+# with the stepper beside them. The stored keys keep their meaning in every
+# version: "a" is the motor that turns alone on the 45 degree (+X+Y)
+# diagonal, which is Klipper's stepper_x (Voron's B motor); "b" is stepper_y
+# (Voron's A motor). Belt A (the +X-Y sweep) is driven by stepper_y.
+MOTOR_NAMES = {"a": "motor B (stepper_x)", "b": "motor A (stepper_y)",
+               "x": "the X motor", "y": "the Y motor"}
+COREXY_MOTOR_NAMES = {"a": MOTOR_NAMES["a"], "b": MOTOR_NAMES["b"]}
+
+
+def motor_name(m):
+    return MOTOR_NAMES.get(m, "motor " + str(m).upper())
 
 
 def _num(v):
@@ -1232,12 +1258,14 @@ def motors_text(motor_speeds):
     ms = sorted((motor_speeds or {}).items())
     if not ms:
         return ""
-    names = [MOTOR_NAMES.get(m, "motor " + str(m).upper()) for m, _ in ms]
+    # Voron's A motor first
+    ms = sorted(ms, key=lambda x: {"b": 0, "a": 1}.get(x[0], 2))
+    names = [motor_name(m) for m, _ in ms]
     if len({_num(v) for _, v in ms}) == 1:
         if len(ms) == 1:
             who = names[0]
         elif all(n.startswith("motor ") for n in names):
-            who = "motors " + _join(n[6:] for n in names)
+            who = _join(names)
         else:
             who = "the " + _join(n[4:-6] for n in names) + " motors"
         return "%s at %s mm/s" % (who, _num(ms[0][1]))
@@ -1373,11 +1401,13 @@ def travel_text(v):
 
 
 def motor_label(m, prof):
-    """'Motor A resonance' for a peak wide enough to measure, 'Motor A
-    strongest tone' for a single narrow line (most often the tone the
-    motor makes at one speed)."""
-    return "Motor %s %s" % (str(m).upper(), "strongest tone"
-                            if prof.get("too_narrow") else "resonance")
+    """'Motor A (stepper_y) resonance' for a peak wide enough to measure,
+    'Motor B (stepper_x) strongest tone' for a single narrow line (most
+    often the tone the motor makes at one speed)."""
+    n = COREXY_MOTOR_NAMES.get(m)
+    n = "M" + n[1:] if n else "Motor %s" % str(m).upper()
+    return "%s %s" % (n, "strongest tone" if prof.get("too_narrow")
+                      else "resonance")
 
 
 def motor_text(prof):

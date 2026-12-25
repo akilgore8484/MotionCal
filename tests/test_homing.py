@@ -928,9 +928,54 @@ class Runner(unittest.TestCase):
             return orig(script)
         ml.gcode.run_script_from_command = flaky
         res, meta, g = run_tune(ml)
-        self.assertEqual(seen[0], 1)
+        # 0.44.0 (finding 18): tried twice; then no closing home, axes not
+        # homed, and the message says so
+        self.assertEqual(seen[0], 2)
         self.assertEqual(meta["errors"],
-                         ["tmc2209 stepper_x SGTHRS not restored to 3; restart Klipper"])
+                         ["tmc2209 stepper_x SGTHRS NOT restored to 3; restart Klipper"])
+        self.assertFalse(res["restored"])
+        self.assertFalse(res["rehomed"])
+        self.assertEqual(ml.rehomes, [])
+        self.assertTrue(any("could NOT be put back" in w for w in meta["warnings"]))
+
+    def test_stop_with_a_failed_restore_says_so_and_unhomes(self):
+        # R1 finding 1: on the Stop path too
+        ml = self.ml(voron02(), info(steps=400), value=3)
+        ml.stop_after = 7
+        orig = ml.gcode.run_script_from_command
+
+        def flaky(script):
+            if script.startswith("SET_TMC_FIELD") and script.endswith("VALUE=3"):
+                raise Err("timeout")
+            return orig(script)
+        ml.gcode.run_script_from_command = flaky
+        meta = {"errors": [], "warnings": []}
+        with self.assertRaises(webapi.Stopped):
+            hm.tune(ml, Gcmd("MOTIONCAL_TUNE_HOMING AXIS=X CONFIRM=1"), "/nowhere",
+                    ml.center, meta)
+        h = meta["homing"]["x"]
+        self.assertFalse(h["restored"])
+        self.assertTrue(h.get("unhomed"))
+        self.assertTrue(any("NOT restored" in m for m in ml.msgs))
+        self.assertFalse(any("put back to 3 now" in m for m in ml.msgs))
+
+    def test_one_failed_restore_is_tried_again(self):
+        ml = self.ml(voron02(), info(steps=400), value=3)
+        orig = ml.gcode.run_script_from_command
+        seen = [0]
+
+        def flaky(script):
+            if script.startswith("SET_TMC_FIELD") and script.endswith("VALUE=3"):
+                seen[0] += 1
+                if seen[0] == 1:
+                    raise Err("timeout")
+            return orig(script)
+        ml.gcode.run_script_from_command = flaky
+        res, meta, g = run_tune(ml)
+        self.assertEqual(seen[0], 2)
+        self.assertEqual(meta["errors"], [])
+        self.assertNotIn("restored", res)
+        self.assertTrue(ml.rehomes)
 
     def test_options(self):
         ml = self.ml(voron02(), info(steps=400))

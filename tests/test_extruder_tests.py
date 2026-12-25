@@ -641,9 +641,18 @@ class Analysis(unittest.TestCase):
         # 1x electrical = 120 Hz at 120 * cycle_mm of filament per second
         want = 120. * GEO["cycle_mm"] * GEO["filament_area"]
         near = min(pl["points"], key=lambda p: abs(math.log(p["flow"] / want)))
-        self.assertAlmostEqual(c["worst"][0]["flow"], near["flow"])
-        self.assertEqual(c["worst"][0]["order"], 1)
-        self.assertAlmostEqual(c["worst"][0]["hz"], 120., delta=8.)
+        # the strongest line by acceleration is where the motor meets the
+        # resonance ...
+        acc = max(((p["flow"], int(k), ln) for p in c["points"] if "error" not in p
+                   for k, ln in p["lines"].items() if ln["seen"]),
+                  key=lambda x: x[2]["amp"])
+        self.assertAlmostEqual(acc[0], near["flow"])
+        self.assertEqual(acc[1], 1)
+        self.assertAlmostEqual(acc[2]["hz"], 120., delta=8.)
+        # ... and since 0.44.0 (finding 22) "worst" is ranked by movement, the
+        # figure the by-speed rows and the quietest sentence use
+        ums = [w["um"] for w in c["worst"]]
+        self.assertEqual(ums, sorted(ums, reverse=True))
         self.assertAlmostEqual(c["worst"][0]["spacing_mm"], 2.77, delta=0.01)
         self.assertEqual(len(c["points"]), len(pl["points"]))
         self.assertAlmostEqual(c["floor"], 20. * math.sqrt(3.), delta=2.)
@@ -672,8 +681,9 @@ class Analysis(unittest.TestCase):
         self.assertTrue(c["headline"].startswith(
             "shakes the toolhead most at a wall speed of about %.0f mm/s" % w["wall_speed"]))
         self.assertEqual(r["headline"], c["headline"])
-        self.assertIn("most at a wall speed of about %.0f mm/s (%.0f mm3/s with a "
-                      "0.45 x 0.2 mm line, " % (w["wall_speed"], w["flow"]), c["verdict"])
+        self.assertIn("most at a wall speed of about %.0f mm/s (%s mm3/s with a "
+                      "0.45 x 0.2 mm line, " % (w["wall_speed"], ex._text_flow(w["flow"])),
+                      c["verdict"])
         self.assertIn("repeats every 2.77 mm along a wall", c["verdict"])
         self.assertNotIn("would repeat", c["verdict"])
         # the quietest speed is one where the motor was seen, and it is said
@@ -711,12 +721,13 @@ class Analysis(unittest.TestCase):
         want = [4 * pl["points"][5]["el_hz"], 2 * pl["points"][8]["el_hz"]]
         self.assertAlmostEqual(res["hz"][0], want[0], delta=0.5)
         self.assertAlmostEqual(res["hz"][1], want[1], delta=0.5)
-        self.assertEqual(c["worst"][0]["flow"], pl["points"][5]["flow"])
+        w0 = c["worst"][0]
+        self.assertEqual(w0["um"], max(w["um"] for w in c["worst"]))
         # the verdict leads with the wall speed and ends with the band
         self.assertTrue(c["verdict"].startswith(
             "In time with its electrical cycle the extruder motor shakes the toolhead "
             "most at a wall speed of about %.0f mm/s ("
-            % (pl["points"][5]["flow"] / line["area"])), c["verdict"])
+            % (w0["flow"] / line["area"])), c["verdict"])
         self.assertTrue(c["verdict"].endswith(res["text"]))
         self.assertIn("at two different speeds", c["verdict"])
         json.dumps(runs.clean(r))
@@ -775,8 +786,9 @@ class Analysis(unittest.TestCase):
         by = {p["flow"]: p for p in c["points"]}
         for w in c["worst"]:
             self.assertTrue(by[w["flow"]]["lines"][str(w["order"])]["seen"])
-        self.assertEqual([w["level"] for w in c["worst"]],
-                         sorted((w["level"] for w in c["worst"]), reverse=True))
+        # 0.44.0 (finding 22): ranked by movement
+        self.assertEqual([w["um"] for w in c["worst"]],
+                         sorted((w["um"] for w in c["worst"]), reverse=True))
 
     def test_lines_out_of_the_sensors_reach_are_said(self):
         r, _ = self.run_in_runs("20270101-140000", {1: 150.}, noise=20., rate=800.)
@@ -2731,7 +2743,7 @@ class WholeTune(unittest.TestCase):
 
     def test_candidates_are_tried_and_a_forbidden_one_is_left_out_with_the_reason(self):
         ml = ML(self.dir)
-        meta = self.run_it(ml, candidates="3:2:3;1:2:3:0", stages="chopper")
+        meta = self.run_it(ml, candidates="3:2:3/1:2:3:0", stages="chopper")
         keys = [m["key"] for m in meta["exttune"]["measurements"]]
         self.assertTrue(any("|3/2/3/2|" in k for k in keys))
         self.assertFalse(any("|1/2/3/0|" in k for k in keys))

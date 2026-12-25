@@ -347,14 +347,14 @@ class Rows(unittest.TestCase):
         f = MaxAccelRow().fits()
         o, rec = choose(f, fw=f[0], accel=20000)
         self.assertFalse([x for x in o if x["group"] == "klipper"])
-        self.assertIn("Lowest vibration (Klipper's choice)",
+        self.assertIn("Lowest vibration (Klipper's figure, with the measured damping)",
                       by_role(o, "recommended")["also"])
         self.assertTrue(rec["firmware_pick"]["same"])
         # ... and when it differs it has its own row in the full list
         o, rec = choose(f, fw=f[3], accel=20000)
         self.assertFalse(rec["firmware_pick"]["same"])
         self.assertEqual(rec["firmware_pick"]["shaper"], "ei")
-        row = [x for x in o if "Lowest vibration (Klipper's choice)"
+        row = [x for x in o if "Lowest vibration (Klipper's figure, with the measured damping)"
                in [x["label"]] + x["also"]]
         self.assertEqual(len(row), 1)
         self.assertEqual(row[0]["shaper"], "ei")
@@ -440,7 +440,7 @@ class SecKitLike(unittest.TestCase):
         self.assertEqual(r["why"], "MZV leaves 2.3 % vibration here and rounds corners least.")
         b = by_role(o, "robust")
         self.assertEqual((b["shaper"], b["freq"]), ("smooth_ei", 64.6))
-        self.assertIn("Lowest vibration (Kalico's choice)", b["also"])
+        self.assertIn("Lowest vibration (Kalico's figure, with the measured damping)", b["also"])
         self.assertEqual(rec["steps"], [])
         self.assertFalse(rec["firmware_pick"]["same"])
         self.assertEqual(rec["firmware_pick"]["shaper"], "smooth_ei")
@@ -475,7 +475,7 @@ class SecKitLike(unittest.TestCase):
         self.assertFalse(rec["firmware_pick"]["same"])
         sm = next(x for x in o if x["shaper"] == "smooth_mzv")
         self.assertEqual(sm["tier"], "all")              # Kalico's own pick: full list
-        self.assertIn("Lowest vibration (Kalico's choice)", [sm["label"]] + sm["also"])
+        self.assertIn("Lowest vibration (Kalico's figure, with the measured damping)", [sm["label"]] + sm["also"])
         self.assertTrue(all(x["shaper"] != "smooth_zv" for x in main(o)))
         short(self, o)
 
@@ -582,7 +582,7 @@ class StoredResults(unittest.TestCase):
                  recommended={"shaper": "zv", "freq": 71.8, "vibrations_pct": 5.4,
                               "smoothing": 0.033, "max_accel": 20100})
         html = self.report(t).replace("&#x27;", "'")
-        own = html.index("Kalico's own pick (lowest vibration by its scoring) (not recommended)")
+        own = html.index("Kalico's figure, lowest vibration with the measured damping (not recommended)")
         self.assertTrue(html.index("<b>Reaches your max_accel</b>") < own)
         self.assertNotIn("own rule", html)
 

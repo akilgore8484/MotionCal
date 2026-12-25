@@ -159,12 +159,20 @@ def _get(sec, key, conv=str, default=None):
 
 
 def _gear_ratio(text):
+    """gear_ratio "80:16, 3:1" as one number; 1.0 for what cannot be read
+    (0.44.0, finding 30: a trailing comma, which Klipper accepts, stopped
+    discovery). Empty parts are skipped as Klipper's own list reader does."""
     if not text:
         return 1.0
     ratio = 1.0
-    for pair in str(text).split(","):
-        a, b = pair.split(":")
-        ratio *= float(a) / float(b)
+    try:
+        for pair in str(text).split(","):
+            if not pair.strip():
+                continue
+            a, b = pair.split(":")
+            ratio *= float(a) / float(b)
+    except (ValueError, ZeroDivisionError):
+        return 1.0
     return ratio
 
 
@@ -322,6 +330,8 @@ def discover(settings, live=None, coolstep=None):
         info["resonance_tester"] = {
             "accel_chip": _get(rt, "accel_chip", str),
             "probe_points": _get(rt, "probe_points", str),
+            # 0.44.0: the "What SHAPER_CALIBRATE would pick" row uses it
+            "max_smoothing": _get(rt, "max_smoothing", float),
         }
 
     for name in s:
@@ -579,6 +589,46 @@ def detect_changes(old_fp, new_fp):
         "stale": [s for s in ORDER if s in stale],
         "disable_phase_correction": bool({"drivers", "motors"} & set(changed)),
     }
+
+
+def loaded_accelerometers(info, objects, settings=None):
+    """0.44.0 (finding 29): the accelerometer list as Klipper really loaded
+    it. An entry of the section-name list stays only when an object of that
+    name records like an accelerometer (start_internal_client), under the
+    name Klipper has it ([adxl345 Hotend], not "adxl345 hotend"); a bare
+    [beacon] or [cartographer] without that interface leaves the list; loaded
+    sensors the list does not know are added. Changes info in place and
+    returns the final names."""
+    if not info:
+        return []
+    usable = {}
+    for name, obj in objects:
+        parts = str(name).split()
+        if (not parts or len(parts) > 2 or parts[0] in NOT_ACCEL
+                or not hasattr(obj, "start_internal_client")):
+            continue
+        usable[str(name).lower()] = str(name)
+    settings = {str(k).lower(): v for k, v in (settings or {}).items()}
+    out, seen = [], set()
+    for a in info.get("accelerometers", []):
+        real = usable.get(str(a.get("name", "")).lower())
+        if real is None or real in seen:
+            continue
+        out.append(dict(a, name=real))
+        seen.add(real)
+    for low, real in sorted(usable.items()):
+        if real in seen:
+            continue
+        sec = settings.get(low) or {}
+        out.append({"name": real, "type": real.split()[0],
+                    "axes_map": str(sec.get("axes_map", "x,y,z"))})
+        seen.add(real)
+    info["accelerometers"] = out
+    missing = [m for m in info.get("missing", []) if not m.startswith("accelerometer")]
+    if not out:
+        missing.append("accelerometer (no measurements possible)")
+    info["missing"] = missing
+    return [a["name"] for a in out]
 
 
 def add_live_accelerometers(info, objects, settings=None):

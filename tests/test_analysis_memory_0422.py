@@ -452,11 +452,13 @@ class SmallParts(unittest.TestCase):
             self.assertFalse(np.shares_memory(new, xyz))
 
     def test_samples_at_full_scale_are_counted_as_before(self):
+        # 0.44.0 (finding 21): a flat top in the data, not a fixed 16 g; the
+        # same count from float32 and float64 input as before
         t, xyz = sweep(50., 1, seconds=1.)
         lim = .98 * axesmap.FULL_SCALE
-        xyz[5, 0], xyz[9, 1], xyz[9, 2] = 1.01 * lim, -1.01 * lim, .999 * lim
-        xyz[20, 2] = lim                # the nearest single-precision number
-        want = int(np.sum(np.abs(np.asarray(xyz, float)) > lim))
+        xyz[5:12, 0] = lim
+        xyz[30:36, 1] = -lim
+        want = 13
         self.assertGreaterEqual(want, 2)
         for a in (xyz, np.asarray(xyz, float)):
             self.assertEqual(axesmap.health(t, a)["saturated"], want)

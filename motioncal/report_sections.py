@@ -273,7 +273,7 @@ def _shaper_both(ax, b):
     fig = shaper_pick.figure_head(b)
     nd = 2 if shaper_pick.is_score(b) else 1
     who = (rr.get("firmware_pick") or {}).get("who") or "Klipper"
-    p = ["<h3>%s axis, %s</h3>" % (ax.upper(), esc(shaper_pick.both_label(chips))),
+    p = ["<h3>%s axis, %s</h3>" % (esc(str(ax).upper()), esc(shaper_pick.both_label(chips))),
          "<p class='sub'>One answer for this axis from the sensors above. "
          "Every row is a fit of one sensor's recording, worked out again on "
          "each recording by the installed firmware's own code and at each "
@@ -342,7 +342,7 @@ def _shaper_both(ax, b):
         figs, pks = r.get("figs") or [], r.get("at_peaks") or []
         cos = r.get("after_corners") or []
         every.append(
-            [r["shaper"].upper(), fmt(r["freq"], 1)]
+            [esc(str(r["shaper"]).upper()), fmt(r["freq"], 1)]
             + [fmt(figs[i] if i < len(figs) else None, nd)
                for i in range(len(chips))]
             + ([fmt(cos[i] if i < len(cos) else None, 1)
@@ -365,7 +365,7 @@ def _shaper_fig(t, r):
 def _shaper_table(rows, highlight=None, peak=False, t=None):
     out = []
     for r in rows:
-        name = r["shaper"].upper()
+        name = esc(str(r["shaper"]).upper())
         if highlight and r["shaper"] == highlight[0] and \
                 abs(r["freq"] - highlight[1]) < .05:
             name = "<b>%s</b>" % name
@@ -398,7 +398,7 @@ def sec_shaper(meta, res):
         p.append("<p class='warn'>%s</p>" % esc(sh["error"]))
     for t in tests:
         ax = t["axis"]
-        p.append("<h3>%s axis, %s</h3>" % (ax.upper(), esc(t["chip"])))
+        p.append("<h3>%s axis, %s</h3>" % (esc(str(ax).upper()), esc(t["chip"])))
         if "freqs" not in t:
             p.append("<p class='warn'>%s</p>" % esc(t.get("error", "no data")))
             continue
@@ -457,11 +457,18 @@ def sec_shaper(meta, res):
         if new:
             # MotionCal's recommendation first (at most three rows), then
             # what is in use, then the firmware's own pick, then all the rest
-            fw_label = ("%s's own pick (best by its own score)" if score else
-                        "%s's own pick (lowest vibration by its scoring)") % who
+            # 0.44.0 (H.md 4, finding 45): that pick is made with the
+            # measured damping, so it is not what the firmware's own command
+            # picks; results of 0.44.0 and later carry that row separately
+            fw_label = ("%s's figure, best score with the measured damping"
+                        if score else "%s's figure, lowest vibration with the "
+                        "measured damping") % who
             for r in opts:
                 if r.get("tier") == "main":
-                    lab = "<b>%s</b>" % esc(r["label"])
+                    lab = "<b>%s</b>" % esc(
+                    "Best alternative (no need to change)"
+                    if rr.get("keep") and r.get("role") == "recommended"
+                    else r["label"])
                     if any(a.startswith(("Lowest vibration (", "Best score ("))
                            for a in r.get("also") or []):
                         lab += " (also %s's own pick)" % esc(who)
@@ -575,7 +582,7 @@ def sec_shaper(meta, res):
         p.append(_shaper_both(ax, b))
     for ax, spread in (sh.get("agreement") or {}).items():
         p.append("<p class='sub'>%s main peak differs by %.1f Hz between chips."
-                 "</p>" % (ax.upper(), spread))
+                 "</p>" % (esc(str(ax).upper()), spread))
     return "".join(p)
 
 
@@ -583,6 +590,30 @@ def sec_shaper(meta, res):
 def _belt_cls(verdict):
     return {"Excellent": "ok", "Good": "ok", "Acceptable": "warn",
             "Runs disagree": "warn"}.get(verdict, "bad")
+
+
+def _belt_rating_html(r):
+    """0.44.0: the new belt rating (finding 38): its sentence, and its terms
+    folded away. The old score is not shown beside a rating. "" for results
+    without one."""
+    rt = r.get("rating")
+    if not rt:
+        return ""
+    out = ["<p class='sub'>%s</p>" % esc(rt.get("text") or "")]
+    rows = []
+    for t in rt.get("terms") or []:
+        v = t.get("value")
+        val = "-" if v is None else ("%g %s" % (round(v, 2), t.get("unit") or "")).strip()
+        eff = ("shown, not scored" if t.get("shown_only")
+               else "-%.0f" % -t["effect"] if t.get("effect") else "0")
+        rows.append([esc(t.get("label")), esc(val), esc(eff), esc(t.get("text"))])
+    if rows:
+        # the owner: users need the rating, not how it is made; the terms
+        # stay available, folded away
+        out.append("<details><summary>How this rating is worked out</summary>"
+                   "%s</details>" % table(["Term", "Value", "Points",
+                                           "What it says"], rows))
+    return "".join(out)
 
 
 def _hints(items):
@@ -642,8 +673,9 @@ def sec_belts(res):
         p.append("<h3>The sensors side by side</h3>")
         p.append(table(["Sensor", "Rating", "Shape similarity"],
                        [[esc(x["chip"]),
-                         "<b class='%s'>%s</b>" % (_belt_cls(x["verdict"]),
-                                                   esc(x["verdict"])),
+                         "<b class='%s'>%s</b>" % (
+                             _belt_cls(x.get("v") or x["verdict"]),
+                             esc(x.get("v") or x["verdict"])),
                          "%.0f %%" % (100 * (x.get("similarity") or 0))]
                         for x in bs["rows"]]))
         if bs.get("note"):
@@ -653,7 +685,17 @@ def sec_belts(res):
     for chip, r in b.items():
         cls = _belt_cls(r["verdict"])
         reps = r.get("repeats") or 1
-        if r.get("health") is None:
+        rt = r.get("rating")
+        if rt:
+            ok = rt.get("score") is not None
+            line = ("<p><b class='%s'>%s</b>%s (%s%s)" % (
+                _belt_cls(rt.get("verdict")) if ok else
+                ("warn" if rt.get("verdict") == rules.UNSTABLE else "bad"),
+                esc(rt.get("verdict")),
+                ": rating %.0f of 100" % rt["score"] if ok else ": no rating",
+                esc(chip), ", mean of %d runs of each belt" % reps
+                if reps > 1 and ok else ""))
+        elif r.get("health") is None:
             line = ("<p><b class='%s'>%s</b>: no rating (%s)"
                     % (cls, esc(r["verdict"]), esc(chip)))
         else:
@@ -669,9 +711,24 @@ def sec_belts(res):
         if old and (old.get("labels") or {}) != (r.get("labels") or {}):
             stale, old = prev.get("run_id"), None
         if old:
-            line += "; before (run %s): %s" % (
-                esc(prev["run_id"]), esc(old["verdict"]))
+            orat = old.get("rating") or {}
+            if rt and orat.get("verdict"):
+                line += "; before (run %s): %s" % (
+                    esc(prev["run_id"]), esc(orat["verdict"]))
+            elif not rt:
+                line += "; before (run %s): %s" % (
+                    esc(prev["run_id"]), esc(old["verdict"]))
+            else:       # the earlier run has no rating to set beside this one
+                line += "; run %s has no rating to compare with" % esc(
+                    prev["run_id"])
         p.append(line + "</p>")
+        if rt:
+            p.append(_belt_rating_html(r))
+        elif r.get("health") is not None or r.get("rating_note"):
+            p.append("<p class='muted'>%s</p>" % esc(
+                r.get("rating_note") or "This run was analysed before 0.44.0; "
+                "MOTIONCAL_ANALYZE RUN=%s gives the new rating."
+                % (res.get("run_id") or "<run>")))
         if old:
             diff = _belt_setup_differs(old.get("sweep"), r.get("sweep"))
             if diff:
@@ -679,14 +736,15 @@ def sec_belts(res):
                          "differently (%s). The mode and the test point both "
                          "change the result, so the two ratings are not like "
                          "for like.</p>" % (esc(prev["run_id"]), esc(diff)))
-        how = rules.arithmetic_text(r)
+        # the stored score's own lines only where there is no rating
+        how = "" if rt else rules.arithmetic_text(r)
         if how:
             p.append("<p class='muted'>How the score comes about: %s.</p>"
                      % esc(how))
-        beside = (r.get("without_level") or {}).get("text")
+        beside = None if rt else (r.get("without_level") or {}).get("text")
         if beside:      # 0.41.0: a second figure to compare with
             p.append("<p class='muted' data-belt-without>%s.</p>" % esc(beside))
-        if old and old.get("scoring") != r.get("scoring"):
+        if not rt and old and old.get("scoring") != r.get("scoring"):
             p.append("<p class='warn' data-belt-rules>Run %s was scored by an "
                      "earlier version of the rules, so its rating and this "
                      "one are not like for like: a different rating need "
@@ -716,25 +774,27 @@ def sec_belts(res):
                          "muted" if st["stable"] else "warn",
                          100 * max(0., st["a"]["r"]),
                          100 * max(0., st["b"]["r"]), 100 * st["threshold"]))
-            p.append(table(["Run", "Rating by itself", "Similarity",
-                            "How the score comes about"],
-                           [[str(x["run"]), esc(x["verdict"]),
-                             "%.0f %%" % (100 * x["similarity"]),
-                             esc(x.get("arithmetic") or "")]
-                            for x in r.get("repeat_scores") or []]))
+            if not rt:
+                p.append(table(["Run", "Rating by itself", "Similarity",
+                                "How the score comes about"],
+                               [[str(x["run"]), esc(x["verdict"]),
+                                 "%.0f %%" % (100 * x["similarity"]),
+                                 esc(x.get("arithmetic") or "")]
+                                for x in r.get("repeat_scores") or []]))
         rated = r.get("health") is not None
+        plain = rated and not rt        # the stored score's lines: no rating
         lev = r.get("level")
-        if rated and lev and lev.get("text"):       # 0.41.0 and later
+        if plain and lev and lev.get("text"):       # 0.41.0 and later
             p.append("<p class='muted' data-belt-level>Level: %s.</p>"
                      % esc(lev["text"]))
-        elif rated and lev and lev.get("state") == "found" and lev["figure"] < 0.8:
+        elif plain and lev and lev.get("state") == "found" and lev["figure"] < 0.8:
             p.append("<p class='muted'>Level: the belt %s sweep has a median of "
                      "%.1fx the other's power from %.0f to %.0f Hz (matched "
                      "means up to 1.25x). A level difference lowers the score; "
                      "it is not a tension reading.</p>" % (
                          esc(lev["stronger"]), lev["ratio"], lev["from_hz"],
                          lev["to_hz"]))
-        if dr and rated:
+        if dr and plain:
             p.append("<p class='muted'>Similarity is Pearson correlation of the "
                      "summed X+Y+Z spectra, as in Wobblescope. Along each "
                      "sweep's own diagonal only: %.0f %%.%s</p>" % (
@@ -768,9 +828,33 @@ def sec_belts(res):
                            {"name": "B before", "x": old["freqs"],
                             "y": old["psd_b"], "color": "--s2", "dash": True}]
             vl = [(0.5 * (x["a_hz"] + x["b_hz"]), x["label"]) for x in r["pairs"]]
+            if rt and isinstance(rt.get("marks"), list):
+                # the peaks the rating went by, as its sentence names them
+                vl = [(m["hz"], m["text"]) for m in rt["marks"]]
         p.append(chart(series, xlabel="Frequency (Hz)",
                        ylabel="Power (mm²/s⁴/Hz)", markers=False, vlines=vl))
-        if r["pairs"] and rated:
+        used = rt.get("pairs") if rt and rated else None
+        if isinstance(used, list):
+            # the table shows what the rating went by, so that the table
+            # and the rating's sentence never name different peaks
+            rows_ = [[esc(x["short"]), "A %s, B %s" % (
+                          fmt(x["a_hz"], 1), fmt(x["b_hz"], 1)),
+                      "%+.1f" % x["gap_hz"],
+                      "A %.0f %%, B %.0f %%" % (100 * x["a_rel"],
+                                               100 * x["b_rel"])]
+                     for x in used]
+            rows_ += [["on belt %s only" % x["belt"], "%s %s" % (
+                           x["belt"], fmt(x["hz"], 1)), "",
+                       "%s %.0f %%" % (x["belt"], 100 * x["rel"])]
+                      for x in rt.get("lone") or []]
+            if rows_:
+                p.append(table(["Peak pair", "Hz", "Δ Hz (B - A)",
+                                "height (of that belt's tallest)"], rows_))
+                p.append("<p class='muted' data-belt-finer>Each peak is read "
+                         "between the spectrum's points (one about every "
+                         "1.5 Hz). These are the peaks the rating goes by."
+                         "</p>")
+        elif r["pairs"] and rated:
             # 0.41.0: each pair's distance read between the spectrum's points
             finer = all(x.get("a_fine_hz") is not None
                         and x.get("b_fine_hz") is not None for x in r["pairs"])
@@ -787,10 +871,16 @@ def sec_belts(res):
                 p.append("<p class='muted' data-belt-finer>A Hz, B Hz and Δ Hz "
                          "are each peak's highest measured point (the "
                          "spectrum has a point about every 1.5 Hz). Read "
-                         "finer places each peak between the points. It is "
-                         "shown only and does not enter the score.</p>")
+                         "finer places each peak between the points%s</p>"
+                         % (". The rating goes by the finer reading." if rt
+                            else ". It is shown only and does not enter the "
+                            "score."))
         p.append(capture_lines(r))
         for n in r.get("notes", []):
+            if rt and (n.startswith(("peak pair ", "the runs agree, yet scored",
+                                     "no rating is given"))
+                       or "without a partner" in n):
+                continue        # the old score's remarks; the rating has its own
             p.append("<p class='warn'>%s</p>" % esc(n))
         p.append(_hints(r.get("hints")))
     return "".join(p)
@@ -818,7 +908,9 @@ def _vib_directions(v):
         a = float(key)
         name = "%g°" % a
         if a % 180. in motor:
-            name += " (motor %s)" % motor[a % 180.].upper()
+            # 0.44.0: "45° (motor B, stepper_x)"
+            name += " (%s)" % esc(_vib.motor_name(motor[a % 180.]).replace(
+                " (", ", ").rstrip(")"))
         out.append((name, key, meas[key], color))
     return out
 

@@ -346,6 +346,12 @@ class Point:
         # harmonics. Replayed on the 19 real motor runs and scored on the
         # verification recordings, every other noise figure and threshold
         # tried here left more vibration (development notes 0.41.0, PHASE).
+        # 0.44.0: a sensor that returns a constant has noise 0 and a probe
+        # response 0; that is "not measured", not a division by zero
+        if not (noise > 0. and math.isfinite(noise)) or G == 0 \
+                or not (math.isfinite(abs(d)) and math.isfinite(abs(G))):
+            st["status"] = "below noise"
+            return False
         if abs(d) < MIN_SNR * noise:
             st["status"] = "below noise"
             return False

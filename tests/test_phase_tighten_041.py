@@ -615,8 +615,10 @@ class TheMadeWorseSentence(unittest.TestCase):
                       for v in (10., 20., 40., 80., 160.)} for k in range(3)}
             f = ver.harmonic_findings({"2": {"pos": self.summary(lv)}})
             named += any(x["kind"] == "worse" for x in f)
-        self.assertGreater(named / float(n), 1 / 16.)
-        self.assertLess(named / float(n), 1 / 8.)
+        # 0.44.0 (finding 40): "worse" also needs +10 % and an increase
+        # above the noise, so pure scatter is named far less often than the
+        # once in eleven of 0.41.0
+        self.assertLess(named / float(n), 1 / 16.)
 
 
 if __name__ == "__main__":

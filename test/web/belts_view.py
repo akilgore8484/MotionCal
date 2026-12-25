@@ -146,29 +146,47 @@ async def new_in_0410(b, check, real):
     r = real["belts"]["adxl345"]
     a = r["arithmetic"]
     head = await pg.locator("#t-belts .card h2").first.inner_text()
-    check(r["verdict"] == "Good" and head.startswith("Good") and abs(r["health"] - 56.297) < 0.01,
-          "real run: Good, 56.3, as 0.40.3 rates it (%.2f)" % r["health"])
-    want = "How the score comes about: %.1f %% similarity × %.2f (level difference) = %.0f." % (100 * r["similarity"], a["level_factor"], r["health"])
-    check((await pg.locator("#t-belts [data-how]").inner_text()).strip() == want and "0.59" in want, "real run: the arithmetic line: %s" % want)
-    # the second figure: one grey line under the arithmetic, with the rating named again and no claim that it is the better one
-    wo = pg.locator("#t-belts [data-without]")
-    wot = (await wo.first.inner_text()) if await wo.count() else ""
-    check(await wo.count() == 1 and wot.startswith("Without the level difference: 96 (Excellent). This is for comparison only; the rating is 56 (Good).")
-          and "not a tension reading" in wot and "tension shows in how far apart the paired peaks are" in wot
-          and "warn" not in (await wo.first.get_attribute("class")), "real run: the score without the level difference beside it: %s" % wot)
-    lev = await pg.locator("#t-belts [data-level]").inner_text()
-    check(await pg.locator('#t-belts [data-level="counted"]').count() == 1
-          and "Level: belt A's path responds more strongly: a median of 2.1× belt B's power from 55 to 85 Hz" in lev
-          and "This lowers the score." in lev and "line up" not in lev and "peak pair 1 is 1.2 Hz apart" in lev,
-          "real run: the level line is plain words and does not say 'line up': %s" % lev)
-    heads = await pg.locator("#t-belts .card table").last.locator("th").all_inner_texts()
-    cells = await pg.locator("#t-belts .card table").last.locator("td").all_inner_texts()
-    p1 = r["pairs"][0]
-    check([h.strip() for h in heads] == ["Peak pair", "A Hz", "B Hz", "Δ Hz", "Δ Hz read finer", "height Δ (of highest)"]
-          and cells[3].strip() == "%.1f" % p1["diff_hz"] and cells[4].strip() == "%.1f" % (p1["b_fine_hz"] - p1["a_fine_hz"])
-          and abs(p1["diff_hz"] - 1.5) < 0.1, "real run: the pair table shows the distance on the points (%s) and read finer (%s)" % (cells[3], cells[4]))
-    check(r["scoring"] == "wobblescope-2" and await pg.evaluate("() => BELT_SCORING") == r["scoring"],
-          "the page and the analysis name the same scoring rule, the one of 0.40.3 (%s)" % r["scoring"])
+    # 0.44.0 (finding 38): a run analysed by this repository carries the new rating, which is the headline; the old
+    # compatibility score stays as a second line and its arithmetic is named as the old score's
+    rated = isinstance(r.get("rating"), dict)
+    check(r["verdict"] == "Good" and head.startswith(r["rating"]["verdict"] if rated else "Good") and abs(r["health"] - 56.297) < 0.01,
+          "real run: old score Good, 56.3, as 0.40.3 rates it (%.2f); headline %r" % (r["health"], head))
+    # 0.44.0 (owner's decision): the card shows the rating and one sentence; the workings are in one closed toggle, and
+    # nothing about the earlier score is on the card
+    NOWORK = ("Old compatibility", "comes about", "Without the level difference", "Level:", "Pearson", "earlier version of the rules")
+    if rated:
+        g = r["rating"]
+        sc = g.get("score")
+        check((sc is None and "no rating" in head) or (sc is not None and ("rating %d" % int(round(sc))) in head),
+              "real run: the headline gives the rating's number (%r)" % sc)
+        check((await pg.locator("#t-belts [data-rating-text]").first.inner_text()).strip() == g["text"], "real run: the rating's sentence under the headline")
+        det = pg.locator("#t-belts details[data-rating-how]")
+        check(await det.count() == 1 and await det.first.get_attribute("open") is None
+              and (await det.first.locator("summary").inner_text()).strip() == "How this rating is worked out"
+              and not await pg.locator("#t-belts [data-rating-terms]").first.is_visible(), "real run: the workings are in one closed toggle")
+        await det.first.locator("summary").click(); await pg.wait_for_timeout(150)
+        n_terms = await pg.locator("#t-belts [data-rating-terms] tr").count()
+        check(n_terms == len(g.get("terms") or []) + 1 and await pg.locator("#t-belts [data-rating-terms]").first.is_visible()
+              and (await pg.locator("#t-belts [data-rating-sum]").first.inner_text()).strip() == (g.get("sum") or ""),
+              "real run: opened, it lists one row per term (%d) and the arithmetic" % n_terms)
+        await det.first.locator("summary").click()
+        check(await pg.locator("#t-belts [data-new-rating]").count() == 0, "real run: no line about another score on a rated run")
+    card = await pg.locator("#t-belts .card[data-help=be_result]").first.inner_text()
+    check(not any(w in card for w in NOWORK) and await pg.locator("#t-belts [data-how], #t-belts [data-without], #t-belts [data-level], #t-belts [data-old-score]").count() == 0
+          and "Compare only tests made the same way" in card, "real run: nothing about how an earlier score was made; the test line stays")
+    # rating version 2: the table and the chart's lines show the peaks the rating went by (rating.pairs / lone / marks)
+    g = r["rating"]
+    heads = [h.strip() for h in await pg.locator("#t-belts table[data-rating-peaks] th").all_inner_texts()]
+    rows = await pg.locator("#t-belts table[data-rating-peaks] tr").count() - 1
+    cells = [c.strip() for c in await pg.locator("#t-belts table[data-rating-peaks] td").all_inner_texts()]
+    p1 = g["pairs"][0]
+    check(heads == ["Peak pair", "A Hz", "B Hz", "Δ Hz (B − A)", "height (of each belt's tallest)"]
+          and rows == len(g["pairs"]) + len(g.get("lone") or []) and cells[0] == str(p1["short"]) and cells[1] == "%.1f" % p1["a_hz"]
+          and cells[2] == "%.1f" % p1["b_hz"] and cells[3].lstrip("+") == ("%.1f" % p1["gap_hz"]).lstrip("+"),
+          "real run: the peak table lists the rating's own peaks (%d rows): %s" % (rows, cells[:5]))
+    marks = await pg.evaluate("r => beltMarks(r)", r)
+    check(marks == [[m["hz"], m["text"]] for m in g["marks"]] and isinstance(g["score"], int) and g.get("version") == 2,
+          "real run: the chart's lines are the rating's marks; the score is a whole number (%r)" % g["score"])
     warns = " | ".join(await pg.locator("#t-belts p.warn").all_inner_texts())
     check("responds" not in warns and "level" not in warns.lower(), "real run: the level difference is not shown as a warning")
     check(await pg.locator("#t-belts [data-oldscore], #t-belts [data-earlier-rules]").count() == 0, "real run: no line about other rules")
@@ -179,26 +197,20 @@ async def new_in_0410(b, check, real):
     await before.select_option("20261220-073200")
     await pg.wait_for_timeout(1500)
     t = await pg.locator("#t-belts").inner_text()
-    check("Before (20261220-073200): Excellent" in t and await pg.locator("#t-belts [data-rulesdiff]").count() == 0
+    # (0.44.0: the earlier run is rated from its stored curves, so its line gives that rating)
+    check(re.search(r"Before \(20261220-073200\): \w[\w ]*, rating \d+", t) is not None and await pg.locator("#t-belts [data-rulesdiff]").count() == 0
           and "different versions of the rules" not in t, "before a run scored by 0.40.3: the two ratings are like for like, no warning")
-    # the warning itself stays for a result that carries another identifier; and a result made by a 0.41.0
-    # development build (other rule, other fields) shows without breaking
-    await pg.evaluate("""async () => {const d = await runData("20261220-073200"); window._keep = JSON.stringify(d.results.belts);
-      const r = d.results.belts.adxl345; r.scoring = "motioncal-4"; r.level = Object.assign({}, r.level, {text: "as that build wrote it", weight: 0.1, full_factor: 0.6, basis: {}});
-      r.arithmetic = Object.assign({}, r.arithmetic, {level_factor: 0.97, level_full: 0.7, level_weight: 0.1, level_why: "x"}); await renderBelts()}""")
+    # two results that both show the score stored with them and carry different rule identifiers: the warning stays
+    await pg.evaluate("""async () => {const a = await beltData("20261220-073200"), b = await beltData("%s"); window._keep = [JSON.stringify(a.results.belts), JSON.stringify(b.results.belts)];
+      Object.values(a.results.belts).forEach(r => {delete r.rating; r.rating_note = "n"; r.scoring = "motioncal-4"});
+      Object.values(b.results.belts).forEach(r => {delete r.rating; r.rating_note = "n"}); await renderBelts()}""" % REAL)
     await pg.wait_for_timeout(700)
     rd = pg.locator("#t-belts [data-rulesdiff]")
     rdt = (await rd.first.inner_text()) if await rd.count() else ""
     check(await rd.count() == 1 and "scored by different versions of the rules" in rdt and "need not be a change in the belts" in rdt
           and "MOTIONCAL_ANALYZE RUN=20261220-073200" in rdt and "RUN=%s" % REAL not in rdt,
-          "before a run that carries another identifier: the page says the ratings are not like for like: %s" % rdt)
-    await pg.locator("#t-belts select").first.select_option("20261220-073200")
-    await pg.wait_for_timeout(1200)
-    t = await pg.locator("#t-belts").inner_text()
-    er = pg.locator("#t-belts [data-earlier-rules]")
-    check(await er.count() == 1 and "before 0.22.0" not in await er.first.inner_text() and "× 0.97 (level difference)" in t
-          and "undefined" not in t and "NaN" not in t and "null" not in t, "a development build's result: shown, with a line to re-analyse it")
-    await pg.evaluate("""async () => {(await runData("20261220-073200")).results.belts = JSON.parse(window._keep)}""")
+          "two stored scores by different rules: the page says they are not like for like: %s" % rdt)
+    await pg.evaluate("""async () => {(await runData("20261220-073200")).results.belts = JSON.parse(window._keep[0]); (await runData("%s")).results.belts = JSON.parse(window._keep[1])}""" % REAL)
     await pg.locator("#t-belts select").first.select_option(REAL)
     await pg.wait_for_timeout(1200)
     before = pg.locator("#t-belts select").nth(1)
@@ -263,11 +275,9 @@ async def new_in_0410(b, check, real):
     await sel.select_option(SYNTH)
     await pg.wait_for_timeout(1500)
     t = await pg.locator("#t-belts").inner_text()
-    lev = await pg.locator("#t-belts [data-level]").inner_text()
-    check("Likely issue" in t and "This lowers the score. The two belts also differ in frequency" in lev
-          and re.search(r"peak pair \d is \d\.\d Hz apart", lev) is not None, "6 Hz apart: marked down, the level line names the pair: %s" % lev)
-    check(await pg.locator("#t-belts [data-without]").count() == 1 and "check that both belts have the same tension" in t,
-          "6 Hz apart: the second figure and the tension note")
+    head6 = await pg.locator("#t-belts .card h2").first.inner_text()
+    check(head6.startswith("Check tension") and "rating " in head6 and "tension" in (await pg.locator("#t-belts [data-rating-text]").first.inner_text())
+          and not any(w in t for w in NOWORK), "6 Hz apart: Check tension, said in the sentence, no workings on the card: %s" % head6)
     if SHOTS:
         await pg.locator("#t-belts .card").first.screenshot(path="%s/belts-6hz.png" % SHOTS)
 
@@ -275,8 +285,9 @@ async def new_in_0410(b, check, real):
     await sel.select_option("20261220-073200")
     await pg.wait_for_timeout(1500)
     t = await pg.locator("#t-belts").inner_text()
-    check(await pg.locator("#t-belts [data-oldscore], #t-belts [data-earlier-rules], #t-belts [data-without], #t-belts [data-level]").count() == 0
-          and "How the score comes about" in t and "Level:" in t, "a result stored by 0.40.3 displays as before: no line about rules, no second figure")
+    check(await pg.locator("#t-belts [data-rating-stored]").count() >= 1 and not any(w in t for w in NOWORK)
+          and await pg.locator("#t-belts details[data-rating-how]").count() >= 1,
+          "a result stored by 0.40.3: rated from its stored curves, shown like a new run")
     await pg.locator("#t-belts details.swm summary").first.click()
     await pg.wait_for_timeout(300)
     old = await pg.locator("#t-belts details.swm").first.inner_text()
@@ -284,8 +295,8 @@ async def new_in_0410(b, check, real):
           and await pg.locator("#t-belts canvas.swm-cv").count() == 0, "old result: the sweep map block says how to get one")
     check("undefined" not in t and "NaN" not in t and "undefined" not in old, "old result: no stray text")
     heads = await pg.locator("#t-belts .card table").last.locator("th").all_inner_texts()
-    check("Δ Hz read finer" not in [h.strip() for h in heads] and "Δ Hz" in [h.strip() for h in heads],
-          "old result: the pair table keeps its five columns")
+    check(await pg.locator("#t-belts table[data-rating-peaks]").count() >= 1 or "Δ Hz" in [h.strip() for h in heads],
+          "old result: rated from its stored curves, the peak table is the rating's (or its stored pairs)")
     # review of 0.41.0 (S4): "analysed before 0.41.0" was also said when a 0.41.0 analysis had failed to make the
     # maps; and (S1) Klipper leaves the maps out while the printer moves. Three reasons, three sentences.
     why = await pg.evaluate("""() => {const box = (results) => {const d = sweepMapBox({results}, "20270107-100009", [{axis: "x", chip: "adxl345", repeat: 1}]);
@@ -370,10 +381,12 @@ async def new_in_0410(b, check, real):
           and "surely" not in axes_help and "more than its ± above 5.7°" in axes_help,
           "axes map help: says where the ± comes from and that it is no promise")
     belt_help = await pg.evaluate("() => HELP.be_result.h")
-    check("Without the level difference" in belt_help and "not a better one" in belt_help and "Wobblescope's rule" in belt_help and "Read finer" in belt_help
-          and "does not enter the score" in belt_help and "3.4 %" in belt_help and "1.8 %" in belt_help and "MotionCal's own choice" in belt_help
-          and "not as a measurement of tension" in belt_help and "4 Hz" not in belt_help and "three times" not in belt_help and "full weight" not in belt_help,
-          "belt help: the rule, the second figure, the finer reading, and what the rating cannot tell")
+    # 0.44.0: short: what the rating means, the bands, what to do; the thresholds at the end under "The details"
+    check("85 and up reads Excellent" in belt_help and "Check tension" in belt_help and "Check the belts" in belt_help and "Runs disagree" in belt_help
+          and belt_help.index("The details.") > belt_help.index("What to do.") and "3 Hz apart at 60 Hz costs 15 points" in belt_help[belt_help.index("The details."):]
+          and "share of the frequency" in belt_help and "as much as a pair moved far apart" in belt_help and "match in shape and in level" in belt_help and "MotionCal's own choice" in belt_help and "compatibility" not in belt_help.lower()
+          and "Wobblescope" not in belt_help and "Without the level difference" not in belt_help,
+          "belt help: what the rating means, the bands, what to do; the details last; no earlier score")
     swm_help = await pg.evaluate("() => HELP.sweep_map.h")
     check("A short loss can be invisible here" in swm_help and "less than about a second" in swm_help and "line about lost samples" in swm_help,
           "sweep map help: short losses may not show; the lost-samples line is the place to look")
@@ -481,7 +494,9 @@ async def main():
             check("The sensors side by side" in t, scheme + ": sensor table shown")
             check("23 points apart" in t, scheme + ": sensor note")
             check(t.count("mean of 2 runs of each belt") == 2, scheme + ": both cards say mean of 2 runs")
-            check("How the score comes about: 93.8 % similarity − 19.4 (lone peak, belt A, 93 Hz) = 74" in t, scheme + ": score steps (ADXL)")
+            # 0.44.0: this older run is rated from its stored curves, so the arithmetic is named as the old score's
+            check("comes about" not in t and "Old compatibility" not in t
+                  and "rated from the curves stored with this run" in t, scheme + ": rated from the stored curves, no workings shown (ADXL)")
             check("Run against run" in t and "93 % or more counts as agreeing" in t, scheme + ": run against run line")
             check(await pg.locator("#t-belts [data-stab].warn").count() == 0, scheme + ": no warning when runs agree")
             check("Cross-belt comparison" in t, scheme + ": cross-belt chart shown when rated")
@@ -503,7 +518,8 @@ async def main():
             check("Runs disagree" in t and "no rating" in t, scheme + ": no rating when runs disagree")
             check("health 0" not in t and "NaN" not in t and "null" not in t, scheme + ": no stray number")
             check(await pg.locator("#t-belts [data-stab].warn").count() == 1, scheme + ": run against run is a warning")
-            check("run by run this test scored 96, 0" in t, scheme + ": both scores named")
+            # rating version 2: the rating's sentence says it; the earlier score's own remark is not beside it
+            check("No rating" in t and "run by run this test scored" not in t, scheme + ": the rating's sentence, not the earlier score's remark")
             check("belt B (+X+Y), run 2" in t, scheme + ": every run drawn")
             check("Cross-belt comparison" not in t and "Peak pair" not in t, scheme + ": no findings from one run shown")
             check("The sensors side by side" not in t, scheme + ": no sensor table with one sensor")

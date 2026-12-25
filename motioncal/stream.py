@@ -25,7 +25,9 @@ class Streamer:
         self.subs = []
         self.timer = None
         wh = printer.lookup_object("webhooks")
-        wh.register_endpoint("motioncal/stream", self._ep_stream)
+        from . import incsave
+        wh.register_endpoint("motioncal/stream", incsave.wrap_endpoint(
+            printer, "motioncal/stream", self._ep_stream))
         printer.register_event_handler("klippy:shutdown", self.stop_all)
 
     def _ep_stream(self, web_request):
@@ -35,18 +37,26 @@ class Streamer:
             raise web_request.error("no sensor named")
         if len(self.subs) >= MAX_SUBS:
             raise web_request.error("too many live streams open")
-        clients = []
+        # 0.44.0: every name is looked up before any sensor starts, and the
+        # clients already started are ended before any refusal, so a refused
+        # request leaves no sensor recording into memory
+        objs = []
         for n in names[:4]:
             obj = self.printer.lookup_object(n, None)
             if obj is None or not hasattr(obj, "start_internal_client"):
                 raise web_request.error("accelerometer [%s] unavailable" % n)
-            cl = obj.start_internal_client()
-            if not isinstance(getattr(cl, "msgs", None), list):
-                self._end_clients([(n, cl)])
-                self._end_clients(clients)
-                raise web_request.error(
-                    "[%s] cannot stream live data with this Klipper" % n)
-            clients.append((n, cl))
+            objs.append((n, obj))
+        clients = []
+        try:
+            for n, obj in objs:
+                cl = obj.start_internal_client()
+                clients.append((n, cl))
+                if not isinstance(getattr(cl, "msgs", None), list):
+                    raise web_request.error(
+                        "[%s] cannot stream live data with this Klipper" % n)
+        except BaseException:
+            self._end_clients(clients)
+            raise
         sub = {"conn": web_request.get_client_connection(),
                "template": web_request.get_dict("response_template", {}),
                "clients": clients, "start": self.reactor.monotonic()}

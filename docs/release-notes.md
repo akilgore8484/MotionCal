@@ -5,6 +5,171 @@ MotionCal's README up to 0.40.2. For what MotionCal is and how to install it
 see [README.md](../README.md), [install.md](install.md) and
 [commands.md](commands.md).
 
+# MotionCal 0.44.0
+
+0.44.0 fixes everything a full code review of 0.43.1 found, and changes the
+belt rating. Update MotionCal from the update manager in Mainsail or Fluidd,
+then reload the dashboard page.
+
+## Fixed: things that changed the printer or stopped Klipper
+
+* **The Ringing check on the Experimental tab puts the input shaper back.**
+  Until now it left the shaper switched off until Klipper restarted. It now
+  puts back exactly what was set, reads it back and warns if it differs. A
+  custom shaper on Kalico bleeding edge (no single frequency) is refused
+  before anything changes.
+* **No more Klipper shutdowns from MotionCal errors.** An unexpected error in
+  a MotionCal command or a dashboard request (a typing slip in a list, a full
+  SD card, a damaged file, phase calibration on a CoreXZ printer) is now a
+  one-line error in the console. Klipper stays ready. Typing slips in
+  `SPEEDS=`, `HARMONICS=`, `CANDIDATES=` or `SHAPERS=` are refused with the
+  option named.
+* **Klipper starts after a save that switches TMC autotune off.** Every copy
+  of the autotune section is switched off, also one an earlier homing save left
+  in the SAVE_CONFIG block. When nothing else is left for Klipper to save,
+  MotionCal takes that leftover out of the block itself (with a dated backup,
+  checked with Klipper's own reader, put back if anything fails) and restarts.
+  A refused save with autotune off for two motors now really puts printer.cfg
+  back. `driver_toff = 0` is never saved.
+* **Python 3.14 and newer:** every test ended in a Klipper shutdown at the
+  analysing step. Fixed.
+* **The vibrations test keeps all its speeds.** On printers with a top test
+  speed above about 230 mm/s it silently dropped 20 to 90 mm/s. A speed that
+  gets no steady stretch is now said in the console.
+* **Phase correction Off and Clear last across a restart**, until you press On
+  or calibrate again. Clear moves the stored table aside
+  (`phase-<motor>.cleared.json`) instead of deleting it.
+* **The emergency stop is always in view**: at the top on a wide screen,
+  bottom right on a phone, and in every dialog. The belt report no longer
+  opens over a test that is running.
+
+## New
+
+* **Belt rating.** The headline rating is now built from four things: how
+  alike the two curves are, the frequency gap between matching peaks, a
+  lasting level difference measured at each belt's own peaks (no fixed
+  windows), and peaks that only one belt shows. It starts at 100 and loses
+  points for each. 85 and up is Excellent, 70 Good, 55 Acceptable; below
+  that "Check tension" or "Check the belts".
+  * The gap is judged against the frequency it sits at, because tension
+    goes with the square of the frequency: 3 Hz at 30 Hz counts more than
+    3 Hz at 150 Hz. At a 60 Hz peak a gap up to 1 Hz costs nothing, 2 Hz
+    about 5 points, 3 Hz 15, 4 Hz 30, 5 Hz 50. Half a hertz never counts.
+  * The number of resonances is shown, not scored. Identical belts score
+    100 whether they show one resonance or five (until now three cost a
+    third of the score), and the rating no longer jumps when both peaks
+    move together.
+  * The rating reads its own peaks from the curves and counts each by how
+    far it stands out. A peak that is close to a taller one, or much weaker
+    than its partner, no longer drops out all at once, so a growing fault
+    never reads better, and two peaks of nearly the same height no longer
+    flip the rating.
+  * A gap in a smaller peak, while the tallest peaks line up, counts for
+    less and points to the belt paths, not to tension. A peak cut off by
+    the end of the sweep is not scored.
+  * A large level difference has no ceiling any more: from about 4x it
+    reads "Check the belts" by itself. A tall peak that the other belt
+    lacks costs as much as a pair moved fully apart.
+  * With two runs per belt, the level must hold from run to run as well as
+    the shape (within 1.5x). Otherwise there is no rating and the card says
+    the runs disagree. A run without a partner is left out and named.
+    Curves with no peak at all read "No usable signal".
+  * The card shows the rating and one sentence; how it is worked out is
+    behind "How this rating is worked out". The table, the chart's markers
+    and the sentence name the same peaks. The old score is no longer shown.
+  * Earlier runs show the new rating too, worked out from the curves stored
+    with them. Runs made before 0.22.0 keep their stored score until analysed
+    again: `MOTIONCAL_ANALYZE RUN=<id>`.
+* **Delete runs.** The History tab has a Delete button per run (its folder,
+  report and zip), and the console has `MOTIONCAL_DELETE_RUN RUN=<id>
+  CONFIRM=1`. The Overview shows how much space MotionCal's data takes and
+  how much is free. A test is refused when less than 300 MB are free.
+* **Input shaper: "What SHAPER_CALIBRATE would pick".** A new row worked out
+  exactly as Klipper's own command does from the same recording, so you can
+  compare. The row once labelled "Klipper's choice" is named for what it is.
+* **Two sensors on one axis:** a small peak that only one sensor shows is
+  still left out of the combined figure, but it is now listed, and each
+  sensor's own figure is shown beside the combined one.
+
+## Changed
+
+* **A shaper change is recommended only when it is worth it**: at least half
+  a percentage point less ringing, or at least 10 % less smoothing with no
+  more ringing. Otherwise the result says the setting in use is as good.
+* **Two resonances on one axis:** the rules that adjust the recommended
+  shaper may now only move it to a shaper that leaves no more ringing across
+  all resonances. One exception stays, as since 0.42.0: a shaper with half
+  the smoothing or less may be chosen when it leaves up to 5 points more.
+* **A resonance above the top of the sweep** no longer gets a recommended
+  shaper (it was offered at about half the real frequency with several times
+  the smoothing needed). The result says to run the test with a higher top
+  frequency. A recording with no usable signal gets no recommendation either.
+* **Drag map current:** no reduction by default on a TMC2209/2226 and a
+  TMC2240 in StealthChop, where Trinamic says the load reading gets steadier
+  with more current; 25 % less on the other drivers. The dialog says which
+  applies and why. A motor that stalls and stays stalled now stops the test.
+* **Lists of driver settings use `/`**: `CANDIDATES=3:5:2/4:3:1` (driver
+  tuning and extruder tuning). Klipper cuts a command at `;`, so lists with
+  `;` never worked.
+* **CoreXY motor names** are the same everywhere, with Voron's letters and the
+  stepper: motor A (`stepper_y`), motor B (`stepper_x`).
+* **Each printer keeps its data beside its own printer.cfg**, so two printers
+  on one Pi no longer share a waiting list. A printer whose printer.cfg is not
+  in `~/printer_data/config` and that already used
+  `~/printer_data/config/MotionCal` keeps using that folder; MotionCal says
+  once how to give it its own (`data_dir:` in `[motioncal]`).
+* **The MotionCal service (port 7150)** needs the dashboard's key for anything
+  that changes something, and only the dashboard's own page may read its
+  answers. Failed live-view starts no longer leave connections to Klipper
+  open; idle connections are dropped after 30 s; oversized or malformed
+  requests are refused.
+* **Limits test:** checks for lost steps at the far end of each direction, so
+  a motor that falls short the same way out and back is caught. A speed that
+  lost steps already at the lowest acceleration is named, and then no
+  max_accel is offered. It takes about twice as long as before.
+* **Phase verify** refuses, with the reason, when the table is held back (for
+  example after a driver setting changed). It calls a harmonic "larger with the
+  correction on" only when it is at least 10 % larger and above the noise.
+* **Sensorless homing tune:** trial moves meet the end of travel at full
+  homing speed (the margin is widened, or the test says which acceleration is
+  needed); a recommended value that failed its own repeats is graded unsteady
+  and not offered; if the original sensitivity cannot be put back, the closing
+  home is skipped and the message says so.
+* **Lost-steps check:** `MOTIONCAL_STEP_CHECK IN_PRINT=1` never stops the
+  macro it stands in, also when no print is active, and works on Kalico
+  bleeding edge.
+* **Trends:** the belt series follows the main peak pair and keeps Pulse and
+  Sweep apart; "moving" needs a real trend for the number of runs.
+* `MOTIONCAL_COMPARE` and `MOTIONCAL_ANALYZE` are refused while a print runs.
+* A second change queued for the same motor no longer drops the first.
+* Applying or saving a shaper without a measured damping sets damping 0.1
+  instead of keeping an older value.
+
+## Smaller fixes
+
+* Extruder tune: a failed write while putting the current back is repaired and
+  reported; Use works where the extruder driver shares its enable pin; the
+  worst speed is ranked by movement; `min_extrude_temp: 0` no longer blocks the
+  tests (50 °C is then the cold limit).
+* Bed map: Pulse mode travels between points at the printer's acceleration;
+  the default sweep rate is the 2 Hz/s the dialog shows (a `hz_per_sec` in
+  printer.cfg wins); shapers are scored as on the Input shaper tab.
+* Ringing tower: `{purge_line}` is refused in the end lines; on Kalico
+  per-axis acceleration limits are respected.
+* Dashboard: the Mechanics buttons follow the printer's state; a results tab
+  is no longer drawn twice; "Stop after this pass" no longer misses clicks;
+  Cancel always closes a start dialog; the skew report no longer claims a
+  profile that was put back; the belt dialog sends its sweep settings.
+* The accelerometer check no longer suggests an axes_map from noise; clipping
+  is detected on every sensor; accelerometer sections with capital letters
+  and probe sections without an accelerometer no longer block tests; a
+  damaged fingerprint.json no longer stops MotionCal.
+* install.sh refuses to run as root (run it as the user Klipper runs as).
+  Switching autotune off is refused, with the reason, when its section is in a
+  linked file outside the config folder.
+* Clearer messages throughout; values from run files are escaped in the page
+  and in reports.
+
 # MotionCal 0.43.1
 
 ## Changes in 0.43.1

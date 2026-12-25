@@ -180,6 +180,10 @@ WORSE_SE = 2.0       # larger with the correction on by this many standard
 #                      scatter would pass it, a 95 % interval would have
 #                      missed the clearest real case, +48 % [-3, +125])
 NO_GAIN = -0.10      # removes less than a tenth: "not reduced"
+WORSE_MIN = 0.10     # 0.44.0 (Alan's decision on finding 40): "larger with
+#                      the correction on" only from +10 % (the mirror of
+#                      NO_GAIN) and with the increase above the cell's own
+#                      noise; anything smaller reads "not reduced"
 DIRNAME = {"pos": "forward", "neg": "reverse", "both": "both directions"}
 ORDINAL = {1: "1st", 2: "2nd", 4: "4th", 8: "8th"}
 
@@ -212,7 +216,9 @@ def harmonic_findings(per_dir, corrected=None, both=None):
                 continue                    # nothing but noise either way
             se = s.get("total_se")
             kind = None
-            if t > 0 and se is not None and math.log(1. + t) > WORSE_SE * se:
+            if t >= WORSE_MIN and se is not None \
+                    and math.log(1. + t) > WORSE_SE * se \
+                    and _above_noise(s):
                 kind = "worse"
             elif t > NO_GAIN:
                 kind = "no gain"
@@ -250,6 +256,18 @@ def harmonic_findings(per_dir, corrected=None, both=None):
                 f["text"] = finding_text(f)
                 out.append(f)
     return out
+
+
+def _above_noise(s):
+    """True when a cell's increase with the correction on (on_mean - off_mean,
+    um) is larger than the cell's own measurement noise (the mean of its
+    speeds' noise figures). A cell without noise figures is not held back
+    by this."""
+    noise = [x["noise"] for x in s.get("speeds", []) if x.get("noise") is not None]
+    on, off = s.get("on_mean"), s.get("off_mean")
+    if not noise or on is None or off is None:
+        return True
+    return (on - off) > float(np.mean(noise))
 
 
 def _pct(x):

@@ -269,12 +269,18 @@ def compare(freqs, psd_a, psd_b, fmin=5.0, fmax=None, freqs_b=None):
     b = np.interp(axis, fb, b_raw) if ok else np.zeros(len(axis))
     out = {"freqs": axis[band], "psd_a": a[band], "psd_b": b[band],
            "range": [fmin, hi], "scoring": SCORING}
-    if (not ok or a[band].max() <= 0 or b[band].max() <= 0
+    if (not ok or not np.all(np.isfinite(a[band]))     # 0.44.0 (R3 4)
+            or not np.all(np.isfinite(b[band]))
+            or a[band].max() <= 0 or b[band].max() <= 0
             or a[band].std() == 0 or b[band].std() == 0):
         out.update(similarity=0.0, health=0, verdict="Mechanical issue detected",
                    notes=["one curve is flat: dead or disconnected sensor, or "
                           "no motion"], pairs=[], imbalance=[],
-                   level={"state": "unavailable", "figure": 1.0})
+                   level={"state": "unavailable", "figure": 1.0},
+                   rating=unrated(NO_SIGNAL, "One curve is flat: a dead or "
+                                  "disconnected sensor, or no motion. There "
+                                  "is nothing to rate; check the sensor and "
+                                  "run the test again."))
         return out
     sim = similarity(a[band], b[band])
     bin_hz = max(float(np.median(np.diff(fa))), float(np.median(np.diff(fb))))
@@ -324,6 +330,20 @@ def compare(freqs, psd_a, psd_b, fmin=5.0, fmax=None, freqs_b=None):
     if lone_a or lone_b:
         notes.append("%d peak(s) without a partner on the other belt"
                      % (len(lone_a) + len(lone_b)))
+    lone = ([{"belt": "A", "hz": x[1], "fine_hz": _fine(fa, a_raw, x[1]),
+              "height": float(a[x[0]]),
+              "rel": float(a[x[0]]) / highest} for x in lone_a] +
+            [{"belt": "B", "hz": y[1], "fine_hz": _fine(fb, b_raw, y[1]),
+              "height": float(b[y[0]]),
+              "rel": float(b[y[0]]) / highest} for y in lone_b])
+    if (not pa and not pb) or max(
+            float(c[band].max()) / max(float(np.median(c[band])), 1e-300)
+            for c in (a, b)) < SIGNAL_OVER:
+        # no resonance on either belt (noise only): nothing to compare
+        out["rating"] = unrated(NO_SIGNAL, NO_PEAK_TEXT)
+    else:
+        out["rating"] = rating(axis, a, b, band, sim, rows, lone,
+                               raw=(fa, a_raw, fb, b_raw))
     out.update(similarity=sim, health=health, verdict=verdict_for(health),
                pairs=rows, unpaired_a=[(x[1], float(a[x[0]])) for x in lone_a],
                unpaired_b=[(y[1], float(b[y[0]])) for y in lone_b],
@@ -335,6 +355,702 @@ def compare(freqs, psd_a, psd_b, fmin=5.0, fmax=None, freqs_b=None):
     return out
 
 
+# -- the belt rating (0.44.0) ---------------------------------------------------------
+# The headline since 0.44.0. The score above ("health", "verdict") stays as the
+# old compatibility score; it penalises the number of resonances and depends on
+# where a peak falls against its fixed 10 Hz windows (0.43.1 review, finding 38).
+#
+# The rating starts at 100 and loses points for four things that reflect the
+# belts themselves. Each penalty only grows with its own measure, so a larger
+# gap, level difference or lone peak never raises the rating, and moving both
+# belts' peaks together leaves it alone (no fixed window edges):
+#
+# * similarity: how well the two curves match in shape (Pearson, as above);
+# * frequency gap: the largest gap within a matched peak pair, read between
+#   the spectrum's points (_fine). Repeat runs of one belt put a peak within
+#   1 Hz of itself (see LINED_UP_HZ), so up to GAP_FREE_HZ costs nothing;
+# * level: at each matched pair, the power of each belt's own peak (a band
+#   around its own frequency, so a shifted peak is not read as a level
+#   difference), strong against weak; and the same over the whole sweep;
+# * lone peaks: a peak on one belt only, by its height.
+#
+# A pair whose peaks are small against the tallest pair counts in proportion
+# (FULL_REL): its frequency and level are read less surely.
+# The number of resonances and the run-to-run agreement are shown, not scored.
+RATING_VERSION = 2
+RATING_BANDS = ((85., "Excellent"), (70., "Good"), (55., "Acceptable"))
+TENSION = "Check tension"
+CHECK = "Check the belts"
+NO_SIGNAL = "No usable signal"
+SIM_FREE_PCT = 98.        # a curve match from here up costs nothing
+SIM_POINTS = ((98., 0.), (90., 4.), (80., 10.), (60., 25.), (0., 50.))
+GAP_FREE_HZ = 1.0
+GAP_POINTS = ((1.0, 0.), (2.0, 5.), (3.0, 15.), (4.0, 30.), (5.0, 50.),
+              (7.0, 72.), (10.0, 85.))
+LEVEL_FREE = 1.25         # strong/weak power up to this costs nothing
+# (version 2: no ceiling at 45; a severe level difference alone reads under 55)
+LEVEL_POINTS = ((1.25, 0.), (1.5, 5.), (2.0, 15.), (3.0, 30.), (4.0, 46.),
+                (5.0, 55.), (10.0, 70.), (30.0, 85.))
+GAP_REF_HZ = 60.          # GAP_POINTS is read at the gap a 60 Hz peak would have
+GAP_FACTOR_MIN, GAP_FACTOR_MAX = 0.5, 2.0
+READ_FREE_HZ = 0.5        # a gap up to here is the reading's own uncertainty
+READ_FULL_HZ = 1.0        # from here a gap counts in full
+RANK_FULL_REL = 0.8       # a pair this tall against the tallest counts in full
+RANK_LOW_REL = 0.5        # from here down it counts SECOND_GAP
+LONE_OVER = 1.0           # a peak with no partner against a pair fully apart
+LACK_RATIO = 2.0          # the other belt lacks a peak: this much less power there
+OWN_BAND = 1.0            # the band of a peak's own U, of the usual width
+SIM_SHARE = 0.35          # see rating(): the shape term beyond this share of the others
+PROM_FROM = 0.04          # a peak counts from this prominence / height ...
+PROM_FULL = 0.28          # ... and in full from this
+PROM_CLEAR = 0.60         # a peak stands clear of its surroundings from here
+FAR_HEIGHT_NOT = 3.0      # lone peaks this unlike in height are not one resonance
+FADE_FROM = 0.15          # (a peak is found from about 0.10 to 0.13 of the tallest)
+FADE_REL = 0.50           # a pair counts fully as a pair from this height
+OWN_FULL = 0.65           # a peak's own U counts in full from this height
+ALIGN_REL = 0.5           # pairs from this height steer the alignment
+LEVEL_RUNS = 1.5          # a belt's level may change this much between its runs
+LEVEL_BAND_HZ = 3.0       # half width of a peak's band, at least ...
+LEVEL_BAND_REL = 0.05     # ... or this share of its frequency
+LONE_POINTS = 40.         # a lone peak as tall as the tallest peak
+LONE_MAX = 85.
+# From Alan's own printers (24 belt recordings, notes/C-real-belts.md):
+# * a tension difference moves every peak, the tallest one too. A gap in a
+#   smaller pair while the tallest pair lines up is a difference in the
+#   belts' paths, not in their tension: it counts SECOND_GAP of its points,
+#   and the verdict is then "Check the belts".
+# * a peak in the last hertz of the sweep is cut off by the sweep's end: its
+#   place and height are not to be trusted. It counts in full up to
+#   EDGE_FULL_HZ under the top, not at all from EDGE_ZERO_HZ under it.
+SECOND_GAP = 0.6
+EDGE_FULL_HZ = 6.0
+EDGE_ZERO_HZ = 2.0
+FAR_HEIGHT = 2.0          # two lone peaks this close in height can be one shifted pair
+
+
+def _along(points, x):
+    """Piecewise linear through `points` ((x, y), x rising or falling),
+    held flat beyond the ends."""
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    if xs[0] > xs[-1]:
+        xs, ys = xs[::-1], ys[::-1]
+    return float(np.interp(x, xs, ys))
+
+
+def rating_verdict(score, main=None):
+    if score is None:
+        return None
+    for limit, name in RATING_BANDS:
+        if score >= limit:
+            return name
+    return TENSION if main == "frequency_gap" else CHECK
+
+
+def _band_power(axis, curve, hz, k=1.):
+    """The power in a band around hz, its ends read between the axis'
+    points so that it moves smoothly with hz. k: of the usual width."""
+    w = k * max(LEVEL_BAND_HZ, LEVEL_BAND_REL * hz)
+    lo, hi = max(hz - w, axis[0]), min(hz + w, axis[-1])
+    if hi <= lo:
+        return 0.
+    x = np.concatenate(([lo], axis[(axis > lo) & (axis < hi)], [hi]))
+    y = np.interp(x, axis, curve)
+    return float(np.sum(0.5 * (y[1:] + y[:-1]) * np.diff(x)))
+
+
+def _term(name, label, value, unit, effect, text, shown_only=False):
+    return {"name": name, "label": label, "value": value, "unit": unit,
+            "effect": -round(float(effect), 1) if effect else 0.0,
+            "shown_only": bool(shown_only), "text": text}
+
+
+def _shifted(axis, curve, hz):
+    """The curve moved down by hz (its value at f + hz at f)."""
+    return np.interp(axis + hz, axis, curve, left=curve[0], right=curve[-1])
+
+
+def _ramp(x, lo, hi):
+    """0 up to lo, 1 from hi, a straight line between."""
+    return float(min(1., max(0., (x - lo) / (hi - lo))))
+
+
+def gap_equivalent(gap_hz, mean_hz):
+    """Version 2, rule 1: a frequency gap as the gap at GAP_REF_HZ that means
+    the same share of the frequency (a belt's tension goes with the square
+    of its frequency, so 3 Hz at 30 Hz is a far larger difference than 3 Hz
+    at 150 Hz). The factor is held between GAP_FACTOR_MIN and _MAX. A gap up
+    to READ_FREE_HZ is the reading's own uncertainty and counts nothing at
+    any frequency; it counts in full from READ_FULL_HZ, with a smooth
+    change between (no step)."""
+    g = abs(float(gap_hz))
+    x = _ramp(g, READ_FREE_HZ, READ_FULL_HZ)
+    read = x * x * (3. - 2. * x)
+    factor = min(GAP_FACTOR_MAX, max(GAP_FACTOR_MIN,
+                                     GAP_REF_HZ / max(float(mean_hz), 1e-9)))
+    return g * factor * read
+
+
+def rank_weight(rel):
+    """Rule 2: how much a pair's gap counts by its height against the
+    tallest pair: in full from RANK_FULL_REL, SECOND_GAP up to RANK_LOW_REL,
+    a straight line between; and less again for a small peak (small_weight).
+    Continuous."""
+    return ((SECOND_GAP + (1. - SECOND_GAP)
+             * _ramp(rel, RANK_LOW_REL, RANK_FULL_REL))
+            * small_weight(rel))
+
+
+def small_weight(rel):
+    """How much a peak counts by its height against the tallest: nothing up
+    to FADE_FROM (about where a peak is first told from the floor), in
+    full from FADE_REL, a straight line between. The line is this gentle
+    on purpose: a peak on one belt only costs up to 85 points, and one
+    hundredth more of height must not move the rating by more than about
+    two points."""
+    return _ramp(rel, FADE_FROM, FADE_REL)
+
+
+def _weighted_median(values, weights):
+    """The weighted median, read between the values so that it moves
+    smoothly when a weight changes (two equal weights: the middle)."""
+    order = np.argsort(values)
+    v = np.asarray(values, float)[order]
+    w = np.asarray(weights, float)[order]
+    total = float(w.sum())
+    if total <= 0.:
+        return 0.
+    mid = (np.cumsum(w) - 0.5 * w) / total
+    return float(np.interp(0.5, mid, v))
+
+
+def _stands_out(p, k):
+    """How far the peak at k stands out of the curve: the dip between it and
+    its neighbours, as a share of its height (0..1). Like a prominence, but
+    one that does not jump when a neighbour grows past the peak: a
+    neighbouring peak counts as a limit the more, the nearer it comes to
+    this peak's height (a lower neighbour adds its shortfall, against how
+    far it rises out of the dip, to the dip; a mere ripple does not count)."""
+    top = float(p[k])
+    out = 1.
+    for seq in (p[:k][::-1], p[k + 1:]):
+        low = top
+        best = None
+        n = len(seq)
+        for i in range(n):
+            v = float(seq[i])
+            if v < low:
+                low = v
+                continue
+            if v >= top:
+                best = (top - low) / top if best is None \
+                    else min(best, (top - low) / top)
+                break
+            nxt = float(seq[i + 1]) if i + 1 < n else -1.
+            prv = float(seq[i - 1]) if i > 0 else top
+            if v > low and v >= nxt and v >= prv:       # a neighbouring peak
+                # (a neighbour that hardly rises out of the dip is a ripple
+                # on this peak's own top or flank, not a limit)
+                c = (top - low) / top + (top - v) / (v - low) + 1. - _ramp(
+                    (v - low) / top, PROM_FROM, PROM_FULL)
+                best = c if best is None else min(best, c)
+        # with no peak beside it as tall as itself: the whole dip, unless a
+        # lower neighbour limits it sooner
+        whole = (top - low) / top
+        side = whole if best is None else min(best, whole)
+        out = min(out, max(0., min(1., side)))
+    return out
+
+
+def _top(f, p, k, step=None):
+    """A peak's height read between the measured points (the top of the
+    parabola through the logarithms of the point and its neighbours), so
+    that it does not rise and fall as the peak moves across the points."""
+    if step is None:
+        y0, y1, y2 = float(p[k - 1]), float(p[k]), float(p[k + 1])
+    else:
+        y0, y1, y2 = [float(np.interp(x, f, p)) for x in
+                      (f[k] - step, f[k], f[k] + step)]
+    if min(y0, y1, y2) <= 0. or y1 < y0 or y1 < y2:
+        return float(y1)
+    l0, l1, l2 = math.log(y0), math.log(y1), math.log(y2)
+    bend = l0 - 2. * l1 + l2
+    if bend >= 0.:
+        return float(y1)
+    d = max(-.5, min(.5, .5 * (l0 - l2) / bend))
+    return float(min(1.25 * y1, math.exp(l1 - .25 * (l0 - l2) * d)))
+
+
+def _rating_peaks(f, p, lo, hi, step=None):
+    """The peaks the rating works with: every local maximum of the measured
+    curve inside lo..hi, with its height, its place read between the points
+    and how far it stands out (rho = prominence / height). A peak comes into
+    being with rho 0 and counts by `phi`, which rises with rho from
+    PROM_FROM to PROM_FULL: so no peak switches on or off, and a peak
+    beside a taller one, which the peak finder for the old score smooths
+    away, is still there. step: for a curve stored on a finer axis, the
+    spacing of the measured points behind it."""
+    out = []
+    if len(p) < 3:
+        return out
+    for k in range(1, len(p) - 1):
+        if not (p[k - 1] < p[k] >= p[k + 1]) or not lo <= f[k] <= hi \
+                or p[k] <= 0:
+            continue
+        rho = _stands_out(p, k)
+        phi = _ramp(rho, PROM_FROM, PROM_FULL)
+        if phi <= 0.:
+            continue
+        fine = _fine(f, p, f[k]) if step is None \
+            else _fine_stored(f, p, float(f[k]), step)
+        out.append({"hz": float(f[k]), "fine": float(fine),
+                    "h": _top(f, p, k, step), "rho": float(rho), "phi": phi})
+    return out
+
+
+def rating(axis, a, b, band, sim, rows, lone, raw=None):
+    """The belt rating (version 2) of two curves on the common axis: band =
+    the part inside the sweep, sim = their raw similarity (0..1). rows and
+    lone (the peak finder's pairs and lone peaks, as the old score uses
+    them) only choose words here; raw = (freqs A, curve A, freqs B, curve
+    B) as measured, when at hand.
+
+    100 minus the points of four terms. The rating is worked out from the
+    curves so that it changes smoothly with them: a peak counts by how far
+    it stands out (_rating_peaks), by its height (small_weight,
+    rank_weight) and by its distance from the sweep's end, never all or
+    nothing, and losing sight of a peak never makes anything cheaper.
+
+    * Every peak P of either belt: U = what LEVEL_POINTS gives for the two
+      belts' power in one band around P's own frequency. A peak the other
+      belt lacks, one that is much weaker there, and one that sits
+      elsewhere there all show in it.
+    * Peaks are paired across the belts, nearest first, up to PAIR_HZ.
+      A pair's frequency gap, as a share of the frequency
+      (gap_equivalent), read on GAP_POINTS: G. Its level, each belt read
+      around its own peak: L. Peaks left over, of comparable height, one
+      on each belt, are one resonance moved far apart: a pair as well.
+    * Frequency term: the largest G. Level term: the largest of L, of the
+      whole sweep's level, and of what a peak's U costs beyond its own
+      pair's G (so a gap is not charged twice). Peaks without a partner:
+      their U where it leads, and the lone-peak points beyond it.
+    * Shape: Pearson's match, raw and with the curves moved onto each
+      other by the pairs' common shift; the better counts."""
+    eps = 1e-30
+    lo, f_top = float(axis[band][0]), float(axis[band][-1])
+
+    def edge(*hz):
+        """How much a peak this near the sweep's top counts (0..1)."""
+        return _ramp(f_top - max(hz), EDGE_ZERO_HZ, EDGE_FULL_HZ)
+
+    if raw is not None:
+        pa = _rating_peaks(raw[0], raw[1], lo, f_top)
+        pb = _rating_peaks(raw[2], raw[3], lo, f_top)
+    else:
+        pa = _rating_peaks(axis, a, lo, f_top, _knot_step(axis, a))
+        pb = _rating_peaks(axis, b, lo, f_top, _knot_step(axis, b))
+        # stored curves are coarser than the recording: where the analysis
+        # stored its own finer reading of a peak, that is the better one
+        for ps, key, belt, step in ((pa, "a_fine_hz", "A", _knot_step(axis, a)),
+                                    (pb, "b_fine_hz", "B", _knot_step(axis, b))):
+            read = [float(r[key]) for r in rows if r.get(key) is not None] \
+                + [float(x["fine_hz"]) for x in lone
+                   if x.get("belt") == belt and x.get("fine_hz") is not None]
+            for x in ps:
+                near = [v for v in read if abs(v - x["fine"]) <= step]
+                if near:
+                    x["fine"] = min(near, key=lambda v: abs(v - x["fine"]))
+    top_a = max([float(a[band].max()), eps] + [x["h"] for x in pa])
+    top_b = max([float(b[band].max()), eps] + [x["h"] for x in pb])
+    top_any = max(top_a, top_b)
+    for belt, ps, own, other, top in (("A", pa, a, b, top_a),
+                                      ("B", pb, b, a, top_b)):
+        for x in ps:
+            x["belt"] = belt
+            x["sigma"] = min(1., x["h"] / top)
+            x["edge"] = edge(x["fine"])
+            mine = _band_power(axis, own, x["fine"], OWN_BAND)
+            theirs = _band_power(axis, other, x["fine"], OWN_BAND)
+            x["ratio"] = mine / theirs if theirs > 0 else 1e9
+            x["u"] = (_along(LEVEL_POINTS, max(1., x["ratio"]))
+                      * _ramp(x["sigma"], FADE_FROM, OWN_FULL)
+                      * x["edge"] * x["phi"])
+            have = float(np.interp(x["fine"], axis, other))
+            x["lone"] = (LONE_POINTS * x["sigma"]
+                         * max(0., 1. - have / x["h"]) * x["edge"]
+                         * _ramp(x["sigma"], FADE_FROM, FADE_REL) * x["phi"])
+            # a peak the other belt lacks (under a third of its power
+            # there) costs a little more than a pair moved fully apart,
+            # so that losing sight of a partner never makes it cheaper
+            x["floor"] = (LONE_OVER * GAP_POINTS[-1][1]
+                          * rank_weight(x["sigma"])
+                          * _ramp(x["ratio"], LEVEL_FREE, LACK_RATIO)
+                          * x["edge"]
+                          * _ramp(x["rho"], PROM_FROM, PROM_CLEAR))
+            x["pair"] = None
+
+    # -- pairs: nearest first (a peak that hardly stands out is a poor
+    # partner: it counts as PAIR_HZ farther away, less what it stands out)
+    cand = sorted((abs(y["fine"] - x["fine"])
+                   + PAIR_HZ * (1. - min(x["phi"], y["phi"])), i, j)
+                  for i, x in enumerate(pa) for j, y in enumerate(pb)
+                  if abs(y["fine"] - x["fine"]) <= PAIR_HZ)
+    pairs = []
+
+    def join(x, y, far):
+        q = {"a": x, "b": y, "far": far, "fa": x["fine"], "fb": y["fine"],
+             "phi": min(x["phi"], y["phi"]) * far,
+             "label": "the peaks at %.0f Hz (belt A) and %.0f Hz (belt B)"
+                      % (x["fine"], y["fine"])}
+        x["pair"] = y["pair"] = q
+        pairs.append(q)
+    for _d, i, j in cand:
+        if pa[i]["pair"] is None and pb[j]["pair"] is None:
+            join(pa[i], pb[j], 1.)
+    # far pairs: what is left, of comparable height (in full within
+    # FAR_HEIGHT x, not at all from FAR_HEIGHT_NOT x)
+    left_a = [x for x in pa if x["pair"] is None]
+    left_b = [y for y in pb if y["pair"] is None]
+
+    def alike(x, y):
+        r = max(x["sigma"], y["sigma"]) / max(min(x["sigma"], y["sigma"]), eps)
+        return 1. - _ramp(r, FAR_HEIGHT, FAR_HEIGHT_NOT)
+    cand = sorted((abs(y["fine"] - x["fine"]), i, j)
+                  for i, x in enumerate(left_a) for j, y in enumerate(left_b)
+                  if alike(x, y) > 0.)
+    for _d, i, j in cand:
+        if left_a[i]["pair"] is None and left_b[j]["pair"] is None:
+            join(left_a[i], left_b[j], alike(left_a[i], left_b[j]))
+
+    def known(q):
+        """The peak finder (whose pairs the page lists) has this pair too,
+        or has both its peaks as lone peaks."""
+        for r in rows:
+            if abs(r["a_fine_hz"] - q["fa"]) <= 1. \
+                    and abs(r["b_fine_hz"] - q["fb"]) <= 1.:
+                return "peak pair %s" % r["label"]
+        if any(x["belt"] == "A" and abs(x["hz"] - q["a"]["hz"]) <= 1.
+               for x in lone) and \
+                any(x["belt"] == "B" and abs(x["hz"] - q["b"]["hz"]) <= 1.
+                    for x in lone):
+            return q["label"]
+        return None
+
+    for q in pairs:
+        x, y = q["a"], q["b"]
+        # a pair is as tall as the smaller of its two peaks, each against
+        # its own belt's tallest (a partner riding up a neighbour's skirt
+        # does not make the pair count more)
+        q["rel"] = min(x["sigma"], y["sigma"])
+        q["relmax"] = max(x["h"], y["h"]) / top_any
+        q["edge"] = edge(q["fa"], q["fb"])
+        q["gap"] = abs(q["fb"] - q["fa"])
+        q["eq"] = gap_equivalent(q["gap"], 0.5 * (q["fa"] + q["fb"]))
+        q["raw"] = _along(GAP_POINTS, q["eq"])        # before the weights
+        full = rank_weight(q["rel"]) * q["edge"] * q["raw"]
+        if q["far"] < 1.:
+            q["pts"] = full * q["phi"]
+        else:
+            # as one of the two stops standing out as a peak, the other
+            # becomes a peak without a partner, step by step
+            fa_, fb_ = x["phi"], y["phi"]
+            k = min(fa_, fb_) / max(fa_, fb_, eps)
+            keep = x if fa_ >= fb_ else y
+            q["pts"] = (max(fa_, fb_) * k * full + (1. - k) * keep["floor"]) \
+                if k < 1. else full * q["phi"]
+            if k < 1.:
+                # the part that is the keeper standing alone
+                q["alone"] = ((1. - k) * keep["floor"], keep)
+        q["known"] = known(q)
+        if q["known"] and not q["far"] < 1.:
+            q["label"] = q["known"]
+        # level, each belt read around its own peak
+        ba = _band_power(axis, a, q["fa"])
+        bb = _band_power(axis, b, q["fb"])
+        q["lev"] = max(ba, bb) / min(ba, bb) if min(ba, bb) > 0 else None
+        q["strong"] = "A" if ba > bb else "B"
+        q["lpts"] = 0. if q["lev"] is None else (
+            _along(LEVEL_POINTS, q["lev"]) * small_weight(q["rel"])
+            * q["edge"] * q["phi"])
+    counts = [q for q in pairs if q["phi"] * q["edge"] > 0.]
+    worst = max(counts, key=lambda q: (q["pts"], q["gap"])) if counts else None
+    # (the largest gap is only worth naming for a pair that counts for
+    # something: not for two bumps in the noise)
+    named = [q for q in counts
+             if rank_weight(q["rel"]) * q["edge"] * q["phi"] >= NAME_WEIGHT]
+    widest = max(named, key=lambda q: q["gap"]) if named else worst
+    p_gap = worst["pts"] if worst else 0.
+
+    # rule 3. A pair is among the tallest by its height against the tallest
+    # peaks, read both ways (the two belts' heights together, and the
+    # taller of the two). "Check tension" needs a counted gap in a pair
+    # that is among the tallest both ways; "the tallest peaks line up" may
+    # be said only when every pair among them either way is within the
+    # free gap (and within READ_FULL_HZ).
+    def tall(q, both):
+        t = (q["rel"] >= RANK_FULL_REL, q["relmax"] >= RANK_FULL_REL)
+        return all(t) if both else any(t)
+    gap_on_top = any(q["raw"] > 0. and q["phi"] >= 0.5 and q["known"]
+                     for q in counts if tall(q, True))
+    lined_up = bool(counts) and all(
+        q["raw"] <= 0. and q["gap"] <= READ_FULL_HZ
+        for q in counts if tall(q, False))
+    for r in rows:      # and the pairs the page lists say the same
+        if max(r["a_psd"], r["b_psd"]) >= RANK_FULL_REL * max(
+                [max(x["a_psd"], x["b_psd"]) for x in rows]) \
+                and abs(r["b_fine_hz"] - r["a_fine_hz"]) > READ_FULL_HZ:
+            lined_up = False
+
+    # -- shape: raw, and with the pairs' common shift taken out
+    raw_pct = 100. * float(sim)
+    wts = [math.sqrt(q["a"]["h"] * q["b"]["h"])
+           * _ramp(q["rel"], ALIGN_REL - 0.1, ALIGN_REL) * q["edge"] * q["phi"]
+           for q in pairs]
+    shift = _weighted_median([q["fb"] - q["fa"] for q in pairs], wts) \
+        if pairs and sum(wts) > 0. else 0.
+    aligned_pct = raw_pct
+    if abs(shift) > 1e-9:
+        aligned_pct = 100. * similarity(_shifted(axis, a, -0.5 * shift)[band],
+                                        _shifted(axis, b, 0.5 * shift)[band])
+    sim_pct = max(raw_pct, aligned_pct)
+    p_sim = _along(SIM_POINTS, sim_pct)
+
+    # -- level: the whole sweep, each pair around its own peaks, and each
+    # peak's own band beyond what its pair's gap already costs
+    items = []          # (points, ratio, where, stronger belt, lone peak)
+    sa, sb = float(a[band].sum()), float(b[band].sum())
+    if min(sa, sb) > 0:
+        ratio = max(sa, sb) / min(sa, sb)
+        items.append((_along(LEVEL_POINTS, ratio), ratio, "the whole sweep",
+                      "A" if sa > sb else "B", None))
+    for q in pairs:
+        if q["lev"] is not None:
+            items.append((max(0., q["lpts"] - q["pts"]), q["lev"],
+                          q["label"].replace("peak pair", "pair"),
+                          q["strong"], None))
+    for x in pa + pb:
+        q = x["pair"]
+        mine = max(x["u"], x["floor"]) if q is None else x["u"]
+        items.append((max(0., mine - (q["pts"] if q else 0.)), x["ratio"],
+                      "%.0f Hz" % x["fine"], x["belt"],
+                      x if q is None else None))
+    lead = max(items, key=lambda t: (t[0], t[1])) if items else None
+    p_all = lead[0] if lead else 0.
+    paired_part = max([t[0] for t in items if t[4] is None] or [0.])
+    # a peak without a partner that leads: what it costs beyond the rest
+    # is shown as a peak on one belt only; the sum stays the same
+    p_lev = paired_part
+    p_lone = p_all - paired_part
+    alone = [x for x in pa + pb if x["pair"] is None]
+    # a far pair that does not fully count as one leaves its peaks partly lone
+    for q in pairs:
+        if q["far"] < 1.:
+            for x in (q["a"], q["b"]):
+                p_lone += (1. - q["far"]) * max(0., x["lone"] - x["u"])
+    p_lone += sum(max(0., x["lone"] - x["u"]) for x in alone)
+    p_lone = min(LONE_MAX, p_lone)
+    lev_item = max([t for t in items if t[4] is None] or [None],
+                   key=lambda t: (t[0], t[1]) if t else (0., 0.))
+    shown_lone = [x for x in alone if max(x["lone"], x["u"]) > 0.5]
+    faint = None
+    # a pair whose one peak hardly stands out any more: what its other
+    # peak costs for standing alone is shown with the peaks on one belt
+    # only, not as a frequency gap. The sum stays the same.
+    if worst is not None and worst.get("alone") and worst["alone"][0] > 0.:
+        move = min(p_gap, worst["alone"][0])
+        p_gap, p_lone = p_gap - move, p_lone + move
+        if move > 0.5:
+            faint = worst["alone"][1]
+            shown_lone.append(faint)
+    big = max([x["sigma"] for x in shown_lone or alone] or [0.]) \
+        if p_lone > 0.05 else 0.
+
+    if worst is None:
+        gap_text = "no peak pair to compare"
+    else:
+        gap_text = "%s %s %.1f Hz apart" % (
+            worst["label"], "is" if worst["label"].startswith("peak pair")
+            else "are", worst["gap"])
+        if not p_gap:
+            gap_text += " (a gap this small costs nothing)"
+        elif abs(worst["eq"] - worst["gap"]) > 0.15:
+            gap_text += (", which at %.0f Hz counts like %.1f Hz at %g Hz"
+                         % (0.5 * (worst["fa"] + worst["fb"]), worst["eq"],
+                            GAP_REF_HZ))
+        if widest is not worst and widest["gap"] > worst["gap"] + 0.05:
+            gap_text += ("; the largest gap measured is %.1f Hz, at %s, which "
+                         "counts less (a smaller peak, a higher frequency or "
+                         "the sweep's end)" % (widest["gap"], widest["label"]))
+    if lev_item is None:
+        lev_val, lev_text = None, "no level to compare"
+    else:
+        lev_val = lev_item[1]
+        lev_text = ("belt %s responds %.2fx as strongly at %s%s" % (
+            lev_item[3], lev_item[1], lev_item[2],
+            " (up to %.2fx costs nothing)" % LEVEL_FREE if not p_lev else "")
+            if lev_item[1] < 99.5 else
+            "belt %s responds more than 100x as strongly at %s"
+            % (lev_item[3], lev_item[2]))
+    terms = [
+        dict(_term("similarity", "Curve similarity", round(sim_pct, 1), "%",
+                   p_sim, "the two curves match %.0f %% in shape%s%s" % (
+                       sim_pct, " (%.0f %% as measured; %.0f %% with the "
+                       "frequency gap between them taken out, which is scored "
+                       "on its own)" % (raw_pct, aligned_pct)
+                       if aligned_pct > raw_pct + 0.05 else "",
+                       "" if p_sim else " (from %.0f %% up costs nothing)"
+                       % SIM_FREE_PCT)),
+             raw=round(raw_pct, 1), aligned=round(aligned_pct, 1),
+             shift_hz=round(shift, 2)),
+        dict(_term("frequency_gap", "Frequency gap in a peak pair",
+                   None if worst is None else round(worst["gap"], 2), "Hz",
+                   p_gap, gap_text),
+             largest_hz=None if widest is None else round(widest["gap"], 2),
+             equivalent_hz=None if worst is None else round(worst["eq"], 2)),
+        _term("level", "Level difference",
+              None if lev_val is None else round(min(lev_val, 999.), 2), "x",
+              p_lev, lev_text),
+        _term("unpaired", "Peaks without a partner", round(100. * big, 0), "%",
+              p_lone, "every peak has a partner on the other belt"
+              if p_lone <= 0.05 or not shown_lone else "%s" % "; ".join(
+                  "the peak at %.0f Hz %s on belt %s only (%.0f %% of that "
+                  "belt's tallest peak)" % (
+                      x["fine"], "stands out" if x is faint else "shows",
+                      x["belt"], 100. * x["sigma"])
+                  for x in shown_lone)),
+        _term("resonances", "Resonances", len(rows), "", 0.,
+              "%d matched peak pair%s; shown, not scored" % (
+                  len(rows), "" if len(rows) == 1 else "s"), True),
+        _term("repeatability", "Run-to-run agreement", None, "%", 0.,
+              "one run per belt: agreement not measured", True)]
+    # What the three other terms cost lowers the curves' match as well: the
+    # shape term counts what goes beyond SIM_SHARE of them, so that one
+    # difference is not charged in full twice.
+    p_sim = max(0., p_sim - SIM_SHARE * (p_gap + p_lev + p_lone))
+    terms[0]["effect"] = -round(p_sim, 1) if p_sim else 0.0
+    exact = max(0., min(100., 100. - p_sim - p_gap - p_lev - p_lone))
+    # rule 11: one rounding. The whole number is the score, and the verdict
+    # is taken from that same number.
+    score = int(math.floor(exact + 0.5))
+    taken = [(v, t) for v, t in zip((p_sim, p_gap, p_lev, p_lone), terms) if v]
+    main = max(taken, key=lambda x: x[0])[1]["name"] if taken else None
+    # a counted gap that costs a good part of what the shape costs is named
+    # as the cause: a frequency gap also changes the shape
+    if main == "similarity" and p_gap > 0. and p_gap >= 0.5 * p_sim:
+        main = "frequency_gap"
+    verdict = rating_verdict(score, "frequency_gap" if main == "frequency_gap"
+                             and gap_on_top else "other")
+    # what the rating went by, for the page's table and chart: the pairs
+    # that count for something (and the one that costs), the peaks that
+    # show on one belt only; named as the sentences name them
+    used = sorted([q for q in counts if q is worst and q["pts"] > 0.5
+                   or rank_weight(q["rel"]) * q["edge"] * q["phi"]
+                   >= NAME_WEIGHT], key=lambda q: q["fa"] + q["fb"])
+    # (a pair shown as "stands out on one belt only" is listed as that)
+    used = [q for q in used if not (q is worst and faint is not None)]
+    out_pairs = [{"label": q["label"],
+                  "short": q["label"].replace("peak pair ", "")
+                  if q["label"].startswith("peak pair ")
+                  else "%.0f / %.0f Hz" % (q["fa"], q["fb"]),
+                  "a_hz": round(float(q["fa"]), 1),
+                  "b_hz": round(float(q["fb"]), 1),
+                  "gap_hz": round(float(q["fb"] - q["fa"]), 1),
+                  "a_rel": round(float(q["a"]["sigma"]), 3),
+                  "b_rel": round(float(q["b"]["sigma"]), 3),
+                  "costs": bool(q is worst and q["pts"] > 0.5)} for q in used]
+    out_lone = [{"belt": x["belt"], "hz": round(float(x["fine"]), 1),
+                 "rel": round(float(x["sigma"]), 3),
+                 "faint_partner": x is faint}
+                for x in sorted(shown_lone, key=lambda x: x["fine"])] \
+        if p_lone > 0.05 else []
+    marks = sorted(
+        [{"hz": round(0.5 * (q["fa"] + q["fb"]), 1), "text": e["short"]}
+         for q, e in zip(used, out_pairs)]
+        + [{"hz": x["hz"], "text": "%s only" % x["belt"]} for x in out_lone],
+        key=lambda m: m["hz"])
+    out = {"version": RATING_VERSION, "score": score,
+           "pairs": out_pairs, "lone": out_lone, "marks": marks,
+           "verdict": verdict, "main": main, "terms": terms,
+           "sum": _rating_sum(score, terms),
+           "gap_on_main_pair": bool(gap_on_top),
+           "tallest_line_up": bool(lined_up)}
+    out["text"] = _rating_text(out)
+    return out
+
+
+def _rating_sum(score, terms):
+    words = {"similarity": "curves %.0f %% alike",
+             "frequency_gap": "%.1f Hz gap", "level": "level %.2fx",
+             "unpaired": "lone peak %.0f %%"}
+    s = "100"
+    for t in terms:
+        if t["effect"] and not t["shown_only"]:
+            s += " - %.0f (%s)" % (-t["effect"], words[t["name"]] % t["value"])
+    return "%s = %d" % (s, score)
+
+
+def _rating_text(r):
+    """One or two sentences: why this rating."""
+    if r["score"] is None:
+        return r.get("text") or ""
+    t = {x["name"]: x for x in r["terms"]}
+    if not r["main"]:
+        return ("The two belts match: the curves are alike, the paired peaks "
+                "line up in frequency and level, and no peak is on one belt "
+                "only.")
+    lead = t[r["main"]]
+    why = {"similarity": "The curves differ in shape (%s)." % lead["text"],
+           "frequency_gap": ("The belts differ in frequency: %s. A gap like "
+                             "this usually means the two belts are not "
+                             "equally tight; check that both have the same "
+                             "tension." % lead["text"])
+           if r.get("gap_on_main_pair", True) else
+           ("One resonance differs between the belts: %s. The tallest peaks "
+            "line up, and a tension difference would move them apart too, so "
+            "look at what differs between the two belt paths (an idler, a "
+            "pulley, a loose part) before changing the tension."
+            % lead["text"])
+           if r.get("tallest_line_up") else
+           ("One resonance differs between the belts: %s. Look at what "
+            "differs between the two belt paths (an idler, a pulley, a loose "
+            "part) as well as at the tension." % lead["text"]),
+           "level": "One belt's path responds more strongly: %s. That is not "
+                    "a tension reading; look for a part that rubs or binds on "
+                    "that path, and check how the sensor is mounted."
+                    % lead["text"],
+           "unpaired": "Some peaks show on one belt only: %s. Look for a "
+                       "loose part on that belt's path." % lead["text"]}
+    s = why[r["main"]]
+    if r["verdict"] in ("Excellent", "Good"):
+        s += " It is small: the belts still read %s." % r["verdict"].lower()
+    return s
+
+
+def unrated(verdict, text, terms=None):
+    """A rating with no score (runs disagree, flat curve)."""
+    return {"version": RATING_VERSION, "score": None, "verdict": verdict,
+            "main": None, "terms": terms or [], "sum": None, "text": text}
+
+
+def set_repeatability(rat, ra, rb, n):
+    """Put the worst run-to-run match of the two belts into the shown-only
+    term (in place)."""
+    worst = min(ra["r"], rb["r"])
+    for t in rat.get("terms") or []:
+        if t["name"] == "repeatability":
+            t["value"] = round(100. * max(0., worst), 1)
+            lvl = max([float(x.get("level_ratio") or 1.) for x in (ra, rb)])
+            t["level_ratio"] = round(lvl, 2)
+            t["text"] = ("%d runs per belt; the least alike two runs of one "
+                         "belt match %.0f %% (%.0f %% is needed for a rating)"
+                         "%s; shown, not scored" % (
+                             n, 100. * max(0., worst), 100. * STABLE_R,
+                             ", and a belt's level changed at most %.2fx "
+                             "between its runs (under %gx is needed)"
+                             % (lvl, LEVEL_RUNS)
+                             if ra.get("level_ratio") else ""))
+
+
 def without_level_text(plain, health):
     """The line shown beside the rating when the level difference lowered the
     score: the same score with the level factor left out. None when the two
@@ -342,8 +1058,10 @@ def without_level_text(plain, health):
     say = lambda s: "%.0f (%s)" % (s, verdict_for(s))
     if say(plain) == say(health):
         return None
+    # 0.44.0: this belongs to the old compatibility score, not to the rating
     return ("Without the level difference: %s. This is for comparison only; "
-            "the rating is %s. A level difference by itself is not a tension "
+            "the old compatibility score is %s. A level difference by itself "
+            "is not a tension "
             "reading; tension shows in how far apart the paired peaks are in "
             "frequency" % (say(plain), say(health)))
 
@@ -460,8 +1178,18 @@ def repeatability(runs, fmin=5.0, fmax=None):
     if worst is None:
         return None
     r, i, j = worst
+    # version 2, rule 7: the level must hold from run to run too. Pearson's
+    # match does not see a curve that keeps its shape and changes its size.
+    sums = [float(c[band].sum()) for c in curves]
+    lv = (1., 1, 1)
+    for x in range(len(sums)):
+        for y in range(len(sums)):
+            if x != y and sums[y] > 0 and sums[x] / sums[y] > lv[0]:
+                lv = (sums[x] / sums[y], x + 1, y + 1)
     out = {"r": r, "stable": r >= STABLE_R, "runs": [i + 1, j + 1],
-           "differs": None}
+           "differs": None, "level_ratio": float(lv[0]),
+           "level_runs": [lv[1], lv[2]],
+           "level_stable": bool(lv[0] < LEVEL_RUNS)}
     wins = _windows(axis, curves[i], curves[j], fmin, hi)
     if wins:
         floor = FLOOR * float(np.median([max(p, q) for _, p, q in wins]))
@@ -488,6 +1216,23 @@ def repeatability(runs, fmin=5.0, fmax=None):
     return out
 
 
+def _flat_run(runs_a, runs_b, fmin, fmax):
+    """(index, belt) of the first run whose curve is flat inside the sweep,
+    or None."""
+    hi = min(float(fmax) if fmax else AXIS_TOP_HZ, AXIS_TOP_HZ)
+    axis = _axis()
+    band = (axis >= fmin) & (axis <= hi)
+    for name, runs in (("A", runs_a), ("B", runs_b)):
+        for k, (f, p) in enumerate(runs):
+            ff, pp = _cut(f, p)
+            if len(ff) < 3:
+                return k, name
+            c = np.interp(axis, ff, pp)[band]
+            if not np.all(np.isfinite(c)) or c.max() <= 0 or c.std() == 0:
+                return k, name
+    return None
+
+
 def _mean(runs):
     f0 = np.asarray(runs[0][0], float)
     return f0, np.mean([np.asarray(runs[0][1], float)] +
@@ -495,25 +1240,73 @@ def _mean(runs):
                         for f, p in runs[1:]], axis=0)
 
 
+NAME_WEIGHT = 0.3         # a pair counting less is not named as the largest gap
+SIGNAL_OVER = 2.0         # a resonance rises this far over the sweep's median
+NO_PEAK_TEXT = ("Neither belt's curve shows a resonance, only noise: the "
+                "sensor did not feel the sweep. There is nothing to rate; "
+                "check that the sensor is the one on the toolhead and fixed "
+                "firmly, and run the test again.")
+FLAT_TEXT = ("Run %d of belt %s is flat: a dead or disconnected sensor, or no "
+             "motion. There is nothing to rate; check the sensor and run the "
+             "test again.")
+
+
 def combine(runs_a, runs_b, fmin=5.0, fmax=None):
     """The belt result from one or more runs of each belt, [(freqs, psd)]
     in the order they were recorded.
 
-    One run each: Wobblescope's comparison, as it is. More: each pair of runs
-    is scored by itself (`repeat_scores`), and each belt's runs are checked
-    against each other. Where they agree the rating comes from the belts'
-    mean curves. Where they do not, no rating is given (verdict "Runs
-    disagree", health None): the response itself changes from run to run,
-    so one run's score would be chance."""
+    Each pair of runs is compared by itself, and each belt's runs are
+    checked against each other: their curves must match in shape
+    (STABLE_R) and the belt's level must not change between its runs
+    (LEVEL_RUNS). Where they agree the rating comes from the belts' mean
+    curves. Where they do not, no rating is given (verdict "Runs disagree",
+    health None): the response itself changes from run to run, so one
+    run's score would be chance. A flat run is a failed test ("No usable
+    signal"), with one run as with several. A run of one belt without a
+    partner run of the other is left out, and a note says so."""
     n = min(len(runs_a), len(runs_b))
+    left_out = None
+    if len(runs_a) != len(runs_b):
+        more, name = (runs_a, "A") if len(runs_a) > len(runs_b) else (runs_b, "B")
+        extra = list(range(n + 1, len(more) + 1))
+        left_out = ("run%s %s of belt %s had no partner run of the other "
+                    "belt and %s left out" % (
+                        "s" if len(extra) > 1 else "",
+                        ", ".join(str(k) for k in extra), name,
+                        "were" if len(extra) > 1 else "was"))
     runs_a, runs_b = list(runs_a[:n]), list(runs_b[:n])
+
+    def done(out):
+        if left_out:
+            out["left_out"] = left_out
+            out["notes"] = [left_out] + list(out.get("notes") or [])
+        return out
+    # a flat run (dead sensor, no motion) is a failed test, not runs that
+    # disagree; the same with one run per belt (version 2, rule 9)
+    dead = _flat_run(runs_a, runs_b, fmin, fmax)
+    if dead is not None:
+        k, name = dead
+        out = compare(runs_a[k][0], runs_a[k][1], runs_b[k][1], fmin=fmin,
+                      fmax=fmax, freqs_b=runs_b[k][0])
+        out.update(repeats=n, rated=False)
+        out["notes"] = ["run %d of belt %s is flat: dead or disconnected "
+                        "sensor, or no motion" % (k + 1, name)]
+        if out["rating"].get("score") is not None \
+                or out["rating"].get("verdict") != NO_SIGNAL:
+            out["rating"] = unrated(NO_SIGNAL, "")
+        out["rating"]["text"] = FLAT_TEXT % (k + 1, name)
+        return done(out)
     each = [compare(runs_a[k][0], runs_a[k][1], runs_b[k][1], fmin=fmin,
                     fmax=fmax, freqs_b=runs_b[k][0]) for k in range(n)]
     if n == 1:
-        each[0].update(repeats=1, rated=True)
-        return each[0]
+        each[0].update(repeats=1, rated=each[0]["rating"].get("verdict")
+                       != NO_SIGNAL)
+        return done(each[0])
+    keep_terms = each[0]["rating"].get("terms")
     ra, rb = repeatability(runs_a, fmin, fmax), repeatability(runs_b, fmin, fmax)
-    stable = bool(ra["stable"] and rb["stable"])
+    shape_ok = bool(ra["stable"] and rb["stable"])
+    level_ok = bool(ra["level_stable"] and rb["level_stable"])
+    stable = shape_ok and level_ok
     if stable:
         (fa, pa), (fb, pb) = _mean(runs_a), _mean(runs_b)
         out = compare(fa, pa, pb, fmin=fmin, fmax=fmax, freqs_b=fb)
@@ -526,45 +1319,81 @@ def combine(runs_a, runs_b, fmin=5.0, fmax=None):
     out["repeat_scores"] = [{"run": k + 1, "health": e["health"],
                              "verdict": e["verdict"],
                              "similarity": e["similarity"],
-                             "arithmetic": arithmetic_text(e)}
+                             "arithmetic": arithmetic_text(e),
+                             "score": e["rating"].get("score"),
+                             "rating_verdict": e["rating"].get("verdict")}
                             for k, e in enumerate(each)]
     out["runs"] = {"a": [_curve(axis, f, p)[band] for f, p in runs_a],
                    "b": [_curve(axis, f, p)[band] for f, p in runs_b]}
     out["stability"] = {"stable": stable, "a": ra, "b": rb,
-                        "threshold": STABLE_R}
-    out["rated"] = stable
+                        "threshold": STABLE_R, "level_limit": LEVEL_RUNS,
+                        "shape_stable": shape_ok, "level_stable": level_ok}
+    out["rated"] = stable and out["rating"].get("verdict") != NO_SIGNAL
     notes = list(out.get("notes") or [])
+    ratings = [e["rating"].get("score") for e in each]
     if not stable:
-        first = []
+        first, said = [], []
         for name, rep in (("A", ra), ("B", rb)):
-            if rep["stable"]:
-                continue
-            d = rep["differs"]
-            first.append(
-                "the %d runs of belt %s disagree (their curves match %.0f %%, "
-                "at least %.0f %% is expected)%s. Something responds "
-                "differently from one run to the next: look for a loose part "
-                "or play on the toolhead, the sensor's mount or the gantry"
-                % (n, name, 100. * max(0., rep["r"]), 100. * STABLE_R,
-                   ": from %.0f to %.0f Hz run %d has %.1fx the power of the "
-                   "other" % (d["from_hz"], d["to_hz"], d["stronger_run"],
-                              d["ratio"]) if d else ""))
-        first.append("no rating is given: run by run this test scored %s"
-                     % ", ".join("%.0f" % e["health"] for e in each))
+            if not rep["stable"]:
+                d = rep["differs"]
+                first.append(
+                    "the %d runs of belt %s disagree (their curves match "
+                    "%.0f %%, at least %.0f %% is expected)%s. Something "
+                    "responds differently from one run to the next: look for "
+                    "a loose part or play on the toolhead, the sensor's mount "
+                    "or the gantry"
+                    % (n, name, 100. * max(0., rep["r"]), 100. * STABLE_R,
+                       ": from %.0f to %.0f Hz run %d has %.1fx the power of "
+                       "the other" % (d["from_hz"], d["to_hz"],
+                                      d["stronger_run"], d["ratio"])
+                       if d else ""))
+            if not rep["level_stable"]:
+                txt = ("belt %s responded %.1fx as strongly in run %d as in "
+                       "run %d (under %gx is expected)" % (
+                           name, rep["level_ratio"], rep["level_runs"][0],
+                           rep["level_runs"][1], LEVEL_RUNS))
+                said.append(txt)
+                first.append(
+                    "the level of %s. The response itself changed between "
+                    "the runs: look for a loose part or play, a sensor that "
+                    "moved, or something that changed between the runs"
+                    % txt)
+        if all(v is not None for v in ratings):
+            first.append("no rating is given: run by run this test rated %s"
+                         % ", ".join("%d" % v for v in ratings))
         # the notes of run 1 alone would read as findings; they are not
         notes = first
         out.update(verdict=UNSTABLE, health=None, arithmetic=None)
         out.pop("without_level", None)
+        if said and shape_ok:
+            text = ("No rating: the level changed from run to run (%s), so "
+                    "one run's rating would be chance. Look for a loose part "
+                    "or play on the toolhead, the sensor's mount or the "
+                    "gantry, then run the test again." % "; ".join(said))
+        else:
+            text = ("No rating: the runs of one belt disagree with each "
+                    "other%s, so the response changes from run to run and "
+                    "one run's rating would be chance. Look for a loose part "
+                    "or play on the toolhead, the sensor's mount or the "
+                    "gantry, then run the test again." % (
+                        " (and the level changed: %s)" % "; ".join(said)
+                        if said else ""))
+        rat = unrated(UNSTABLE, text,
+                      [dict(t, effect=0.0) for t in (keep_terms or [])])
+        set_repeatability(rat, ra, rb, n)
+        out["rating"] = rat
     else:
-        scores = [e["health"] for e in each]
-        out["borderline"] = bool(max(scores) - min(scores) > SPREAD_POINTS)
+        set_repeatability(out["rating"], ra, rb, n)
+        # version 2: borderline by the runs' own ratings, not the old score
+        got = [v for v in ratings if v is not None]
+        out["borderline"] = bool(len(got) > 1
+                                 and max(got) - min(got) > SPREAD_POINTS)
         if out["borderline"]:
-            notes.insert(0, "the runs agree, yet scored %s one by one: the "
-                         "score sits near one of its steps (a peak just over "
-                         "or under a limit), so read the rating as borderline"
-                         % " and ".join("%.0f" % s for s in scores))
+            notes.insert(0, "the runs agree, yet rated %s one by one: read "
+                         "the rating as borderline"
+                         % " and ".join("%d" % v for v in got))
     out["notes"] = notes
-    return out
+    return done(out)
 
 
 def sensors(by_chip):
@@ -579,13 +1408,40 @@ def sensors(by_chip):
     if len(by_chip) < 2:
         return None
     rows = [{"chip": c, "verdict": r["verdict"], "health": r.get("health"),
+             "score": (r.get("rating") or {}).get("score"),
+             "rating_verdict": (r.get("rating") or {}).get("verdict"),
              "similarity": r.get("similarity"),
              "rated": r.get("rated", True)} for c, r in by_chip.items()]
-    rated = [x for x in rows if x["rated"] and x["health"] is not None]
+    # 0.44.0: the sensors are set side by side by the rating where every
+    # one has it (v, h: the verdict and number that are shown)
+    new = all(x.get("rating_verdict") for x in rows)
+    for x in rows:
+        x["v"] = x["rating_verdict"] if new else x["verdict"]
+        x["h"] = x["score"] if new else x["health"]
+    rated = [x for x in rows if x["rated"] and x["h"] is not None]
     out = {"rows": rows, "agree": None, "note": None}
     different = any(r.get("different_sweeps") for r in by_chip.values())
     if different:
         out["different_sweeps"] = True
+    # version 2, rule 10: a sensor with no usable signal is said to be that,
+    # never one whose runs disagree
+    dead = [x["chip"] for x in rows
+            if x.get("rating_verdict") == NO_SIGNAL
+            or x["verdict"] == "Mechanical issue detected"]
+    if dead:
+        out["agree"] = False if rated else None
+        out["no_signal"] = dead
+        out["note"] = (
+            "%s gave no usable signal (a flat reading: a dead or "
+            "disconnected sensor, or it did not feel the motion), so %s"
+            % (" and ".join(dead),
+               "the rating comes from the other sensor alone; check that "
+               "sensor and its wiring" if rated else
+               "there is nothing to rate; check the sensor and its wiring"
+               if len(dead) == len(rows) else
+               "it says nothing about the belts; check that sensor and its "
+               "wiring"))
+        return out
     if len(rated) < len(rows):
         if rated:
             out["agree"] = False
@@ -604,8 +1460,8 @@ def sensors(by_chip):
                            "machine itself responds differently from run to "
                            "run")
         return out
-    names = set(x["verdict"] for x in rated)
-    spread = max(x["health"] for x in rated) - min(x["health"] for x in rated)
+    names = set(x["v"] for x in rated)
+    spread = max(x["h"] for x in rated) - min(x["h"] for x in rated)
     out["agree"] = len(names) == 1
     out["spread"] = spread
     if out["agree"]:
@@ -619,12 +1475,172 @@ def sensors(by_chip):
             "The difference can come from the sweeps as well as from where "
             "and how each sensor is mounted; neither is the true one. Read "
             "the result as borderline: %s" % (spread, ", ".join(
-                "%s says %s" % (x["chip"], x["verdict"]) for x in rated)))
+                "%s says %s" % (x["chip"], x["v"]) for x in rated)))
     else:
         out["note"] = ("the sensors give different ratings for the same "
                        "motion (%.0f points apart). Each sensor colours the "
                        "curve through where and how it is mounted; neither is "
                        "the true one. Read the result as borderline: %s"
                        % (spread, ", ".join("%s says %s" % (
-                           x["chip"], x["verdict"]) for x in rated)))
+                           x["chip"], x["v"]) for x in rated)))
     return out
+
+
+# -- the rating of a result stored by an earlier version (0.44.0) -------------------
+# Every version stored the two curves, the peak pairs and the lone peaks. From
+# those the rating is worked out when such a result is shown, in memory only:
+# the file is not rewritten. What the stored result lacks is said in the text.
+def _knot_step(f, p):
+    """The spacing of the measured points behind a stored curve. Since 0.22.0
+    the curves are stored on a finer axis, laid through the measured points
+    in straight lines: the bends tell where those points were."""
+    df = float(np.median(np.diff(f)))
+    if len(p) < 8:
+        return df
+    d2 = np.abs(np.diff(p, 2))
+    k = np.nonzero(d2 > 1e-9 * float(np.max(np.abs(p))))[0]
+    if len(k) < 4 or len(k) > 0.6 * len(d2):
+        return df
+    return max(df, float(np.median(np.diff(f[k + 1]))))
+
+
+def _fine_stored(f, p, hz, step):
+    """_fine() on a stored curve: the top of the parabola through the peak's
+    point and the measured points beside it."""
+    if hz - step < f[0] or hz + step > f[-1]:
+        return float(hz)
+    y0, y1, y2 = [float(np.interp(x, f, p)) for x in (hz - step, hz, hz + step)]
+    if min(y0, y1, y2) <= 0. or y1 < y0 or y1 < y2:
+        return float(hz)
+    l0, l1, l2 = math.log(y0), math.log(y1), math.log(y2)
+    bend = l0 - 2. * l1 + l2
+    if bend >= 0.:
+        return float(hz)
+    return float(hz + max(-.5, min(.5, .5 * (l0 - l2) / bend)) * step)
+
+
+OLD_METHOD_NOTE = ("This run's stored curves were made the older way; "
+                   "MOTIONCAL_ANALYZE RUN=%s gives the new rating.")
+
+
+def stored_rating(r):
+    """The rating of a stored belt result, or None when it cannot be worked
+    out (no curves). A result that has one keeps it."""
+    if not isinstance(r, dict):
+        return None
+    if isinstance(r.get("rating"), dict):
+        return r["rating"]
+    if not r.get("scoring"):
+        # before 0.22.0 the curves themselves were made another way: a
+        # rating of those curves can contradict the recording (one of the
+        # owner's runs: 34 against 88 re-analysed). No headline is better
+        # than a wrong one; add_stored_ratings() leaves a note instead.
+        return None
+    lacks = []
+    try:
+        if r.get("verdict") == UNSTABLE:
+            out = unrated(UNSTABLE, "No rating: the runs of one belt disagree "
+                          "with each other, so one run's rating would be "
+                          "chance.")
+        else:
+            f = np.asarray(r.get("freqs"), float)
+            a = np.asarray(r.get("psd_a"), float)
+            b = np.asarray(r.get("psd_b"), float)
+            if f.ndim != 1 or len(f) < 8 or a.shape != f.shape \
+                    or b.shape != f.shape or np.any(np.diff(f) <= 0):
+                return None
+            if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))) \
+                    or a.max() <= 0 or b.max() <= 0 or a.std() == 0 \
+                    or b.std() == 0:
+                out = unrated(NO_SIGNAL, "One curve is flat: a dead or "
+                              "disconnected sensor, or no motion. There is "
+                              "nothing to rate.")
+            else:
+                highest = float(max(a.max(), b.max()))
+                step = _knot_step(f, a)
+                rows, refined = [], False
+                for n, q in enumerate(r.get("pairs") or []):
+                    if not isinstance(q, dict) or q.get("a_hz") is None \
+                            or q.get("b_hz") is None:
+                        continue
+                    ah, bh = float(q["a_hz"]), float(q["b_hz"])
+                    row = {"label": str(n + 1), "a_hz": ah, "b_hz": bh,
+                           "a_psd": float(np.interp(ah, f, a)),
+                           "b_psd": float(np.interp(bh, f, b))}
+                    if q.get("a_fine_hz") is not None \
+                            and q.get("b_fine_hz") is not None:
+                        row["a_fine_hz"] = float(q["a_fine_hz"])
+                        row["b_fine_hz"] = float(q["b_fine_hz"])
+                    else:
+                        refined = True
+                        row["a_fine_hz"] = _fine_stored(f, a, ah, step)
+                        row["b_fine_hz"] = _fine_stored(f, b, bh, step)
+                    rows.append(row)
+                if refined:
+                    lacks.append("the finer peak reading was not stored and "
+                                 "was read again from the stored curves")
+                lone = []
+                for belt, c, key in (("A", a, "unpaired_a"),
+                                     ("B", b, "unpaired_b")):
+                    for u in r.get(key) or []:
+                        hz = float(u[0] if isinstance(u, (list, tuple))
+                                   else u.get("hz"))
+                        h = float(np.interp(hz, f, c))
+                        lone.append({"belt": belt, "hz": hz,
+                                     "fine_hz": _fine_stored(f, c, hz, step),
+                                     "height": h, "rel": h / highest})
+                if max(float(c.max()) / max(float(np.median(c)), 1e-300)
+                       for c in (a, b)) < SIGNAL_OVER:
+                    out = unrated(NO_SIGNAL, NO_PEAK_TEXT)
+                else:
+                    out = rating(f, a, b, np.ones(len(f), bool),
+                                 similarity(a, b), rows, lone)
+                st = r.get("stability")
+                if isinstance(st, dict) and isinstance(st.get("a"), dict) \
+                        and isinstance(st.get("b"), dict):
+                    set_repeatability(out, st["a"], st["b"],
+                                      int(r.get("repeats") or 2))
+                elif (r.get("repeats") or 1) > 1:
+                    lacks.append("the run-to-run agreement was not stored")
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+        return None
+    # version 2, rule 12: the plain sentence only; "from_stored" says where
+    # the rating comes from, and "stored_lacks" what was read again
+    out["from_stored"] = True
+    out["stored_lacks"] = lacks
+    return out
+
+
+def add_stored_ratings(results):
+    """Give every belt result of `results` (a run's results, as read from
+    its file) its rating, in place and in memory only. Also the earlier run
+    a comparison carries ("previous")."""
+    if not isinstance(results, dict):
+        return results
+    sets = [results.get("belts")]
+    prev = results.get("previous")
+    if isinstance(prev, dict) and isinstance(prev.get("belts"), dict):
+        sets.append(prev["belts"].get("data"))
+    for bs in sets:
+        if not isinstance(bs, dict):
+            continue
+        for chip, b in bs.items():
+            if isinstance(b, dict) and "rating" not in b:
+                rt = stored_rating(b)
+                if rt is not None:
+                    b["rating"] = rt
+                elif not b.get("scoring"):
+                    b["rating_note"] = OLD_METHOD_NOTE % (
+                        results.get("run_id") or "<id>"
+                        if bs is results.get("belts") else
+                        (prev["belts"].get("run_id") or "<id>"))
+    rows = (results.get("belts_sensors") or {}).get("rows") \
+        if isinstance(results.get("belts_sensors"), dict) else None
+    for x in rows or []:
+        b = (results.get("belts") or {}).get(x.get("chip")) \
+            if isinstance(x, dict) else None
+        if isinstance(b, dict) and isinstance(b.get("rating"), dict) \
+                and "score" not in x:
+            x["score"] = b["rating"].get("score")
+            x["rating_verdict"] = b["rating"].get("verdict")
+    return results

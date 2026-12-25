@@ -693,7 +693,9 @@ class Set(Base):
         self.assertEqual(len(p), 1)
         self.assertEqual(p[0]["before"], {"toff": 1, "hstrt": 7, "hend": 7,
                                           "semin": 2})
-        self.assertEqual(p[0]["tuned"], {"toff": 3, "semin": 0})
+        # 0.44.0 (finding 26): both changes are kept, the newer toff wins
+        self.assertEqual(p[0]["tuned"], {"toff": 3, "hstrt": 4, "hend": 3,
+                                         "semin": 0})
 
     def test_included_file_blocks_a_save(self):
         # 0.40.1 (incsave): only a setting that two included files set still

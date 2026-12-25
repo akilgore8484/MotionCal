@@ -92,7 +92,7 @@ class InstallScript(unittest.TestCase):
         os.symlink("/gone/MotionLab/klippy_extras/motionlab_driver.py", os.path.join(extras, "motionlab_driver.py"))
         cfg = os.path.join(home, "printer_data", "config"); os.makedirs(cfg)
         open(os.path.join(cfg, "printer.cfg"), "w").write("[printer]\nkinematics: corexy\n\n[motionlab]\nphase_correction: True\n")
-        env = dict(os.environ, HOME=home)
+        env = dict(os.environ, HOME=home, MOTIONCAL_UNIT=os.path.join(home, "motioncal.service"))
         r = subprocess.run(["bash", os.path.join(ROOT, "install.sh")], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(sorted(os.listdir(extras)), ["motioncal.py", "motioncal_driver.py"])
@@ -114,7 +114,7 @@ class InstallScript(unittest.TestCase):
         home = tempfile.mkdtemp()
         extras = os.path.join(home, "klipper", "klippy", "extras"); os.makedirs(extras)
         open(os.path.join(extras, "motionlab.py"), "w").write("# a real file, not ours")
-        r = subprocess.run(["bash", os.path.join(ROOT, "install.sh")], env=dict(os.environ, HOME=home), capture_output=True, text=True)
+        r = subprocess.run(["bash", os.path.join(ROOT, "install.sh")], env=dict(os.environ, HOME=home, MOTIONCAL_UNIT=os.path.join(home, "motioncal.service")), capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isfile(os.path.join(extras, "motionlab.py")))      # left alone
         self.assertNotIn("installed over MotionLab", r.stdout)

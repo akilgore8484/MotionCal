@@ -732,10 +732,12 @@ class Session:
             "nothing binds on the axis and that the motor current and the "
             "homing speed are not too low" % (self.name, self.sc.value(self.upper)))
 
-    def _judge(self, s, why):
-        """One classified move at s: END, LATE, NONE or EARLY."""
+    def _judge(self, s, why, retry=True):
+        """One classified move at s: END, LATE, NONE or EARLY. retry: a
+        single false trigger is tried once more (the search); without it
+        (0.44.0: the repeats) an early stop counts as it is."""
         kind = None
-        for attempt in range(2):
+        for attempt in range(2 if retry else 1):
             if self.off is None or self.chain >= 3:
                 self._reference()
             if s > self.upper:
@@ -804,34 +806,72 @@ class Session:
                 good += 1
         return True
 
+    class _Lowered(Exception):
+        """An early stop below the upper edge: the edge is lower."""
+
+    def _lower_upper(self, s):
+        """0.44.0 (finding 18): a false trigger at s, below the upper edge,
+        means the edge itself lies below s; it is lowered and confirmed
+        again, and the lower edge searched from there."""
+        if s <= self.upper:
+            self.upper = s - 1
+            self.notes.append(
+                "%s %d triggered falsely during the search for the lower edge, "
+                "so the upper edge was lowered below it."
+                % (self.name, self.sc.value(s)))
+        raise self._Lowered()
+
     def _find_lower(self):
+        while True:
+            if self.upper < 0:
+                return None
+            try:
+                return self._find_lower_once()
+            except self._Lowered:
+                if self.upper < 0 or not self._confirm_upper():
+                    return None
+
+    def _find_lower_once(self):
         good, bad, step, s = self.upper, None, 1, self.upper - 1
         while s >= 0:
-            if self._judge(s, "lower edge, coarse") == END:
+            k = self._judge(s, "lower edge, coarse")
+            if k == END:
                 good = s
                 step *= 2
                 s -= step
+            elif k == EARLY:
+                self._lower_upper(s)
             else:
                 bad = s
                 break
         if bad is None and good > 0:
-            if self._judge(0, "lower edge, coarse") == END:
+            k = self._judge(0, "lower edge, coarse")
+            if k == END:
                 good = 0
+            elif k == EARLY:
+                self._lower_upper(0)
             else:
                 bad = 0
         if bad is not None:
             while good - bad > 1:
                 mid = (good + bad) // 2
-                if self._judge(mid, "lower edge") == END:
+                k = self._judge(mid, "lower edge")
+                if k == END:
                     good = mid
+                elif k == EARLY:
+                    self._lower_upper(mid)
                 else:
                     bad = mid
         streak = 0
         while streak < self.repeats:
             if good > self.upper:
                 return None
-            if self._judge(good, "lower edge, repeat") == END:
+            # an early stop counts here (0.44.0): "every time" means every time
+            k = self._judge(good, "lower edge, repeat", retry=False)
+            if k == END:
                 streak += 1
+            elif k == EARLY:
+                self._lower_upper(good)
             else:
                 good += 1
                 streak = 0
@@ -849,7 +889,8 @@ class Session:
             if rec not in (lower, self.upper):
                 fails = 0
                 for _ in range(self.repeats):
-                    if self._judge(rec, "recommended value, repeat") == END:
+                    if self._judge(rec, "recommended value, repeat",
+                                   retry=False) == END:
                         stops.append(self.trials[-1]["rel_mm"])
                     else:
                         fails += 1
@@ -859,6 +900,8 @@ class Session:
                         "both edges of the window passed: the stall signal is "
                         "not steady on this axis." % (fails, self.repeats))
                     res["unsteady"] = True
+                    res["unsteady_fails"] = fails
+                    res["unsteady_of"] = self.repeats
             width = self.upper - lower
             res.update(upper=self.sc.value(self.upper), lower=self.sc.value(lower),
                        recommended=self.sc.value(rec), width=width,
@@ -1410,6 +1453,16 @@ def grade(res):
         return "none", _cap(BROKE_OFF) + "."
     n = res["width"] + 1            # how many values work
     lo, up, rec = res.get("lower"), res.get("upper"), res.get("recommended")
+    if res.get("unsteady"):
+        # 0.44.0 (finding 18): its own grade; such a value is not offered
+        return "unsteady", (
+            "%d values seemed to work (%d to %d), but the recommended value, "
+            "%d, failed %s of its own %s repeats. The stall signal is not "
+            "steady on this axis, so no value is offered. Test again; "
+            "Klipper's documentation says a faster homing speed may widen "
+            "the window." % (n, lo, up, rec,
+                             res.get("unsteady_fails", "some"),
+                             res.get("unsteady_of", "")))
     m = margins(res)
     doc = ("That is a narrow window: Klipper's documentation says a range "
            "under about %d may give unstable homing, and that a faster homing "
@@ -1524,6 +1577,12 @@ def _headline(h):
                 " (set at test time)" if b["is_original"] else "", did)
         return "%s: %s %d is the one value that homed cleanly every time (narrow)" % (
             ax, h["field_name"], h["recommended"])
+    if h.get("unsteady"):
+        return ("%s: %s %d not offered (window %d to %d, unsteady: the "
+                "recommended value failed %s of %s repeats)" % (
+                    ax, h["field_name"], h["recommended"], h["lower"],
+                    h["upper"], h.get("unsteady_fails", "some"),
+                    h.get("unsteady_of", "its")))
     return "%s: %s %d recommended (works from %d to %d, %s)" % (
         ax, h["field_name"], h["recommended"], h["lower"], h["upper"],
         grade(h)[0])
@@ -1711,6 +1770,21 @@ def _rail(ml, axis):
     return rail
 
 
+def check_one_endstop(rail, axis):
+    """0.44.0: a rail whose second motor has its own (virtual) endstop is
+    refused: that motor stops by its own unchanged threshold, and varying
+    the first motor's driver alone would mean little."""
+    try:
+        n = len(rail.get_endstops())
+    except Exception:
+        n = 1
+    if n > 1:
+        raise HomingError(
+            "the %s rail has %d endstops (a second motor with its own "
+            "endstop); MotionCal varies one driver only, so the result would "
+            "mean little. This layout is not supported" % (axis.upper(), n))
+
+
 def _tmc(ml, plan):
     tmc = ml.printer.lookup_object(plan["section"], None)
     fields = getattr(tmc, "fields", None)
@@ -1754,6 +1828,7 @@ def live_plan(ml, axis):
         pass
     try:
         rail = _rail(ml, plan["axis"])
+        check_one_endstop(rail, plan["axis"])
         hi = rail.get_homing_info()
         lo, up = rail.get_range()
         plan.update(homing_speed=float(hi.speed),
@@ -2032,8 +2107,38 @@ def _options(gcmd, plan, amax):
     check_inputs(plan, o["speed_in"], o["current_in"])
     o["speed"] = plan["homing_speed"] if o["speed_in"] is None else o["speed_in"]
     o["accel"] = plan["default_accel"] if o["accel_in"] is None else o["accel_in"]
-    o["margin"] = gcmd.get_float("MARGIN", min(10., max(3., 4. * period)),
-                                 minval=1., maxval=10.)
+    margin_in = gcmd.get_float("MARGIN", None, minval=1., maxval=10.)
+    o["margin"] = margin_in if margin_in is not None else \
+        min(10., max(3., 4. * period))
+    # 0.44.0 (finding 18): a trial move ends MARGIN past the end, from
+    # standstill to standstill, so it starts braking speed^2 / (2 accel)
+    # before that point. With more braking than MARGIN (less one electrical
+    # period) the carriage would meet the end slower than the homing speed
+    # it is said to have been measured at.
+    brake = o["speed"] ** 2 / (2. * o["accel"]) if o["accel"] > 0 else 0.
+    need = brake + period
+    o["brake_mm"] = round(brake, 2)
+    if need > o["margin"] + 1e-9:
+        if margin_in is None and need <= 10.:
+            o["margin"] = math.ceil(need * 10.) / 10.
+            o["margin_widened"] = True
+        else:
+            # with MARGIN not given it could have been raised to 10 mm:
+            # the ACCEL named is the one that works with that
+            m_used = o["margin"] if margin_in is not None else 10.
+            least = (o["speed"] ** 2 / (2. * (m_used - period))
+                     if m_used > period else None)
+            raise HomingError(
+                "at %g mm/s with ACCEL=%g mm/s^2 a trial move needs %.1f mm to "
+                "brake, plus one electrical period (%.2f mm): more than "
+                "MARGIN=%g mm, so the carriage would meet the end of travel "
+                "already slowing down and the result would not be the one at "
+                "homing speed. %s"
+                % (o["speed"], o["accel"], brake, period, o["margin"],
+                   ("Give ACCEL=%d or more" % int(math.ceil(least)) if least
+                    else "Give a higher ACCEL") +
+                   (" or a larger MARGIN (at most 10 mm)" if o["margin"] < 10.
+                    else "") + ", or a lower SPEED"))
     o["dist"], o["start"] = check_start(
         plan, o["speed"], o["accel"], o["margin"],
         gcmd.get_float("DIST", None), gcmd.get_float("START", None))
@@ -2098,6 +2203,11 @@ def tune(ml, gcmd, run_dir, center, meta):
     sign = 1. if plan["positive_dir"] else -1.
     opt = _options(gcmd, plan, amax)
     period, margin = opt["period"], opt["margin"]
+    if opt.get("margin_widened"):
+        ml._msg(gcmd, "MARGIN raised to %.1f mm: at %g mm/s and %g mm/s^2 a "
+                "trial move needs %.1f mm to brake, plus one electrical period, "
+                "to meet the end of travel at full speed" % (
+                    margin, opt["speed"], opt["accel"], opt["brake_mm"]))
     current_in, accel_in = opt["current_in"], opt["accel_in"]
     speed, accel, default_accel = opt["speed"], opt["accel"], plan["default_accel"]
     dist, start = opt["dist"], opt["start"]
@@ -2123,6 +2233,8 @@ def tune(ml, gcmd, run_dir, center, meta):
                park_set=park is not None, park_min=plan.get("other_min"),
                park_max=plan.get("other_max"),
                margin=margin, repeats=repeats, pause=pause, period_mm=period,
+               margin_widened=bool(opt.get("margin_widened")),
+               brake_mm=opt.get("brake_mm"),
                label="", expect=exp,
                driver_fields=plan.get("driver_fields"),
                driver_clock=plan.get("driver_clock"),
@@ -2255,6 +2367,10 @@ def tune(ml, gcmd, run_dir, center, meta):
             out = sess.run()
             out.pop("trials", None)
             res.update(out)
+            if out.get("unsteady"):
+                blocks.append("the recommended value failed %s of %s repeats"
+                              % (out.get("unsteady_fails"),
+                                 out.get("unsteady_of")))
         except HomingError as e:
             # an outcome of the search (wiring, no steady reference): it is
             # reported like a result, with the reason
@@ -2284,7 +2400,7 @@ def tune(ml, gcmd, run_dir, center, meta):
                 "The carriage may be resting against the end of travel with "
                 "the motors on: move it away from the end, wait a few "
                 "seconds, then home again before printing")
-        ml._msg(gcmd, "sensorless homing %s stopped. %s. %s was restored"
+        ml._msg(gcmd, "sensorless homing %s stopped. %s. %s is put back now"
                 % (axis.upper(), res["after"], plan["field_name"]))
         raise
     except Exception as e:
@@ -2302,16 +2418,49 @@ def tune(ml, gcmd, run_dir, center, meta):
             axis.upper(), e, res["after"]))
         raise
     finally:
-        try:
-            th.wait_moves()
-            _set_field(ml, plan, original)
-            if int(fields.get_field(plan["field"])) != original:
-                raise HomingError("read back another value")
-        except Exception:
-            logging.exception("MotionCal: restoring %s failed", plan["field_name"])
-            meta["errors"].append("%s %s not restored to %d; restart Klipper"
+        restored = False
+        for attempt in range(2):
+            # 0.44.0 (finding 18): one more try when the write fails
+            try:
+                th.wait_moves()
+                _set_field(ml, plan, original)
+                if int(fields.get_field(plan["field"])) != original:
+                    raise HomingError("read back another value")
+                restored = True
+                break
+            except Exception:
+                logging.exception("MotionCal: restoring %s failed (try %d)",
+                                  plan["field_name"], attempt + 1)
+        if not restored:
+            # on every way out (normal end, Stop, error): homing with the
+            # value left in the driver could push the carriage into the
+            # frame, so the axes are marked not homed and it is said
+            res["restored"] = False
+            meta["errors"].append("%s %s NOT restored to %d; restart Klipper"
                                   % (plan["section"], plan["field_name"], original))
+            unhomed = None
+            if touched[0]:
+                try:
+                    unhomed = res["unhomed"] = _unhome(ml, both)
+                except Exception:
+                    logging.exception("MotionCal: marking the axes not homed failed")
+            res["after"] = (
+                "%s %s could NOT be put back to %d, so the closing home was not "
+                "made.%s Restart Klipper (FIRMWARE_RESTART) to load the driver "
+                "settings from printer.cfg before homing" % (
+                    plan["section"], plan["field_name"], original,
+                    (" " + _cap(unhomed) + ".") if unhomed else ""))
+            try:
+                ml._msg(gcmd, "sensorless homing %s: %s NOT restored to %d. %s"
+                        % (axis.upper(), plan["field_name"], original,
+                           res["after"]))
+            except Exception:
+                logging.exception("MotionCal: message not sent")
         current.restore(meta)
+    if not restored:
+        res["rehomed"] = False
+        meta["warnings"].append(res["after"])
+        return res
     # Leave the printer with a true position: home the way that worked
     # before. As a trial does first: away from the end, a pause, the endstop
     # asked, so that homing neither starts pressed against the frame nor
@@ -2429,9 +2578,23 @@ def command(ml, gcmd):
 def _targets(ml, plan, value):
     """{section: {option: value}} a saved value has to go to."""
     want = {plan["section"]: {plan["option"]: int(value)}}
-    if plan.get("autotune"):
+    if plan.get("autotune") and _autotune_live(ml, plan["autotune_section"]):
         want[plan["autotune_section"]] = {plan["autotune_option"]: int(value)}
     return want
+
+
+def _autotune_live(ml, section):
+    """0.44.0 (finding 5, helper A): False when [section] is no longer in the
+    config files (switched off, waiting for the restart): a value saved for it
+    would bring the section back in the SAVE_CONFIG block with only that
+    option, and autotune then stops Klipper from starting."""
+    try:
+        import os
+        from . import cfgsave
+        files = [f for f in ml._config_files() if os.path.isfile(f)]
+        return not files or bool(cfgsave.find_section(files, section))
+    except Exception:
+        return True
 
 
 def apply(ml, gcmd):

@@ -421,9 +421,11 @@ def both_lines(axis, b):
     head = "Shaper %s (%s: %s)" % (
         str(axis).upper(), "both sensors" if len(chips) == 2
         else "all %d sensors" % len(chips), " + ".join(chips))
-    out = ["%s: recommended %s %.1f Hz, %s, smoothing %.3f, max_accel %d "
+    out = ["%s: %s %s %.1f Hz, %s, smoothing %.3f, max_accel %d "
            "(each figure the worse of the sensors'); damping %s" % (
-               head, str(rec["shaper"]).upper(), rec["freq"],
+               head, "best alternative (no need to change)"
+               if (b.get("recommend") or {}).get("keep") else "recommended",
+               str(rec["shaper"]).upper(), rec["freq"],
                figure_words(b, rec), rec["smoothing"], rec["max_accel"],
                damping_words(b))]
     for n in list(b.get("notes") or []) + extra_lines(b):
@@ -459,7 +461,9 @@ def extra_lines(entry):
     out = [(rr.get(k) or {}).get("text") for k in
            ("other_peak", "out_of_reach", "keep", "left_out")]
     one = (entry or {}).get("seen_by_one")
-    if one and (entry or {}).get("after_corner"):       # 0.42.0
+    if (entry or {}).get("seen_by_one_text"):          # 0.44.0 (finding 51)
+        out.append(entry["seen_by_one_text"])
+    elif one and (entry or {}).get("after_corner"):     # 0.42.0
         out.append("Not counted here: %s." % "; ".join(
             "a small peak at %.1f Hz (%.0f %% of the main peak) that only "
             "the %s shows" % (p["freq"], 100. * p["rel"], p["chip"])

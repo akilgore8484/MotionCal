@@ -240,9 +240,12 @@ class StatusCard(unittest.TestCase):
 
     def test_the_page_draws_the_log_in_the_status_card(self):
         page = open(os.path.join(ROOT, "web", "index.html")).read()
+        # 0.44.0: the card is built once (stBuild, which holds id="log") and renderStatus() only changes its texts;
+        # the log's lines are drawn in renderStatus(), up to its end (the help button put back as its last step)
+        build = page[page.index("function stBuild("):page.index("function renderStatus()")]
+        self.assertIn('id="log"', build)
         card = page[page.index("function renderStatus()"):]
-        # the end of renderStatus() (0.40.3 puts the help button back there as its last step)
-        card = card[:card.index("expLive();renderMotors();decorateHelp()}", card.index('id="log"'))]
+        card = card[:card.index("renderMotors();decorateHelp()}", card.index("const lines="))]
         self.assertIn("(S.log||[]).slice(-40)", card)
 
 

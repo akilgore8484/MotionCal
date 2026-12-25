@@ -146,7 +146,8 @@ async def main():
                "dialog lacks the old-line and copy sentence: %r" % dlg)
             # 0.40.3: no note about where this has been run, in the dialog or in its help; the last line is the buttons
             ok("real printer" not in dlg.lower() and "in simulation" not in dlg, "dialog still carries the old label: %r" % dlg[-200:])
-            ok(dlg.endswith("Not now Change the file, save all and restart Klipper"), "dialog does not end with its buttons: %r" % dlg[-120:])
+            # 0.44.0 (finding 9): every dialog ends with its own EMERGENCY STOP, under its buttons
+            ok(dlg.endswith("Not now Change the file, save all and restart Klipper EMERGENCY STOP"), "dialog does not end with its buttons: %r" % dlg[-120:])
             hp = await pg.evaluate("HELP.inc_files.h")
             ok("real printer" not in hp.lower() and "in simulation" not in hp and hp.rstrip().endswith("MotionCal/backups</code>.</p>"),
                "help text still carries the old label: %r" % hp[-160:])

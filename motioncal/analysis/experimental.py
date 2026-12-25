@@ -166,11 +166,12 @@ def sources(run_dir, meta):
     spacing at every speed and adds up; fixed resonances smear out. Peaks are
     reported with the known part whose spacing matches within 2 %; others as
     "unknown, moves with the belt"."""
-    st = ((meta.get("discovery") or {}).get("steppers") or {}).get("stepper_x") or {}
-    period = st.get("electrical_period_mm")
-    rd = st.get("rotation_distance")
+    steppers = (meta.get("discovery") or {}).get("steppers") or {}
     kin = (meta.get("discovery") or {}).get("kinematics") or ""
-    cands = candidates(period, rd)
+
+    def cands_of(name):
+        st = steppers.get(name) or steppers.get("stepper_x") or {}
+        return candidates(st.get("electrical_period_mm"), st.get("rotation_distance"))
     found = {}
     for path in runs._files(run_dir, "vib_"):
         data = t = None             # let go of the last one first (0.42.2)
@@ -178,12 +179,16 @@ def sources(run_dir, meta):
         ang = float(info.get("angle", 0))
         c, s = math.cos(math.radians(ang)), math.sin(math.radians(ang))
         if "corexy" in kin:
-            factors = sorted([abs(c + s), abs(c - s)], reverse=True)
+            pair = [abs(c + s), abs(c - s)]
         else:
-            factors = sorted([abs(c), abs(s)], reverse=True)
+            pair = [abs(c), abs(s)]
+        factors = sorted(pair, reverse=True)
         if factors[1] > 0.1:
             continue        # both motors turn: spacings mix; base angles only
         bf = factors[0]
+        # 0.44.0 (I.md 8): the parts of the stepper that turns in this
+        # recording's direction (a cartesian Y motor can differ from X)
+        cands = cands_of("stepper_x" if pair[0] >= pair[1] else "stepper_y")
         t = np.asarray(data["t"], float)
         fs = _rate(t)
         segs = []
@@ -209,6 +214,11 @@ def _sources_of(key, segs, fs, cands):
     spectrum)]."""
     chip, arm, ang = key
     q = np.linspace(0.02, 6.0, 3000)
+    # 0.44.0 (I.md 8): the candidates' own spacings are on the axis, so that
+    # a long one (a pulley turn, 40 mm) is not missed between two points
+    extra = [1. / v for v in cands.values() if v and 0.02 <= 1. / v <= 6.0]
+    if extra:
+        q = np.unique(np.concatenate([q, np.asarray(extra, float)]))
     fmax = min(fs / 2.3, 1200.0)
     acc_q = np.zeros_like(q)
     hits = np.zeros_like(q)
@@ -340,6 +350,18 @@ def ringing(run_dir, meta):
 
 
 # ------------------------------------------------------------------ bed map
+def bed_pick(rows):
+    """The bed map's pick from rows sorted by worst_pct: among the types
+    MotionCal recommends (0.44.0: never ZV and the like), those within 5 %
+    or 1.2 x the best, the one that allows the highest acceleration."""
+    from .. import shaper_pick
+    rec = [r for r in rows if shaper_pick.recommendable(r["shaper"])] or rows
+    if not rec:
+        return None
+    ok = [r for r in rec if r["worst_pct"] <= max(5.0, rec[0]["worst_pct"] * 1.2)]
+    return max(ok, key=lambda r: r["max_accel"]) if ok else rec[0]
+
+
 def _bed_shapers(kfit, lst, fr, centre, scv, maxf):
     """For each shaper type: the frequency that keeps the worst bed point
     lowest, from the installed code's fit at each grid frequency."""
@@ -377,6 +399,7 @@ def bedmap(run_dir, meta, klipper_path):
         "square_corner_velocity", 5.)
     pts = (meta.get("bedmap") or {}).get("points") or []
     cds = {}
+    tops = []
     out = {"points": pts, "axes": {}}
     for path in files:
         data = t = xyz = table = None       # one recording at a time (0.42.2)
@@ -400,6 +423,14 @@ def bedmap(run_dir, meta, klipper_path):
         pk = shaper_fit.find_peaks(freqs, psd, 5., float(info.get("fmax") or 135.))
         main = max(pk, key=lambda p: p["psd"]) if pk else None
         z = shaper_fit.damping_ratio(freqs, psd, main["freq"]) if main else None
+        # 0.44.0 (finding 19): scored on spectra normalised the way
+        # SHAPER_CALIBRATE and the Input shaper tab do, after the peaks were
+        # read from the raw one
+        try:
+            cd.normalize_to_frequencies()
+        except Exception:
+            pass
+        tops.append(float(info.get("fmax") or 135.))
         a = out["axes"].setdefault(ax, {}).setdefault(chip, {"points": []})
         a["points"].append({"index": idx, "xy": pts[idx] if idx < len(pts) else None,
                             "freq": main["freq"] if main else None,
@@ -413,13 +444,16 @@ def bedmap(run_dir, meta, klipper_path):
         a["min"], a["max"] = min(fr), max(fr)
         centre = next((p["freq"] for p in a["points"] if p["index"] == 0), None)
         a["spread_pct"] = 100 * (max(fr) - min(fr)) / (centre or np.mean(fr))
-        maxf = max(float(np.max(cd.freq_bins)) for _, cd in lst)
+        # scored up to 1.5 x the sweep's top, as the Input shaper tab does
+        # (0.43.1 took half the sample rate)
+        maxf = 1.5 * (max(tops) if tops else 135.)
+        maxf = min(maxf, max(float(np.max(cd.freq_bins)) for _, cd in lst))
         with kfit.reuse(runs.fit_cache_dir(run_dir)):
             rows = _bed_shapers(kfit, lst, fr, centre, scv, maxf)
         rows.sort(key=lambda r: r["worst_pct"])
         a["shapers"] = rows
-        ok = [r for r in rows if r["worst_pct"] <= max(5.0, rows[0]["worst_pct"] * 1.2)]
-        a["pick"] = max(ok, key=lambda r: r["max_accel"]) if ok else rows[0]
+        a["scored_to_hz"] = round(maxf, 1)
+        a["pick"] = bed_pick(rows)
     return out
 
 
@@ -474,14 +508,81 @@ def limits(meta):
     by = {}
     for st in lim.get("stages") or []:
         v = st["speed"]
-        b = by.setdefault(v, {"speed": v, "passed": None, "failed": None})
+        b = by.setdefault(v, {"speed": v, "passed": None, "failed": None,
+                              "failed_at_start": False, "first": st["accel"]})
         if st["lost"]:
-            b["failed"] = st["accel"] if b["failed"] is None else b["failed"]
+            if b["failed"] is None:
+                b["failed"] = st["accel"]
+                # 0.44.0 (finding 11): lost already at the first (lowest)
+                # acceleration tried at this speed
+                b["failed_at_start"] = b["passed"] is None
         elif b["failed"] is None:
             b["passed"] = st["accel"]
-    return {"speeds": sorted(by.values(), key=lambda b: b["speed"]),
-            "baseline": lim.get("baseline"), "tolerance_mm": lim.get("tolerance_mm"),
-            "stages": lim.get("stages")}
+    speeds = sorted(by.values(), key=lambda b: b["speed"])
+    for b in speeds:
+        b.pop("first", None)
+    ok, headline = limits_headline(speeds, stopped_early(lim))
+    out = {"speeds": speeds, "max_accel_ok": ok, "headline": headline,
+           "baseline": lim.get("baseline"), "tolerance_mm": lim.get("tolerance_mm"),
+           "stages": lim.get("stages")}
+    if lim.get("checked"):
+        out["checked"] = lim["checked"]
+    return out
+
+
+def stopped_early(lim):
+    """True when the limits test ended before it had tried what it planned
+    (R1): a planned speed without a stage, or a speed whose last stage
+    passed while higher accelerations were still to come."""
+    planned_v = lim.get("speeds") or []
+    accels = lim.get("accels") or []
+    stages = lim.get("stages") or []
+    if not planned_v or not accels:
+        return False
+    for v in planned_v:
+        mine = [st for st in stages if st.get("speed") == v]
+        if not mine:
+            return True
+        if not mine[-1].get("lost") and len(mine) < len(accels):
+            return True
+    return False
+
+
+def limits_headline(speeds, stopped=False):
+    """(the highest acceleration with no lost steps at EVERY tested speed or
+    None, one or two sentences). Built from every tested speed (0.44.0): a
+    speed that lost steps at every acceleration tried is named first, and
+    then no acceleration is offered."""
+    if not speeds:
+        return None, "No stage of the limits test was finished."
+    start = [b for b in speeds if b.get("failed_at_start")]
+    none = [b for b in speeds if b["passed"] is None and not b.get("failed_at_start")]
+    if start:
+        text = "; ".join("%g mm/s already at %g mm/s²" % (b["speed"], b["failed"])
+                         for b in start)
+        return None, ("Lost steps at %s, the lowest acceleration tried there. "
+                      "No max_accel is offered: test that speed again from a "
+                      "lower START_ACCEL, or keep prints below it."
+                      % text)
+    if none:
+        return None, ("No acceleration passed at %s; no max_accel is offered."
+                      % ", ".join("%g mm/s" % b["speed"] for b in none))
+    ok = min(b["passed"] for b in speeds)
+    if stopped:
+        return None, ("No lost steps up to %g mm/s² at the speeds tested, but "
+                      "the test was stopped early: not every speed and "
+                      "acceleration was tried, so no max_accel is offered. Run "
+                      "it to the end." % ok)
+    lost = [b for b in speeds if b["failed"] is not None]
+    if lost:
+        low = min(lost, key=lambda b: b["failed"])
+        return ok, ("No lost steps up to %g mm/s² at every tested speed; steps "
+                    "were lost from %g mm/s² at %g mm/s. One run: repeat it "
+                    "before relying on the figure."
+                    % (ok, low["failed"], low["speed"]))
+    return ok, ("No lost steps up to %g mm/s² at every tested speed, the "
+                "highest acceleration tried. The real limit may be higher."
+                % ok)
 
 
 # ------------------------------------------------------------------ StealthChop tuning

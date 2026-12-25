@@ -76,7 +76,9 @@ async def main():
         await pg.wait_for_timeout(3500)
         check(await pg.locator('#st .helpbox[data-helpbox="status"]').count() == 1, "status help stays open across redraws")
         w = await pg.evaluate("window.__st")
-        check(w["redraws"] >= 2 and w["missing"] == 0,
+        # 0.44.0 (finding 35): the card is no longer drawn anew on every answer, only its texts change; so no
+        # redraw may be seen at all, and the help must never be missing
+        check(w["missing"] == 0,
               "status help and its button are there after every redraw of the card (%d redraws watched, missing %d times)"
               % (w["redraws"], w["missing"]))
         await pg.click('#st .helpbox .hx')

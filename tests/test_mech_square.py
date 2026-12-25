@@ -904,7 +904,15 @@ class KlipperSide(unittest.TestCase):
             self.assertEqual(sq.factors(p.skew), [0., 0., 0.])     # still printing
             p.state = state
             p.reactor.run(3.)
-            self.assertAlmostEqual(sq.factors(p.skew)[0], before[0], delta=1e-9, msg=state)
+            if state == "complete":
+                self.assertAlmostEqual(sq.factors(p.skew)[0], before[0], delta=1e-9,
+                                       msg=state)
+            else:
+                # 0.44.0 (E.md 5): after a cancel, an error or a reset the
+                # skew stays off, as after any cancelled print
+                self.assertEqual(sq.factors(p.skew), [0., 0., 0.], msg=state)
+                self.assertIn("left off", p.said[-1])
+                self.assertTrue(sq.info(p)["print"].get("skew_left_off"))
             self.assertIn("the square print %s" % how, p.said[-1])
             self.assertEqual(p.reactor.timers, [])
             self.assertIsNone(sq.guard_of(p).saved)
@@ -921,7 +929,9 @@ class KlipperSide(unittest.TestCase):
         self.assertEqual(self.now(), [0., 0., 0.])
         p.send_event("virtual_sdcard:reset_file")
         p.reactor.run(1.)
-        self.assertAlmostEqual(self.now()[0], before[0], delta=1e-9)
+        # 0.44.0: a reset leaves the skew off (only the acceleration back)
+        self.assertEqual(self.now(), [0., 0., 0.])
+        self.assertIsNone(sq.guard_of(p).saved)
 
     def test_second_begin_keeps_the_first_skew(self):
         p = self.p
@@ -1034,7 +1044,7 @@ class KlipperSide(unittest.TestCase):
         p.state = "printing"
         p.run("MOTIONCAL_SQUARE_BEGIN")
         n = p.resets
-        p.state = "cancelled"
+        p.state = "complete"
         p.reactor.run(3.)
         self.assertEqual(p.resets, n + 1)
         self.assertEqual(p.reset_locked[-1], True)
@@ -1254,6 +1264,32 @@ class KlipperSide(unittest.TestCase):
         self.assertEqual(p.cfg_removed, ["skew_correction motioncal"])
         self.assertAlmostEqual(self.now()[0], before[0], delta=1e-9)
         self.assertIn("back as they were", p.said[-1])
+
+    def test_put_back_clears_applied_on_the_result(self):
+        # 0.44.0 (finding 33): the result no longer reads "used, stored as
+        # profile motioncal" after put everything back
+        p = self.p
+        p.settings = {}
+        p.run("MOTIONCAL_SQUARE_MEASURE AC=130.30 BD=129.90 AD=99.80")
+        p.run("MOTIONCAL_SQUARE_APPLY QUEUE=1")
+        self.assertTrue(sq.load(self.data)["results"][0].get("applied"))
+        p.run("MOTIONCAL_SQUARE_APPLY UNDO=1")
+        self.assertIsNone(sq.load(self.data)["results"][0].get("applied"))
+
+    def test_small_square_dash_groups_stay_apart(self):
+        # 0.44.0 (E.md 4): C's three and D's four dashes on the back wall
+        for size in (50., 52., 55., 60., 100.):
+            geo = {"size": size, "spacing": 0.45, "wall": 1.2, "chamfer": 6.}
+            ticks = sq._ticks(geo)
+            d = ticks[6:10]                 # A 1, B 2, C 3, D 4
+            c = ticks[3:6]
+            d_end = max(pt[0] for q in d for pt in q)
+            c_start = min(pt[0] for q in c for pt in q)
+            self.assertGreater(c_start - d_end, 2.0, size)
+            for grp in (c, d):
+                xs = sorted((min(pt[0] for pt in q), max(pt[0] for pt in q)) for q in grp)
+                for (a0, a1), (b0, b1) in zip(xs, xs[1:]):
+                    self.assertGreater(b0 - a1, 0.8, size)
 
     def test_put_back_restores_a_profile_that_was_there(self):
         p = self.p

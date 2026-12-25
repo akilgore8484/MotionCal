@@ -180,7 +180,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual((e["speed"], e["angles"]), (180., [135.]))
         self.assertEqual(list(e["motor_speeds"]), ["b"])
         self.assertTrue(V.avoid_text(e, 100., 300.).startswith(
-            "180 mm/s on the 135° diagonal: motor B at 255 mm/s, "))
+            "180 mm/s on the 135° diagonal: motor A (stepper_y) at 255 mm/s, "))
 
 
 class PeakRule(unittest.TestCase):
@@ -352,7 +352,7 @@ class MotorSpeeds(unittest.TestCase):
                           100., 300., 10.)
         self.assertEqual([e["speed"] for e in av], [150., 180.])
         self.assertEqual(sorted(av[0]["motor_speeds"]), ["a", "b"])
-        self.assertIn("150 mm/s along X: motors A and B at 150 mm/s",
+        self.assertIn("150 mm/s along X: motor A (stepper_y) and motor B (stepper_x) at 150 mm/s",
                       V.avoid_text(av[0], 100., 300.))
 
     def test_no_motor_speed_is_named_that_only_some_directions_have(self):
@@ -419,7 +419,7 @@ class MotorSpeeds(unittest.TestCase):
         self.assertEqual(V.motors_text({"x": 100., "y": 100.}),
                          "the X and Y motors at 100 mm/s")
         self.assertEqual(V.motors_text({"a": 277.2, "b": 114.8}),
-                         "motor A at 277 mm/s and motor B at 115 mm/s")
+                         "motor A (stepper_y) at 115 mm/s and motor B (stepper_x) at 277 mm/s")
         # an entry stored by 0.40.3 has a speed and nothing else to say
         self.assertEqual(V.avoid_text({"speed": 270., "energy": 1.,
                                        "x_median": 1.7}), "270 mm/s")
@@ -499,7 +499,7 @@ class MotorResonance(unittest.TestCase):
                 self.assertEqual(V.motor_text(p), "%.1f Hz, damping %.3f"
                                  % (p["resonance_hz"], p["damping"]))
                 self.assertEqual(V.motor_label(m, p),
-                                 "Motor %s resonance" % m.upper())
+                                 "M%s resonance" % V.motor_name(m)[1:])
         for m, (f0, z) in truth.items():
             d = np.asarray(got[m])
             self.assertGreaterEqual(int((np.abs(d / z - 1.) <= 0.25).sum()), 11,
@@ -518,7 +518,7 @@ class MotorResonance(unittest.TestCase):
         self.assertGreater(a["damping_floor"], 0.03)
         self.assertEqual(V.motor_text(a), "%.1f Hz (a narrow tone, too narrow "
                          "to measure as a resonance)" % a["resonance_hz"])
-        self.assertEqual(V.motor_label("a", a), "Motor A strongest tone")
+        self.assertEqual(V.motor_label("a", a), "Motor B (stepper_x) strongest tone")
 
     def test_a_tone_from_one_speed_is_too_narrow_and_named(self):
         rng = np.random.default_rng(2)
@@ -539,7 +539,7 @@ class MotorResonance(unittest.TestCase):
         self.assertEqual(V.motor_text(a), "%.1f Hz, from 180 mm/s (a tone at "
                          "one speed, not a resonance: no damping)"
                          % a["resonance_hz"])
-        self.assertEqual(V.motor_label("a", a), "Motor A strongest tone")
+        self.assertEqual(V.motor_label("a", a), "Motor B (stepper_x) strongest tone")
 
     def test_window_as_long_as_the_passes_allow(self):
         self.assertEqual(V.motor_window([1420] * 40 + [1419]), 1419)
@@ -720,8 +720,8 @@ class ReportAndSummary(unittest.TestCase):
         self.has(h, "none found")
         self.has(h, "Still rising at the top of the tested range (300 mm/s) "
                     "on both diagonals; test higher to see where it peaks.")
-        self.has(h, "45° (motor A)")
-        self.has(h, "135° (motor B)")
+        self.has(h, "45° (motor B, stepper_x)")
+        self.has(h, "135° (motor A, stepper_y)")
         self.has(h, "Pass-to-pass scatter")
         self.has(h, "MotionCal's own choice")
         self.has(h, "Quiet speed ranges (worst measured direction)")
@@ -782,7 +782,7 @@ class ReportAndSummary(unittest.TestCase):
         h = self.html({"vibrations": {"adxl345": {"off": off, "on": on}}})
         for e in off["avoid"] + on["avoid"]:
             self.has(h, V.avoid_text(e, 100., 300.))
-        self.has(h, "250 mm/s on both diagonals: motors A and B at 354 mm/s")
+        self.has(h, "250 mm/s on both diagonals: motor A (stepper_y) and motor B (stepper_x) at 354 mm/s")
         self.has(h, "Rough from 250 to 270 mm/s.")
         self.has(h, "170 mm/s (not measured).")
         self.has_not(h, "one pass only")
@@ -819,9 +819,9 @@ class ReportAndSummary(unittest.TestCase):
                     "(1.8 times the level around it).</td>")
         self.has(h, "<td>Not clear</td><td>Not clear in every pass, so not "
                     "counted: 220 mm/s on the 45° diagonal.</td>")
-        self.has(h, "<td>Motor A strongest tone</td><td>459.6 Hz, from 130 "
+        self.has(h, "<td>Motor B (stepper_x) strongest tone</td><td>459.6 Hz, from 130 "
                     "mm/s (a tone at one speed, not a resonance: no damping)")
-        self.has(h, "<td>Motor B resonance</td>")
+        self.has(h, "<td>Motor A (stepper_y) resonance</td>")
         self.has_not(h, "Out and back")       # no speed has two passes
 
     def test_report_of_a_result_of_the_first_0410_rules(self):
@@ -1565,14 +1565,14 @@ class Wording(unittest.TestCase):
     def test_motor_row(self):
         tone = {"resonance_hz": 459.6, "damping": None, "too_narrow": True,
                 "peak_speed": 130., "peak_speed_share": 0.95}
-        self.assertEqual(V.motor_label("a", tone), "Motor A strongest tone")
+        self.assertEqual(V.motor_label("a", tone), "Motor B (stepper_x) strongest tone")
         self.assertEqual(V.motor_text(tone), "459.6 Hz, from 130 mm/s (a tone "
                          "at one speed, not a resonance: no damping)")
         tone["peak_speed_share"] = 0.3
         self.assertEqual(V.motor_text(tone), "459.6 Hz (a narrow tone, too "
                          "narrow to measure as a resonance)")
         res = {"resonance_hz": 93.4, "damping": 0.113, "too_narrow": False}
-        self.assertEqual(V.motor_label("b", res), "Motor B resonance")
+        self.assertEqual(V.motor_label("b", res), "Motor A (stepper_y) resonance")
         self.assertEqual(V.motor_text(res), "93.4 Hz, damping 0.113")
         # a result of 0.40.3 has no "too_narrow": a resonance, as it wrote it
         self.assertEqual(V.motor_label("x", {"resonance_hz": 96.3,

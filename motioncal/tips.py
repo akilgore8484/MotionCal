@@ -137,6 +137,12 @@ def newest(run_dir, test):
             if test == "shaper":
                 got = (got or {}).get("tests")
             if got:
+                if test == "belts":     # 0.44.0: rated from its stored curves
+                    try:
+                        from .analysis import belts as _belts
+                        _belts.add_stored_ratings(r)
+                    except Exception:
+                        pass
                 return n, r
         except Exception:
             continue
@@ -155,7 +161,9 @@ def belt_state(belts):
                 "verdict": "Runs disagree"}
     worst, lower, fine = 0., None, True
     for r in rs:
-        fine = fine and r.get("verdict") in ("Excellent", "Good")
+        # 0.44.0: by the new rating where the result has one
+        v = (r.get("rating") or {}).get("verdict") or r.get("verdict")
+        fine = fine and v in ("Excellent", "Good")
         for p in r["pairs"]:
             a, b = p.get("a_fine_hz"), p.get("b_fine_hz")
             if a is None or b is None:
@@ -168,7 +176,8 @@ def belt_state(belts):
     state = "match" if fine and worst <= MATCH_HZ else \
         "differ" if worst > DIFFER_HZ else "unclear"
     return {"state": state, "apart": worst, "lower": lower,
-            "verdict": rs[0].get("verdict")}
+            "verdict": (rs[0].get("rating") or {}).get("verdict")
+            or rs[0].get("verdict")}
 
 
 def _belt_words(b, when, later=False):
@@ -462,8 +471,23 @@ def belt_changes(belts, before, run_id):
         if mode_of({"excitation": r.get("sweep")}) != mode_of(
                 {"excitation": o.get("sweep")}):
             continue            # Pulse against Sweep: not like for like
-        top = lambda x: max(x["pairs"], key=lambda p: p.get("a_psd") or 0.)
-        a, b = top(r), top(o)
+        if r.get("verdict") == "Runs disagree" \
+                or o.get("verdict") == "Runs disagree":
+            continue
+        pr = [p for p in r["pairs"] if isinstance(p, dict) and p.get("a_hz")]
+        po = [p for p in o["pairs"] if isinstance(p, dict) and p.get("a_hz")]
+        if not pr or not po:
+            continue
+        top = lambda ps: max(ps, key=lambda p: p.get("a_psd") or 0.)
+        a = top(pr)
+        # 0.44.0 (I.md 3): compare like with like. The earlier run's pair
+        # nearest this run's main pair in frequency; when the earlier run's
+        # strongest pair is another one (two peaks of similar height swapped
+        # rank), there is no tip.
+        near = min(po, key=lambda p: abs(float(p["a_hz"]) - float(a["a_hz"])))
+        if near is not top(po):
+            continue
+        b = near
         d = [(a[k] - b[k]) / b[k] for k in ("a_hz", "b_hz")
              if a.get(k) and b.get(k)]
         if len(d) < 2 or min(abs(x) for x in d) < MOVED_SHARE \

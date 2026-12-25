@@ -215,7 +215,7 @@ def sec_printer(meta):
                      fmt(st.get("electrical_period_mm"), 3),
                      esc(drv.get("type", "-")), fmt(drv.get("run_current")),
                      "spreadCycle" if not drv.get("stealthchop_threshold")
-                     else "stealthChop<%s" % drv.get("stealthchop_threshold"),
+                     else "stealthChop&lt;%s" % esc(drv.get("stealthchop_threshold")),
                      esc(", ".join("%s %s" % (k, chop[k]) for k in
                                    ("toff", "hstrt", "hend", "tbl", "tpfd")
                                    if k in chop)) or "-"])
@@ -236,12 +236,15 @@ def sec_accel(res):
         if mv:
             axes = ("<span class='ok'>OK</span>" if mv.get("ok") else
                     "<span class='bad'>wrong: try axes_map %s</span>"
-                    % esc(mv.get("suggested_axes_map", "?")))
+                    % esc(mv["suggested_axes_map"])
+                    if mv.get("suggested_axes_map") else
+                    "<span class='warn'>not confirmed: %s</span>"
+                    % esc(mv.get("advice") or "run MOTIONCAL_AXES_MAP"))
             gx = mv["found"]["x"]
             gy = mv["found"]["y"]
             follow = "X on %s%s (%.2f), Y on %s%s (%.2f)" % (
-                "" if gx["sign"] > 0 else "-", gx["axis"], gx["gain"],
-                "" if gy["sign"] > 0 else "-", gy["axis"], gy["gain"])
+                "" if gx["sign"] > 0 else "-", esc(gx["axis"]), gx["gain"],
+                "" if gy["sign"] > 0 else "-", esc(gy["axis"]), gy["gain"])
         else:
             axes, follow = "-", "-"
         from .report_sections import health_notes
@@ -301,7 +304,7 @@ def _motor_block(stepper, chip, s):
     if ax and ax.get("warn"):
         facts.append("<span class='warn'>more vibration %s than along travel: "
                      "check axes_map or the accelerometer mount</span>"
-                     % " and ".join(ax["warn"]))
+                     % esc(" and ".join(str(w) for w in ax["warn"])))
     if s.get("phase_correction_active"):
         facts.append("<span class='warn'>another phase-correction plugin was "
                      "configured</span>")
@@ -347,6 +350,11 @@ def _motor_block(stepper, chip, s):
 
 
 def render(meta, res):
+    try:        # 0.44.0: the new belt rating also for a result stored before it
+        from .analysis import belts as _belts
+        _belts.add_stored_ratings(res)
+    except Exception:
+        pass
     title = "MotionCal run %s" % meta.get("run_id", "")
     from . import report_sections as rs
     body = ["<h1>%s</h1><div class='sub'>%s · MotionCal %s · this run measured "

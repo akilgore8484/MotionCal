@@ -176,7 +176,7 @@ async def main():
                       "real, %s: %s reads '%s'" % (arm, V.motor_label(m, prof), V.motor_text(prof)))
             legend = flat(await pg.locator("#t-vib .card .legend").first.inner_text())
             other = "on" if arm == "off" else "off"
-            check("45° (motor A)" in legend and "135° (motor B)" in legend
+            check("45° (motor B, stepper_x)" in legend and "135° (motor A, stepper_y)" in legend      # 0.44.0 (finding 41)
                   and "45°, phase correction %s" % other in legend and "135°, phase correction %s" % other in legend,
                   "real, %s: one line per measured direction, the other arm dashed: %s" % (arm, legend))
             marks = await pg.locator("#t-vib .card .chartbox:has(.legend)").first.locator("svg line[stroke-dasharray='4 4']").count()
@@ -228,7 +228,7 @@ async def main():
         check(await pg.locator("#t-vib .card .chartbox:has(.legend)").first.locator("svg line[stroke-dasharray='4 4']").count() == 0
               and "dashed vertical lines" not in t, "rising: no line drawn at a speed")
         a, bm = v["motor_profiles"]["a"], v["motor_profiles"]["b"]
-        check("Motor A resonance %s" % V.motor_text(a) in t and "Motor B resonance %s" % V.motor_text(bm) in t
+        check("Motor B (stepper_x) resonance %s" % V.motor_text(a) in t and "Motor A (stepper_y) resonance %s" % V.motor_text(bm) in t
               and abs(a["damping"] - 0.03) < 0.0075 and abs(a["resonance_hz"] - 120) < 1.5
               and abs(bm["damping"] - 0.05) < 0.0125 and abs(bm["resonance_hz"] - 150) < 1.5,
               "rising: motor resonances with damping (%s; %s)" % (V.motor_text(a), V.motor_text(bm)))
@@ -357,7 +357,7 @@ async def main():
               {"travel_ratio": {"0.0": 1.25, "45.0": None, "90.0": None}}]
         check(many["travel"] == [V.travel_text(x) for x in tr] and many["travel"][2] == "no steady difference" and many["travel"][3] == "",
               "out and back wording: %s" % many["travel"])
-        check(many["label"] == ["Motor A strongest tone", "Motor B resonance", "Motor X resonance"]
+        check(many["label"] == ["Motor B (stepper_x) strongest tone", "Motor A (stepper_y) resonance", "Motor X resonance"]
               and many["narrow"] == V.motor_text({"resonance_hz": 184.2, "damping": None, "too_narrow": True,
                                                   "peak_speed": 260., "peak_speed_share": 0.3}),
               "motor row label and a narrow tone from no single speed: %s; %s" % (many["label"], many["narrow"]))

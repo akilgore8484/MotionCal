@@ -50,12 +50,98 @@ def test_mode(test):
     return str(m).lower() if m else None
 
 
+def belt_mode(b):
+    """How a belt test shook the printer ("pulse", "sweep"), or None."""
+    sw = b.get("sweep")
+    m = sw.get("mode") if isinstance(sw, dict) else None
+    return str(m).lower() if m else None
+
+
+def belt_main_pair(b):
+    """The main peak pair of a belt result: the one with the largest a_psd
+    (as tips.belt_changes takes it), or None. (Up to 0.43.1 the first pair
+    was taken, which is the lowest in frequency.)"""
+    best = None
+    pairs = [p for p in b.get("pairs") or [] if isinstance(p, dict)]
+    for p in pairs:
+        if _f(p.get("a_psd")) is None:
+            continue
+        if best is None or _f(p["a_psd"]) > _f(best["a_psd"]):
+            best = p
+    # a result that stored no heights: its first pair, as before
+    return best if best is not None else (pairs[0] if pairs else None)
+
+
+def belt_gap(p):
+    """The frequency gap of a pair in Hz: the finer reading between the
+    spectrum's points where stored (0.41.0), else the plain one."""
+    a, b = _f(p.get("a_fine_hz")), _f(p.get("b_fine_hz"))
+    if a is not None and b is not None:
+        return abs(b - a)
+    d = _f(p.get("diff_hz"))
+    return None if d is None else abs(d)
+
+
+def _points(res, out):
+    for e in ((res.get("shaper") or {}).get("tests") or []):
+        if not isinstance(e, dict):
+            continue
+        ax, chip = e.get("axis"), e.get("chip")
+        mode = test_mode(e)
+        f0 = main_freq(e)
+        if f0:
+            out.append({"series": "shaper_%s_freq" % ax, "chip": chip,
+                        "mode": mode, "value": f0, "unit": "Hz",
+                        "label": "Main resonance %s" % str(ax).upper()})
+        if _f(e.get("damping")):
+            out.append({"series": "shaper_%s_damping" % ax, "chip": chip,
+                        "mode": mode,
+                        "value": _f(e["damping"]), "unit": "",
+                        "label": "Damping ratio %s" % str(ax).upper()})
+    for chip, b in (res.get("belts") or {}).items():
+        if not isinstance(b, dict):
+            continue
+        # 0.44.0 (finding 13): a result whose runs disagree has no rating
+        # and no figures that stand for the belts; each mode is a series
+        # of its own
+        if b.get("verdict") == "Runs disagree" or b.get("rated") is False:
+            continue
+        mode = belt_mode(b)
+        if _f(b.get("similarity")) is not None:
+            out.append({"series": "belt_similarity", "chip": chip,
+                        "mode": mode,
+                        "value": 100 * _f(b["similarity"]), "unit": "%",
+                        "label": "Belt shape similarity"})
+        rt = b.get("rating")
+        if not isinstance(rt, dict):
+            # a result stored before 0.44.0: from its stored curves
+            try:
+                from .analysis import belts as _belts
+                rt = _belts.stored_rating(b)
+            except Exception:
+                rt = None
+        if isinstance(rt, dict) and _f(rt.get("score")) is not None:
+            out.append({"series": "belt_rating", "chip": chip, "mode": mode,
+                        "value": _f(rt["score"]), "unit": "",
+                        "label": "Belt rating"})
+        p = belt_main_pair(b)
+        g = belt_gap(p) if p else None
+        if g is not None:
+            out.append({"series": "belt_pair_diff", "chip": chip,
+                        "mode": mode, "value": g, "unit": "Hz",
+                        "label": "Belt main peak difference"})
+
+
 def points_for(run_dir):
-    """Trend points of one run: a list of {series, value, unit, ...}."""
+    """Trend points of one run: a list of {series, value, unit, ...}.
+    0.44.0 (I.md 9, J.md 8): a results file of an unexpected shape gives no
+    points for that run instead of taking the whole card away."""
     out = []
     try:
         meta = rundata.read_json(os.path.join(run_dir, "meta.json"))
     except Exception:
+        return None, out
+    if not isinstance(meta, dict):
         return None, out
     t = _f(meta.get("created"))
     temps = meta.get("temps") or {}
@@ -64,49 +150,26 @@ def points_for(run_dir):
     if os.path.exists(rp):
         try:
             res = rundata.read_json(rp)
+            if isinstance(res, dict):
+                _points(res, out)
         except Exception:
-            res = {}
-        for e in ((res.get("shaper") or {}).get("tests") or []):
-            ax, chip = e.get("axis"), e.get("chip")
-            mode = test_mode(e)
-            f0 = main_freq(e)
-            if f0:
-                out.append({"series": "shaper_%s_freq" % ax, "chip": chip,
-                            "mode": mode, "value": f0, "unit": "Hz",
-                            "label": "Main resonance %s" % str(ax).upper()})
-            if _f(e.get("damping")):
-                out.append({"series": "shaper_%s_damping" % ax, "chip": chip,
-                            "mode": mode,
-                            "value": _f(e["damping"]), "unit": "",
-                            "label": "Damping ratio %s" % str(ax).upper()})
-        for chip, b in (res.get("belts") or {}).items():
-            if not isinstance(b, dict):
-                continue
-            if _f(b.get("similarity")) is not None:
-                out.append({"series": "belt_similarity", "chip": chip,
-                            "value": 100 * _f(b["similarity"]), "unit": "%",
-                            "label": "Belt shape similarity"})
-            for p in (b.get("pairs") or [])[:1]:
-                if _f(p.get("diff_hz")) is not None:
-                    out.append({"series": "belt_pair_diff", "chip": chip,
-                                "value": abs(_f(p["diff_hz"])), "unit": "Hz",
-                                "label": "Belt main peak difference"})
+            pass
     pp = os.path.join(run_dir, "phase.json")
     if os.path.exists(pp):
         try:
             ph = rundata.read_json(pp)
+            if isinstance(ph, dict) and ph.get("kind") == "verification":
+                for motor, r in (ph.get("results") or {}).items():
+                    tot = _f(((r or {}).get("harm") or {}).get("total"))
+                    if tot is not None:
+                        out.append({"series": "phase_removed", "chip": motor,
+                                    "value": -100 * tot, "unit": "%",
+                                    "label": "Phase correction: share removed"})
         except Exception:
-            ph = {}
-        if ph.get("kind") == "verification":
-            for motor, r in (ph.get("results") or {}).items():
-                tot = _f(((r or {}).get("harm") or {}).get("total"))
-                if tot is not None:
-                    out.append({"series": "phase_removed", "chip": motor,
-                                "value": -100 * tot, "unit": "%",
-                                "label": "Phase correction: share removed"})
+            pass
     for p in out:
         p["t"] = t
-        if temps:
+        if temps and isinstance(temps, dict):
             p["temps"] = temps
         if tag:
             p["tag"] = tag
@@ -135,7 +198,11 @@ class TrendCache:
                     continue
                 hit = self.cache.get(rid)
                 if hit is None or hit[0] != sig:
-                    hit = (sig, points_for(d)[1])
+                    try:
+                        pts = points_for(d)[1]
+                    except Exception:
+                        pts = []
+                    hit = (sig, pts)
                     self.cache[rid] = hit
                 for p in hit[1]:
                     key = "%s|%s|%s" % (p["series"], p.get("chip"), p.get("mode"))
@@ -144,6 +211,8 @@ class TrendCache:
                                                 "label": p["label"], "unit": p["unit"],
                                                 "points": []})
                     s["points"].append(dict(p, run=rid))
+            for rid in [r for r in self.cache if r not in ids]:
+                del self.cache[rid]          # a run deleted since (0.44.0)
             for s in series.values():
                 s["points"].sort(key=lambda p: p.get("t") or 0)
                 s["change"] = change(s["points"])
@@ -151,9 +220,23 @@ class TrendCache:
                 s["series"], s["chip"] or "", s.get("mode") or ""))}
 
 
+# Two-sided 5 % limits of Student's t for n - 2 degrees of freedom (n runs);
+# a fixed 2.5 called a trend in about 1 series in 8 with 4 runs and none
+# (0.43.1 review, finding 13). From 12 runs on, 2.2 is close enough.
+T_LIMIT = {2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365,
+           8: 2.306, 9: 2.262, 10: 2.228}
+T_LIMIT_MANY = 2.2
+
+
+def t_limit(n):
+    return T_LIMIT.get(n - 2, T_LIMIT_MANY)
+
+
 def change(points, min_runs=4):
     """Straight-line trend of the values: slope per run and whether it stands
-    out from the run-to-run scatter (t-value beyond 2.5)."""
+    out from the run-to-run scatter: |t| beyond the two-sided 5 % limit for
+    n - 2 degrees of freedom; a perfectly straight drift (no scatter at all)
+    counts too (0.44.0)."""
     v = [p["value"] for p in points if p.get("value") is not None]
     n = len(v)
     if n < min_runs:
@@ -166,6 +249,15 @@ def change(points, min_runs=4):
     res = [y - (a + b * x) for x, y in zip(xs, v)]
     s2 = sum(r * r for r in res) / max(n - 2, 1)
     se = (s2 / sxx) ** 0.5 if sxx else 0.0
-    tval = b / se if se > 0 else 0.0
+    lim = t_limit(n)
+    scale = max(abs(y) for y in v) or 1.0
+    if se > 1e-12 * scale:
+        tval = b / se
+        sig = abs(tval) > lim
+    else:
+        # no scatter: any slope at all is a steady change
+        tval = 0.0 if abs(b) <= 1e-12 * scale else float("inf") * (1 if b > 0 else -1)
+        sig = abs(b) > 1e-12 * scale
     return {"runs": n, "enough": True, "per_run": b, "total": b * (n - 1),
-            "t": tval, "significant": abs(tval) > 2.5}
+            "t": tval if abs(tval) != float("inf") else (1e9 if tval > 0 else -1e9),
+            "t_limit": lim, "significant": bool(sig)}

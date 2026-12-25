@@ -755,19 +755,27 @@ def stage_interpolate(lead):
 
 
 def parse_candidates(text, tbl):
-    """CANDIDATES=toff:hstrt:hend[:tbl];...  ->  [{toff, hstrt, hend, tbl}].
-    tbl: the driver's present blank time, for entries that give none."""
+    """CANDIDATES=toff:hstrt:hend[:tbl]/...  ->  [{toff, hstrt, hend, tbl}].
+    tbl: the driver's present blank time, for entries that give none.
+    0.44.0: "/" between the settings (Klipper cuts a command line at ";",
+    so the ";" of 0.43.1 never got here); ";" or an empty entry is refused."""
     out = []
-    for part in str(text).split(";"):
+    raw = str(text).strip()
+    usage = ("CANDIDATES takes toff:hstrt:hend or toff:hstrt:hend:tbl, "
+             "separated by /, such as CANDIDATES=3:5:2/4:3:1:2")
+    if ";" in raw:
+        raise ExtruderError("CANDIDATES: use / between the settings, not ; "
+                            "(Klipper cuts a command at ;). " + usage)
+    for part in raw.split("/"):
         if not part.strip():
-            continue
+            raise ExtruderError("CANDIDATES=%s has an empty entry. %s" % (raw, usage))
         try:
-            v = [int(x) for x in part.split(":")]
+            v = [int(x.strip()) for x in part.split(":")]
         except ValueError:
             v = []
         if len(v) not in (3, 4):
-            raise ExtruderError("CANDIDATES takes toff:hstrt:hend or "
-                                "toff:hstrt:hend:tbl, separated by ; such as 3:5:2;4:3:1:2")
+            raise ExtruderError("CANDIDATES=%s: %r is not toff:hstrt:hend[:tbl]. %s"
+                                % (raw, part.strip(), usage))
         c = {"toff": v[0], "hstrt": v[1], "hend": v[2], "tbl": v[3] if len(v) == 4 else tbl}
         check_chop(c)
         out.append(c)
@@ -1541,12 +1549,16 @@ def analyze_test(run_dir, meta):
         for p in good:
             sl = [(int(k), ln) for k, ln in p["lines"].items() if ln["seen"]]
             if sl:
-                k, ln = max(sl, key=lambda kl: kl[1]["amp"])
+                # 0.44.0 (finding 22): by movement, the figure the by-speed
+                # rows and the quietest sentence use (an accelerometer reads
+                # acceleration; the same acceleration is far less movement at
+                # a high frequency)
+                k, ln = max(sl, key=lambda kl: (kl[1].get("um") or 0., kl[1]["amp"]))
                 found.append({"flow": p["flow"], "wall_speed": p["wall_speed"],
                               "rev_s": p["rev_s"], "level": ln["amp"], "order": k,
                               "hz": ln["hz"], "um": ln["um"],
                               "spacing_mm": wall_spacing(ex["geo"], area, k)})
-        worst = sorted(found, key=lambda w: -w["level"])[:3]
+        worst = sorted(found, key=lambda w: (-(w.get("um") or 0.), -w["level"]))[:3]
         over = sorted([p for p in good if p["above_floor"]], key=lambda p: -p["rms"])
         detect = _median([p.get("detect") for p in good])
         left = sorted(set(int(k) for p in good for k, ln in p["lines"].items()
@@ -2303,11 +2315,23 @@ def refusals(ml):
     elif target and target > 0.:
         out.append("the hotend is heating (target %.0f C): switch the heater off; "
                    "this test runs cold and without filament" % target)
-    elif lim is not None and temp >= lim:
+    elif lim is not None and lim > COLD_LIMIT and temp >= lim:
         out.append("the hotend is at %.0f C, hot enough to extrude "
                    "(min_extrude_temp %.0f C): let it cool; this test runs cold and "
                    "without filament" % (temp, lim))
+    elif (lim is None or lim <= COLD_LIMIT) and temp >= COLD_LIMIT:
+        # 0.44.0 (finding 22): a min_extrude_temp at room temperature or
+        # below (0 on test benches) cannot tell cold from hot; MotionCal's
+        # own fixed limit stands in for it
+        out.append("the hotend is at %.0f C: let it cool below %.0f C; this test "
+                   "runs cold and without filament (min_extrude_temp is %s, too "
+                   "low to tell cold from hot, so MotionCal uses %.0f C)"
+                   % (temp, COLD_LIMIT, "not set" if lim is None else "%.0f C" % lim,
+                      COLD_LIMIT))
     return out
+
+
+COLD_LIMIT = 50.0       # C: "cold" when min_extrude_temp cannot say
 
 
 def tune_support(ml):
@@ -3172,7 +3196,7 @@ def _same_fields(have, want):
     return all(have.get(f) == int(v) for f, v in want.items())
 
 
-def _current_to(ml, obj, want, force=False):
+def _current_to(ml, obj, want, force=False, rewrite=False):
     """Bring the run current to what a state asks for. Returns the driver
     fields (of CUR_FIELDS) it must then hold, or {} when the state says
     nothing about the current.
@@ -3200,7 +3224,7 @@ def _current_to(ml, obj, want, force=False):
         target = predict_current(obj, cur)["raw"]
         ask, now_req = cur, requested_current(obj)
         same_req = now_req is None or abs(now_req - cur) <= 1e-9
-    if force or not (same_req and _same_fields(have, target)):
+    if force or rewrite or not (same_req and _same_fields(have, target)):
         try:
             _set_current(ml, ask, obj)
         except Exception:
@@ -3210,9 +3234,14 @@ def _current_to(ml, obj, want, force=False):
                 raise
             logging.exception("MotionCal: the remembered run current could not "
                               "be asked for; its fields are written instead")
+            # 0.44.0 (finding 22): both firmwares note the new value in
+            # their record before sending it, so after a failed write the
+            # record already "matches": every field is written regardless,
+            # and a failure there is raised
+            rewrite = True
         have = _fields(obj, CUR_FIELDS)
         for f in ("current_range", "vsense", "globalscaler", "ihold", "irun"):
-            if f in target and f in have and have[f] != target[f]:
+            if f in target and f in have and (rewrite or have[f] != target[f]):
                 _set_field(ml, f, target[f])
     return target
 
@@ -3353,6 +3382,8 @@ def restore(ml, c, obj, base, raw, toff_ok):
         # held (stock Klipper), then field for field; nothing is written
         # when the driver already holds it
         back = dict(base, cur_raw=craw)
+        # (0.44.0: a failed write of the current makes _current_to write
+        # every field of it regardless of Klipper's record, finding 22)
         steps.append(("the run current", lambda: _current_to(ml, obj, back)))
     for f in sorted([f for f in MODE_REGS if f in raw], key=lambda f: f != "tpwmthrs"):
         steps.append((f, lambda f=f: _set_field(ml, f, raw[f])))
@@ -3767,6 +3798,18 @@ def _save_precheck(ml, values, will_save, at_off, before=None):
     start = dict(full, **{k: v for k, v in (before or {}).items()
                           if k in CHOP + ("mode", "current", "intpol")})
     merged = dict(start, **{k: values[k] for k in CHOP if k in values})
+    if "toff" not in values and not ml.has_enable_pin(NAME):
+        # 0.44.0 (finding 22): on a driver without its own enable pin Klipper
+        # switches the motor off by toff 0; a toff the request does not touch
+        # is not judged by that live value but by the one printer.cfg gives
+        # (Klipper's default 3)
+        try:
+            sect = (ml._settings_now() or {}).get(section.lower()) or {}
+            cfg_toff = int(float(sect.get("driver_toff", 3)))
+        except Exception:
+            cfg_toff = 3
+        if not 1 <= int(merged.get("toff") or 0) <= 15:
+            merged["toff"] = cfg_toff if 1 <= cfg_toff <= 15 else 3
     try:
         check_chop(merged)
     except ExtruderError as e:
@@ -3881,11 +3924,14 @@ def _apply(ml, gcmd):
                        "returns the driver to printer.cfg." % (old.get("title"), e))
         ml._msg(gcmd, "put back first: %s" % (old.get("title") or "the waiting "
                                               "extruder setting"))
+        # 0.44.0: taken off the list in every case (the waiting list now
+        # merges two entries of one key, finding 26; this one is no longer
+        # in the driver, so it must not be merged into the new one)
+        cfgsave.pending_store(ml.data_dir, [
+            i for i in cfgsave.pending_load(ml.data_dir)
+            if i.get("key") != "extruder"])
+        ml._pending_cache = None
         if not queue:
-            cfgsave.pending_store(ml.data_dir, [
-                i for i in cfgsave.pending_load(ml.data_dir)
-                if i.get("key") != "extruder"])
-            ml._pending_cache = None
             ml._msg(gcmd, "it was taken off the waiting list")
     full = driver_state(ml, obj)
     before = _state_of(full)
@@ -3977,10 +4023,27 @@ def _apply(ml, gcmd):
         from . import incsave       # an included file's value is written there
         incsave.commit(ml, gcmd)
     except Exception as e:
-        if backup:
-            ml._restore([backup])
         raise fail("SAVE_CONFIG refused: %s.%s The setting is in use until the next "
-                   "restart." % (e, " Autotune was put back as it was." if backup else ""))
+                   "restart." % (e, _put_back_text(ml, backup)))
+
+
+def _put_back_text(ml, backup):
+    """Put the commented-out autotune section back (ml._restore, which
+    returns the files it could not put back as (path, copy) pairs) and say
+    truthfully how it went, in the words the Klipper part uses: "" without a
+    backup."""
+    if not backup:
+        return ""
+    try:
+        failed = ml._restore([backup]) or []
+    except Exception:
+        logging.exception("MotionCal: putting autotune back failed")
+        failed = [(backup[1], backup[0])]
+    if not failed:
+        return " Autotune was put back as it was."
+    return (" Autotune could NOT be put back in %s. Before restarting Klipper, "
+            "copy %s." % (", ".join(os.path.basename(p) for p, _ in failed),
+                          "; ".join("%s over %s" % (b, p) for p, b in failed)))
 
 
 def commit(ml, item):
@@ -4007,13 +4070,15 @@ def commit(ml, item):
     want.update(options_for(values))
     backup = None
     if hits:
-        path, first, end = hits[0]
-        try:
+        # 0.44.0 (findings 5, 6; helper A): every copy is commented out and the
+        # section leaves the SAVE_CONFIG block too (motioncal.py _autotune_off)
+        off = getattr(ml, "_autotune_off", None)
+        if off is not None:
+            backup = off("autotune_tmc " + NAME, hits)
+        else:                       # a stand-in without it (tests)
+            path, first, end = hits[0]
             backup = (cfgsave.comment_out(path, first, end, os.path.join(
                 ml.data_dir, cfgsave.BACKUPS)), path)
-        except Exception as e:
-            raise ValueError("could not switch autotune off in %s: %s"
-                             % (os.path.basename(path), e))
     from . import incsave
     cfg = incsave.stage(ml)
     for opt, v in want.items():

@@ -192,7 +192,7 @@ class WithoutTheLevelDifference(unittest.TestCase):
                 self.assertTrue(w["text"].startswith(
                     "Without the level difference: %.0f (%s). " % (
                         w["health"], w["verdict"])))
-                self.assertIn("the rating is %.0f (%s)" % (
+                self.assertIn("the old compatibility score is %.0f (%s)" % (
                     r["health"], r["verdict"]), w["text"])
                 self.assertIn("for comparison only", w["text"])
                 self.assertIn("not a tension reading", w["text"])
@@ -204,7 +204,7 @@ class WithoutTheLevelDifference(unittest.TestCase):
         self.assertIn("84 (Excellent)", belts.without_level_text(83.6, 83.4))
         # the same whole number on two sides of a band's edge is a difference
         self.assertIn("70 (Excellent). This is for comparison only; the "
-                      "rating is 70 (Good)",
+                      "old compatibility score is 70 (Good)",
                       belts.without_level_text(70.2, 69.8))
 
     def test_none_when_both_scores_are_0(self):
@@ -353,7 +353,7 @@ class Repeats(unittest.TestCase):
         self.assertGreater(d["ratio"], 2.)
         self.assertIn("belt B disagree", r["notes"][0])
         self.assertNotIn("belt A disagree", " ".join(r["notes"]))
-        self.assertIn("96, 0", r["notes"][-1])
+        self.assertIn("run by run this test rated", r["notes"][-1])
         self.assertEqual(len(r["runs"]["b"]), 2)
         self.assertEqual(len(r["runs"]["b"][0]), len(r["freqs"]))
         self.assertEqual(belts.arithmetic_text(r), "")
@@ -411,18 +411,34 @@ class Repeats(unittest.TestCase):
         self.assertEqual(len(r["repeat_scores"]), 3)
 
 
+def unrated(r):
+    """A result as stored before 0.44.0: no rating, the old score decides."""
+    r.pop("rating", None)
+    return r
+
+
 class Sensors(unittest.TestCase):
-    def test_two_sensors_same_band(self):
+    def test_with_ratings_the_sensors_are_compared_by_them(self):
         s = belts.sensors({
             "adxl345": combine("seckit_ws_0732_adxl", "seckit_ws_0738_adxl"),
             "beacon": combine("seckit_ws_0732_beacon", "seckit_ws_0738_beacon")})
+        for x in s["rows"]:
+            self.assertEqual(x["v"], x["rating_verdict"])
+            self.assertEqual(x["h"], x["score"])
+        self.assertAlmostEqual(s["spread"], abs(s["rows"][0]["score"]
+                                                - s["rows"][1]["score"]))
+
+    def test_two_sensors_same_band(self):
+        s = belts.sensors({
+            "adxl345": unrated(combine("seckit_ws_0732_adxl", "seckit_ws_0738_adxl")),
+            "beacon": unrated(combine("seckit_ws_0732_beacon", "seckit_ws_0738_beacon"))})
         self.assertTrue(s["agree"])
         self.assertAlmostEqual(s["spread"], 23., delta=1.5)
         self.assertEqual([x["chip"] for x in s["rows"]], ["adxl345", "beacon"])
 
     def test_two_sensors_different_bands(self):
-        s = belts.sensors({"adxl345": compare("seckit_mc_0017_adxl"),
-                           "beacon": compare("seckit_mc_0017_beacon")})
+        s = belts.sensors({"adxl345": unrated(compare("seckit_mc_0017_adxl")),
+                           "beacon": unrated(compare("seckit_mc_0017_beacon"))})
         self.assertFalse(s["agree"])
         self.assertIn("adxl345 says Acceptable", s["note"])
         self.assertIn("beacon says Potential issue", s["note"])
@@ -440,8 +456,8 @@ class Sensors(unittest.TestCase):
         # a sweep was recorded twice (samples lost) and the sensors did not
         # keep the same recording: a difference between them need not come
         # from the sensors (runs._note_different_sweeps sets the field)
-        pair = {"adxl345": compare("seckit_mc_0017_adxl"),
-                "beacon": compare("seckit_mc_0017_beacon")}
+        pair = {"adxl345": unrated(compare("seckit_mc_0017_adxl")),
+                "beacon": unrated(compare("seckit_mc_0017_beacon"))}
         same = belts.sensors(pair)
         self.assertNotIn("different_sweeps", same)
         self.assertIn("for the same motion", same["note"])
@@ -518,7 +534,10 @@ class RunFolder(unittest.TestCase):
         html = open(os.path.join(d, "report.html")).read()
         self.assertIn("The sensors side by side", html)
         self.assertIn("mean of 2 runs of each belt", html)
-        self.assertIn("How the score comes about", html)
+        # 0.44.0: only the rating is shown; its terms are folded away
+        self.assertNotIn("How the score comes about", html)
+        self.assertNotIn("ld compatibility score", html)
+        self.assertIn("<details><summary>How this rating is worked out", html)
         self.assertIn("Run against run", html)
         self.assertTrue(any("mean of 2 runs" in s for s in res["summary"]))
 
@@ -575,15 +594,16 @@ class RunFolder(unittest.TestCase):
         runs.analyze_run(old)
         stored = json.load(open(os.path.join(old, "results.json")))
         stored["belts"]["chip"].pop("scoring")          # as before 0.22.0
+        stored["belts"]["chip"].pop("rating")
         json.dump(stored, open(os.path.join(old, "results.json"), "w"))
         write_run(new, plan)
         res = runs.analyze_run(new)
         self.assertEqual(res["errors"], [])
         html = open(os.path.join(new, "report.html")).read()
-        self.assertIn("<p class='warn' data-belt-rules>Run 20261220-080000 was "
-                      "scored by an earlier version of the rules", html)
-        self.assertIn("not like for like", html)
-        self.assertIn("MOTIONCAL_ANALYZE RUN=20261220-080000, then compare", html)
+        # 0.44.0: this run has a rating, the earlier one (curves made the
+        # older way) has none: nothing is set beside the rating
+        self.assertIn("run 20261220-080000 has no rating to compare with", html)
+        self.assertNotIn("data-belt-rules", html)
         # the same rules on both sides: no such line
         write_run(os.path.join(root, "20261220-100000"), plan)
         runs.analyze_run(os.path.join(root, "20261220-100000"))
@@ -614,15 +634,19 @@ class RunFolder(unittest.TestCase):
         from motioncal import report_sections
         r = compare("mercury_mc_1907_beacon")
         html = report_sections.sec_belts({"belts": {"chip": r}})
+        self.assertNotIn("data-belt-without", html)     # not beside a rating
+        self.assertNotIn("level difference)", html)
+        r = unrated(r)                  # a result stored before 0.44.0
+        html = report_sections.sec_belts({"belts": {"chip": r}})
         self.assertIn("<p class='muted' data-belt-without>Without the level "
                       "difference: 96 (Excellent). This is for comparison "
-                      "only; the rating is 60 (Good).", html)
+                      "only; the old compatibility score is 60 (Good).", html)
         self.assertIn("x 0.64 (level difference)", html)
-        r = compare("seckit_mc_2044_adxl")          # matched in level
+        r = unrated(compare("seckit_mc_2044_adxl"))          # matched in level
         html = report_sections.sec_belts({"belts": {"chip": r}})
         self.assertNotIn("data-belt-without", html)
         # a result of a 0.41.0 development build (other rule, other fields)
-        r = compare("mercury_mc_1907_beacon")
+        r = unrated(compare("mercury_mc_1907_beacon"))
         r.update(scoring="motioncal-4")
         r.pop("without_level")
         r["arithmetic"].update(level_factor=0.97, level_full=0.64,
@@ -637,13 +661,23 @@ class RunFolder(unittest.TestCase):
         r = runs.analyze_run(d)["belts"]["chip"]
         html = open(os.path.join(d, "report.html")).read()
         self.assertTrue(r["pairs"])
-        self.assertIn("Δ Hz read finer", html)
+        # 0.44.0: the table lists the peaks the rating went by, read finer
+        self.assertIn("Δ Hz (B - A)", html)
         self.assertIn("data-belt-finer", html)
-        self.assertIn("does not enter the score", html)
-        for p_ in r["pairs"]:
-            self.assertIn("%+.1f" % (p_["b_fine_hz"] - p_["a_fine_hz"]), html)
-        # a result stored by 0.40.3 has no finer reading: five columns
+        self.assertIn("the peaks the rating goes by", html)
+        self.assertTrue(r["rating"]["pairs"])
+        for p_ in r["rating"]["pairs"]:
+            self.assertIn("%+.1f" % p_["gap_hz"], html)
+        # a rating without that list (stored by an earlier 0.44.0 build):
+        # the peak finder's table, with the finer distance beside the points
         from motioncal import report_sections
+        r["rating"].pop("pairs")
+        mid = report_sections.sec_belts({"belts": {"chip": r}})
+        self.assertIn("Δ Hz read finer", mid)
+        self.assertIn("The rating goes by the finer reading", mid)
+        for p_ in r["pairs"]:
+            self.assertIn("%+.1f" % (p_["b_fine_hz"] - p_["a_fine_hz"]), mid)
+        # a result stored by 0.40.3 has no finer reading: five columns
         for p_ in r["pairs"]:
             for k in ("a_fine_hz", "b_fine_hz"):
                 p_.pop(k)
@@ -745,7 +779,7 @@ class TheStartingCases(unittest.TestCase):
             self.assertAlmostEqual(w["health"], 100., delta=0.5)
             self.assertEqual(w["verdict"], "Excellent")
             self.assertIn("Without the level difference: 100 (Excellent). "
-                          "This is for comparison only; the rating is %.0f "
+                          "This is for comparison only; the old compatibility score is %.0f "
                           "(Good)" % r["health"], w["text"])
             self.assertIn("This lowers the score. The two belts' peaks line "
                           "up in frequency", lev["text"])
@@ -784,7 +818,13 @@ class TheStartingCases(unittest.TestCase):
                          direct["without_level"]["text"])
         line = [x for x in runs.summary_lines({}, {"belts": {"adxl345": r}})
                 if x.startswith("Belts")]
+        # 0.44.0: the rating and nothing of the old score
         self.assertEqual(len(line), 1)
+        self.assertTrue(line[0].startswith("Belts (adxl345): Excellent, rating "))
+        self.assertNotIn("compatibility", line[0])
+        r.pop("rating")                 # a result stored without one: as before
+        line = [x for x in runs.summary_lines({}, {"belts": {"adxl345": dict(
+            r, freqs=None)}}) if x.startswith("Belts")]
         self.assertIn("Belts (adxl345): Good, similarity 100 %; the belt B "
                       "sweep responds with a median of 2.0x the power of "
                       "belt A", line[0])

@@ -43,7 +43,9 @@ class ListTest(unittest.TestCase):
             self.assertIsInstance(rec["note"], str, n)
 
     def test_values_are_in_si_units_and_plausible(self):
-        # the list itself must pass the checks typed-in motors get
+        # the list itself must pass the checks typed-in motors get. The two
+        # LDO-36STH17-1004 entries (10 ohm, 1 A, 0.1 N*m: 100 W per N*m) are
+        # as LDO's datasheet has them, so the check's limit sits above that.
         for rec in motors.records():
             self.assertEqual(motors.check(rec), [], rec["name"])
             self.assertLess(rec["inductance"], 0.1, rec["name"])   # H, not mH

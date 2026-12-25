@@ -247,7 +247,8 @@ class HTTP(unittest.TestCase):
             h = json.load(urllib.request.urlopen(base + "/api/health"))
             self.assertEqual(h["service"], "motioncal")
             r = urllib.request.urlopen(base + "/api/runs")
-            self.assertEqual(r.headers["Access-Control-Allow-Origin"], "*")
+            # 0.44.0: no "*" any more; only a page of this same machine
+            self.assertIsNone(r.headers["Access-Control-Allow-Origin"])
             self.assertEqual(json.load(r)["runs"][0]["id"], "20261221-010101")
             with self.assertRaises(urllib.error.HTTPError) as e:
                 urllib.request.urlopen(base + "/api/run?run=../../etc")

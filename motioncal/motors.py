@@ -40,6 +40,11 @@ CURRENT_RANGE = (0.2, 6.0)          # A
 RESISTANCE_RANGE = (0.2, 60.0)      # ohm
 INDUCTANCE_RANGE = (0.0002, 0.08)   # H  (0.2 mH .. 80 mH)
 TAU_RANGE = (0.0002, 0.006)         # inductance / resistance, s
+# 0.44.0 (K6): copper loss per phase at the rated current. Printer motors in
+# the list lie at about 5 to 40 W per N*m of holding torque; above 60 one of
+# the figures is likely wrong (a rule of thumb). Without a torque: above 15 W.
+WATT_PER_NM_MAX = 120.   # LDO-36STH17-1004 (datasheet: 10 ohm, 1 A, 0.1 N*m) is 100
+WATT_MAX = 15.
 
 
 class MotorError(Exception):
@@ -189,6 +194,20 @@ def check(rec):
             out.append("Resistance times rated current is %s V. For most "
                        "printer motors it is a few volts (about 2 to 10): "
                        "check the resistance and the current." % _fmt(v))
+    if r is not None and i is not None:
+        w = r * i * i
+        if t:
+            if w / t > WATT_PER_NM_MAX:
+                out.append("Resistance times rated current squared is %s W per "
+                           "phase, a lot for %s N·m of holding torque (printer "
+                           "motors make about 5 to 100 W per N·m; a rule of "
+                           "thumb): check the resistance and the current."
+                           % (_fmt(w), _fmt(t)))
+        elif w > WATT_MAX:
+            out.append("Resistance times rated current squared is %s W per "
+                       "phase, more than printer motors usually take (a rule "
+                       "of thumb): check the resistance and the current."
+                       % _fmt(w))
     if l is not None and not INDUCTANCE_RANGE[0] <= l <= INDUCTANCE_RANGE[1]:
         out.append("An inductance of %s mH is unusual (most printer motors "
                    "are between 0.5 and 60 mH). Check the unit: datasheets "

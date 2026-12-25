@@ -43,7 +43,10 @@ async def main():
         check(any(u.endswith("/results.json") for u in fetched) and any(u.endswith("/meta.json") for u in fetched),
               "meta.json and results.json among them")
         after = calls().get("motioncal/run_data", 0)
-        check(after == before, "Klipper was not asked for run data (%d requests)" % (after - before))
+        # 0.44.0: one exception. A belt run measured before 0.44.0 has no rating in its file; with the MotionCal service off
+        # the page asks Klipper once per such run for it (read off Klipper's main loop). Nothing else asks.
+        old_belts = await pg.evaluate("Object.keys(beltFresh).length")
+        check(after - before <= old_belts <= 2, "Klipper was asked for run data only for the rating of an older belt run (%d requests, %d such runs shown)" % (after - before, old_belts))
         check(errs == [], "no page errors %s" % (errs or ""))
         # -- files cannot be fetched: Klipper is asked instead, and the page still works
         urllib.request.urlopen(BASE + "/mock/nofiles").read()

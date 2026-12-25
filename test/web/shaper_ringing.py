@@ -325,8 +325,10 @@ async def main():
         check("stock: the columns as before", all(
             c["head"] == ["", "Option", "Shaper", "Hz", "vibrations %", "left at main peak %", "smoothing mm", "max accel"]
             and c["widths"] == [8] for c in cards) and len(cards) == 2, [c["head"] for c in cards])
+        # 0.44.0: the "as good" line is the card's headline and is not repeated under the table
         check("stock: the two lines are there", cards[0]["extra"] == {"other_peak": OTHER}
-              and cards[1]["extra"] == {"keep": KEEP}, [c["extra"] for c in cards])
+              and cards[1]["extra"] == {} and KEEP in cards[1]["text"],
+              [c["extra"] for c in cards] + [cards[1]["text"][:600]])
         check("stock: no Use… on a single sensor's card", all(c["use"] == 0 for c in cards))
         await open_dialog(pg)
         d = await pg.evaluate(DLG, "X")

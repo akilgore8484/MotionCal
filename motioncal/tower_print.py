@@ -426,8 +426,10 @@ def _pick(p, types, now, axis, max_damping=None, notes=None):
     else:
         d = _num(d, "%s damping ratio" % axis.upper())
         own = True
-    if not 0.0 < d <= 1.0:
-        raise Refused("%s: damping ratio %s is not possible" % (axis.upper(), _g(d)))
+    if not 0.0 < d < 1.0:
+        # 0.44.0: 1.0 divides by zero inside Kalico's SET_INPUT_SHAPER
+        raise Refused("%s: damping ratio %s is not possible (it must be above "
+                      "0 and below 1)" % (axis.upper(), _g(d)))
     # Firmware that limits the damping ratio per type (stock Klipper since
     # 2025: ei 0.4, 2hump_ei 0.3, 3hump_ei 0.2) refuses a higher one, which
     # in a print would stop it at that band.
@@ -560,7 +562,8 @@ def default_accel(bands, max_accel):
 def _num(v, what):
     try:
         f = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # (0.44.0: an integer beyond float range gave an internal error)
         raise Refused("%s is not a number" % what)
     if math.isnan(f) or math.isinf(f):
         raise Refused("%s is not a number" % what)
@@ -699,9 +702,32 @@ def check_request(req, info):
     if accel < 100 or (amax and accel > amax + 0.5):
         raise Refused("an acceleration of %s mm/s2 is outside 100 to %s mm/s2 "
                       "(your max_accel)" % (_g(accel), _g(amax or 0)))
+    # 0.44.0 (finding 23): Kalico's limited_corexy / limited_cartesian hold
+    # each axis to its own max_x_accel / max_y_accel, which SET_VELOCITY_LIMIT
+    # does not lift; lines along that axis would print slower than the file
+    # says. The acceleration is capped at the lowest, with a note.
+    per = {a: float(v) for a, v in (info.get("axis_accel") or {}).items()
+           if v is not None and float(v) > 0}
+    if per:
+        low = min(sorted(per), key=lambda a: per[a])
+        if accel > per[low] + 0.5:
+            notes.append("The acceleration was lowered from %s to %s mm/s2: this "
+                         "printer holds %s to max_%s_accel %s mm/s2, so lines "
+                         "along %s could not print faster." % (
+                             _g(accel), _g(per[low]), low.upper(), low,
+                             _g(per[low]), low.upper()))
+            accel = per[low]
+            if accel < 100:
+                raise Refused("max_%s_accel (%s mm/s2) is below the 100 mm/s2 the "
+                              "tower needs" % (low, _g(accel)))
     bed = check_bed(req.get("bed"), info.get("bed_limit"))
     start = check_lines(req.get("start"), "start")
     end = check_lines(req.get("end"), "end")
+    if uses(end, "{purge_line}"):
+        # 0.44.0 (finding 24): in the end lines it would drive the nozzle
+        # from the top of the tower down to the bed through the print
+        raise Refused("{purge_line} belongs in the start lines only; take it "
+                      "out of the end lines")
     if not start:
         raise Refused("the start of the print is empty: it must at least home "
                       "and heat")
@@ -1123,6 +1149,18 @@ def check_model(path):
     return path
 
 
+def line_hash(macro, kinfo):
+    """What saved start or end lines are tied to: the macro's own hash, or,
+    on a printer without such a macro (0.44.0, G.md 3), the bed and the Z
+    travel the plain lines were proposed for, so that a changed config asks
+    for the confirmation again."""
+    if macro:
+        return macro.get("hash") or ""
+    k = kinfo or {}
+    return "plain:" + hashlib.sha256(json.dumps(
+        [k.get("bed"), k.get("z_max")], sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
 def setup_info(kinfo, settings, plan=None):
     """Everything the setup dialog shows, from Klipper's answer and what
     was stored earlier. Pure: the caller checks the files."""
@@ -1153,6 +1191,7 @@ def setup_info(kinfo, settings, plan=None):
            "kinematics": k.get("kinematics"), "has_bed": has_bed,
            "bed_limit": k.get("bed_limit"),
            "shaper_max_damping": k.get("shaper_max_damping") or {},
+           "axis_accel": k.get("axis_accel") or {},
            "extruder": k.get("extruder") or "",
            "pa_names": k.get("pa_names") or [], "pa_left": k.get("pa_left") or []}
     out["pa_words"] = pa_words({"pa": out["pa_names"], "pa_left": out["pa_left"]})
@@ -1169,15 +1208,24 @@ def setup_info(kinfo, settings, plan=None):
             mnotes = [k[key + "_note"][:1].upper() + k[key + "_note"][1:] + "."] + mnotes
         saved = (settings or {}).get(which)
         confirmed, source = False, "macro" if macro else "plain"
+        same_macro = False
         if isinstance(saved, dict) and isinstance(saved.get("lines"), list):
             same_macro = (saved.get("macro") or "") == ((macro or {}).get("name") or "")
-            if same_macro and (saved.get("hash") or "") == ((macro or {}).get("hash") or ""):
+            # R1: plain lines confirmed under 0.43.1 were stored with hash ""
+            # and stay confirmed, as they were then
+            if same_macro and ((saved.get("hash") or "") == line_hash(macro, k)
+                               or (not macro and not saved.get("hash"))):
                 lines, confirmed, source = list(saved["lines"]), True, "saved"
             elif same_macro and macro:
                 mnotes.insert(0, "Your %s macro changed since you confirmed "
                               "this line. Check it again." % macro["name"])
+        if not macro and isinstance(saved, dict) and saved.get("lines") \
+                and not confirmed and same_macro:
+            mnotes.insert(0, "The bed or the Z travel in printer.cfg changed "
+                          "since you confirmed these lines. Check them again.")
         out[which] = {"macro": macro, "lines": lines, "notes": mnotes,
                       "confirmed": confirmed, "source": source,
+                      "hash": line_hash(macro, k),
                       "proposal": lines if source != "saved" else (
                           propose_start(macro, has_bed, k.get("z_max"))[0] if which == "start"
                           else propose_end(macro, k.get("bed"), k.get("z_max"))[0])}
@@ -1354,7 +1402,8 @@ def _make(data, body, info, build):
     macros_now = {"start": shown["start"]["macro"], "end": shown["end"]["macro"]}
     for which in ("start", "end"):
         m = macros_now[which] or {}
-        st[which] = {"macro": m.get("name") or "", "hash": m.get("hash") or "",
+        st[which] = {"macro": m.get("name") or "",
+                     "hash": shown[which].get("hash") or m.get("hash") or "",
                      "lines": s[which], "time": time.time()}
     if body.get("stl"):
         st["stl"] = stl
@@ -1453,6 +1502,46 @@ def unrestorable(shapers, types):
             "put back with a plain command after the print" % (
                 " and ".join(a.upper() for a, _t in bad),
                 " / ".join(sorted({"'%s'" % t for _a, t in bad}))))
+
+
+def _xsec(ext):
+    """max_extrude_cross_section as Klipper uses it: Kalico keeps None when
+    the config gives none (0.44.0, G.md 4); Klipper's own default then is
+    4 x nozzle_diameter^2."""
+    x = _f(ext, "max_extrude_cross_section")
+    if x is None:
+        n = _f(ext, "nozzle_diameter")
+        if n:
+            x = round(4. * n * n, 6)
+    return x
+
+
+def axis_accel(toolhead, pr):
+    """{"x": mm/s2, "y": mm/s2} on Kalico's limited_* kinematics (each axis'
+    own acceleration limit, as the kinematics hold it now: SET_KINEMATICS_LIMIT
+    can change it), {} elsewhere."""
+    kin_name = str((pr or {}).get("kinematics") or "").lower()
+    if not kin_name.startswith("limited_"):
+        return {}
+    out = {}
+    try:
+        kin = toolhead.get_kinematics()
+        accs = getattr(kin, "max_accels", None)
+        if accs is not None:
+            out = {"x": float(accs[0]), "y": float(accs[1])}
+        else:
+            for a in "xy":
+                v = getattr(kin, "max_%s_accel" % a, None)
+                if v is not None:
+                    out[a] = float(v)
+    except Exception:
+        logging.exception("MotionCal tower: per-axis limits not read")
+    if not out:
+        for a in "xy":
+            v = _f(pr, "max_%s_accel" % a)
+            if v is not None:
+                out[a] = v
+    return out
 
 
 def shaper_max_damping(printer):
@@ -1617,9 +1706,10 @@ def klipper_info(ml, start=None, end=None):
         "extruder": extruder, "pa": pa, "pa_names": [p["name"] for p in pa],
         "pa_left": pa_left,
         "shaper_max_damping": shaper_max_damping(printer),
+        "axis_accel": axis_accel(toolhead, pr),
         "limits": {"nozzle_max": _f(ext, "max_temp"),
                    "nozzle_min_extrude": _f(ext, "min_extrude_temp"),
-                   "max_extrude_cross_section": _f(ext, "max_extrude_cross_section"),
+                   "max_extrude_cross_section": _xsec(ext),
                    "bed_max": _f(hb, "max_temp") if hb else None,
                    "chamber_max": chamber_max,
                    "max_accel": _f(pr, "max_accel"),

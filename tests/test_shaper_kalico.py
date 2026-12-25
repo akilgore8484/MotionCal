@@ -292,7 +292,7 @@ class KalicosOwnPick(unittest.TestCase):
         tp.one_sentence(self, rob["why"])
         self.assertIsNone(rob["caution"])
         self.assertEqual(rec["robust_id"], rob["id"])
-        self.assertIn("Best score (Kalico's choice)", rob["also"])
+        self.assertIn("Best score (Kalico's figure, with the measured damping)", rob["also"])
 
     def test_it_keeps_its_caution_when_kalico_says_little_about_the_type(self):
         for i, name in ((4, "SMOOTH_ZVD_EI"), (5, "SMOOTH_SI")):
@@ -534,7 +534,7 @@ class Words(unittest.TestCase):
         for t in texts:
             self.assertIsNone(WORDS.search(t), t)
         self.assertIn("SMOOTH_MZV: its best score", sum((x["also"] + [x["label"]] for x in o), []))
-        self.assertIn("Best score (Kalico's choice)",
+        self.assertIn("Best score (Kalico's figure, with the measured damping)",
                       sum((x["also"] + [x["label"]] for x in o), []))
 
     def test_the_usual_rule_keeps_its_words(self):
@@ -542,7 +542,7 @@ class Words(unittest.TestCase):
         o, rec = choose(rs, fw=rs[4], accel=20000., picks=[rs[1], rs[5]],
                         policy=shaper_pick.default_policy())
         labels = sum((x["also"] + [x["label"]] for x in o), [])
-        self.assertIn("Lowest vibration (Kalico's choice)", labels)
+        self.assertIn("Lowest vibration (Kalico's figure, with the measured damping)", labels)
         self.assertNotIn("rule", rec)
         self.assertFalse(any("score" in t for t in labels))
 
@@ -843,7 +843,7 @@ class StockIsNotTouched(unittest.TestCase):
         self.assertEqual(row["shaper"], "3hump_ei")          # as the first round
         self.assertEqual(a["recommend"]["peak"]["moved_from"]["shaper"], "mzv")
         labels = sum(([o["label"]] + o["also"] for o in a["options"]), [])
-        self.assertIn("Lowest vibration (Klipper's choice)", labels)
+        self.assertIn("Lowest vibration (Klipper's figure, with the measured damping)", labels)
 
 
 WHOLE_FIT = '''

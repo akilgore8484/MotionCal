@@ -25,7 +25,7 @@ import shutil
 import threading
 import time
 
-from . import installrev, rundata, runs
+from . import incsave, installrev, rundata, runs
 
 LOG_LINES = 80
 # \Z, not $: "$" also matches before a newline at the end, and a value goes
@@ -35,7 +35,9 @@ SAFE = re.compile(r"^[A-Za-z0-9_.,\-]{1,64}\Z")
 # ("adxl345 hotend", "lis2dw bed"); several are listed with commas.
 CHIP_SAFE = re.compile(r"^[A-Za-z0-9_.\-]+( [A-Za-z0-9_.\-]+)?"
                        r"(,[A-Za-z0-9_.\-]+( [A-Za-z0-9_.\-]+)?)*\Z")
-SAFE_LONG = re.compile(r"^[A-Za-z0-9_.,:;\-]{1,200}\Z")
+# 0.44.0 (finding 10): lists are separated by "/"; ";" starts a comment in a
+# G-code line and Klipper cuts the line there
+SAFE_LONG = re.compile(r"^[A-Za-z0-9_.,:/\-]{1,200}\Z")
 LONG_ARGS = ("SHAPERS", "CANDIDATES", "SPEEDS", "STEPPER")
 HARMONICS_OK = re.compile(r"^(1[0-6]|[1-9])(,(1[0-6]|[1-9])){0,7}\Z")
 CHIP_ARGS = ("CHIP", "PHASE_CHIP")
@@ -226,6 +228,86 @@ class Stopped(Exception):
     pass
 
 
+# -- disk space and deleting runs (0.44.0, finding 43) ---------------------------
+MB = 1024. * 1024.
+DISK_MIN_MB = 300.          # a test that records is refused below this
+FREE_EVERY = 30.            # s between looks at the free space (status)
+COUNT_EVERY = 300.          # s between counts of the data folder's size
+RUN_ID_STRICT = re.compile(r"^\d{8}-\d{6}(-\d{1,3})?\Z")
+
+
+def free_mb(path):
+    """Free MB on the file system that holds path (or the nearest folder
+    above it that exists); None when it cannot be read."""
+    p = os.path.abspath(path or ".")
+    while p and not os.path.exists(p):
+        up = os.path.dirname(p)
+        if up == p:
+            break
+        p = up
+    try:
+        return shutil.disk_usage(p).free / MB
+    except OSError:
+        return None
+
+
+def low_space_text(free):
+    return ("MotionCal: only %d MB free on the printer's storage; a test needs "
+            "about 100 MB. Delete old runs in History (or other files) first."
+            % int(free))
+
+
+def _tree_bytes(path):
+    """Bytes of the files under path (links are not followed)."""
+    n = 0
+    for root, dirs, files in os.walk(path):
+        for f in files:
+            try:
+                n += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return n
+
+
+def count_data(data_dir):
+    """(MB the data folder takes, number of run folders)."""
+    mb = _tree_bytes(data_dir) / MB
+    try:
+        nruns = sum(1 for n in os.listdir(os.path.join(data_dir, "runs"))
+                    if RUN_ID_STRICT.match(n))
+    except OSError:
+        nruns = 0
+    return mb, nruns
+
+
+def delete_run_files(data_dir, rid):
+    """Remove run rid's folder and its report and zip in reports/. Returns
+    the bytes freed. Raises ValueError (bad id / not found) or OSError."""
+    if not isinstance(rid, str) or not RUN_ID_STRICT.match(rid):
+        raise ValueError("\"%s\" is not a run id" % (rid,))
+    run_dir = os.path.join(data_dir, "runs", rid)
+    reports = os.path.join(data_dir, "reports")
+    extra = [os.path.join(reports, "MotionCal-%s.%s" % (rid, ext))
+             for ext in ("html", "zip")]
+    if not os.path.lexists(run_dir) and not any(
+            os.path.lexists(p) for p in extra):
+        raise ValueError("run %s not found" % rid)
+    freed = 0
+    if os.path.islink(run_dir):
+        os.unlink(run_dir)              # the link only, never what it points at
+    elif os.path.isdir(run_dir):
+        freed += _tree_bytes(run_dir)
+        shutil.rmtree(run_dir)
+    for p in extra:
+        if os.path.lexists(p):
+            try:
+                freed += os.lstat(p).st_size
+            except OSError:
+                pass
+            os.remove(p)
+    return freed
+
+
 class WebAPI:
     def __init__(self, ml, config):
         self.ml = ml
@@ -240,6 +322,7 @@ class WebAPI:
         self.last = None              # {task, result, finished, run}
         self.log = collections.deque(maxlen=LOG_LINES)
         self.pending = None
+        self.after = None             # a save sent while pending was starting
         self.seq = None
         self.outer = (0., 1.)
         self.web_roots = [os.path.expanduser(p) for p in config.getlist(
@@ -247,21 +330,26 @@ class WebAPI:
         self.install_dashboard = config.getboolean("dashboard", True)
         self.dashboard_status = None
         self._store = None
+        # run ids of a test or analysis in progress (refused by delete_run)
+        self.live_runs = set()
+        self._free = None               # (free MB, unix time)
+        self._count = None              # (data MB, runs)
+        self._count_at = None           # monotonic time of the last count start
+        self._counting = False
         reg = getattr(self.printer, "register_event_handler", None)
         if reg is not None:
             reg("klippy:shutdown", self._on_shutdown)
         wh = self.printer.lookup_object("webhooks")
+        # every endpoint through the catch-all (0.44.0, finding 3): an
+        # unexpected error is an error answer, never a Klipper shutdown
         for name in ("run", "stop", "runs", "run_data", "profiles",
-                     "settings", "compare", "driver_info", "motors"):
-            wh.register_endpoint("motioncal/" + name,
-                                 getattr(self, "_ep_" + name))
-        wh.register_endpoint("motioncal/stealth_info", self._ep_stealth_info)
-        wh.register_endpoint("motioncal/homing_info", self._ep_homing_info)
-        wh.register_endpoint("motioncal/mech_info", self._ep_mech_info)
-        wh.register_endpoint("motioncal/square_lines", self._ep_square_lines)
-        wh.register_endpoint("motioncal/extruder_info", self._ep_extruder_info)
-        wh.register_endpoint("motioncal/tower_info", self._ep_tower_info)
-        wh.register_endpoint("motioncal/driver_report", self._ep_driver_report)
+                     "settings", "compare", "driver_info", "motors",
+                     "stealth_info", "homing_info", "mech_info",
+                     "square_lines", "extruder_info", "tower_info",
+                     "driver_report", "delete_run"):
+            wh.register_endpoint("motioncal/" + name, incsave.wrap_endpoint(
+                self.printer, "motioncal/" + name,
+                getattr(self, "_ep_" + name)))
 
     def _on_shutdown(self):
         self.note("Klipper shut down")
@@ -352,6 +440,11 @@ class WebAPI:
               "task": self.task, "stage": self.stage,
               "progress": None if self.frac is None else round(self.frac, 4),
               "started": self.started, "stopping": bool(self.stop_requested),
+              # 0.44.0: by the printer's clock (the browser's may differ)
+              "elapsed": (round(max(0., time.time() - self.started), 1)
+                          if self.task is not None and self.started else None),
+              "disk": safe(self.disk_status, {"free_mb": None, "data_mb": None,
+                                              "runs": None, "checked": None}),
               "last": self.last,
               # the "run install.sh once" sentence, when there is one, stays
               # the last line of the Status card's log
@@ -394,6 +487,81 @@ class WebAPI:
         return safe(lambda: _plain(st), {"version": self.ml.version,
                                          "busy": self.task is not None})
 
+    # -- disk space (0.44.0) -------------------------------------------------------
+    def disk_status(self):
+        now = time.time()
+        if self._free is None or now - self._free[1] > FREE_EVERY:
+            f = free_mb(self.ml.data_dir)
+            self._free = (None if f is None else round(f, 1), now)
+        mono = time.monotonic()
+        if not self._counting and (self._count_at is None
+                                   or mono - self._count_at > COUNT_EVERY):
+            self.recount()
+        data_mb, nruns = self._count if self._count else (None, None)
+        return {"free_mb": self._free[0],
+                "data_mb": None if data_mb is None else round(data_mb, 1),
+                "runs": nruns, "checked": round(self._free[1], 1)}
+
+    def recount(self):
+        """Count the data folder's size in a background thread."""
+        if self._counting:
+            self._count_at = None       # count again when this one ends
+            return
+        self._counting = True
+        self._count_at = time.monotonic()
+        data_dir = self.ml.data_dir
+
+        def work():
+            try:
+                if os.path.isdir(data_dir):
+                    self._count = count_data(data_dir)
+            except Exception:
+                logging.exception("MotionCal: data folder not counted")
+            finally:
+                self._counting = False
+        threading.Thread(target=work, name="motioncal-count",
+                         daemon=True).start()
+
+    def space_refusal(self):
+        """The refusal text when there is too little free space for a test
+        that records, else None. Looked at fresh."""
+        f = free_mb(self.ml.data_dir)
+        if f is None:
+            logging.warning("MotionCal: free space could not be read")
+            return None
+        self._free = (round(f, 1), time.time())
+        return low_space_text(f) if f < DISK_MIN_MB else None
+
+    def delete_run(self, rid):
+        """Delete one run (folder, report, zip). Returns {"deleted", "freed_mb"};
+        raises ValueError with the sentence for the user."""
+        rid = str(rid or "").strip()
+        if not RUN_ID_STRICT.match(rid):
+            raise ValueError("MotionCal: \"%s\" is not a run id" % rid[:40])
+        if rid in self.live_runs:
+            raise ValueError("MotionCal: run %s belongs to the test that is "
+                             "running now; delete it when the test has ended"
+                             % rid)
+        try:
+            freed = self._off(delete_run_files, self.ml.data_dir, rid)
+        except ValueError as e:
+            raise ValueError("MotionCal: %s" % e)
+        except OSError as e:
+            raise ValueError("MotionCal: run %s could not be deleted "
+                             "completely: %s" % (rid, e))
+        finally:
+            self._free = None
+            self.recount()
+        self.note("run %s deleted (%.1f MB freed)" % (rid, freed / MB))
+        return {"deleted": rid, "freed_mb": round(freed / MB, 1)}
+
+    def _ep_delete_run(self, web_request):
+        try:
+            out = self.delete_run(web_request.get_str("run"))
+        except ValueError as e:
+            raise web_request.error(str(e))
+        web_request.send(out)
+
     def _call(self, name, default):
         f = getattr(self.ml, name, None)
         try:
@@ -430,18 +598,29 @@ class WebAPI:
             parts.append(quoted(k, v))
         if moves and name != "home":
             parts.append("CONFIRM=1")
+        script = " ".join(parts)
+        if (name == "save_pending" and self.pending is not None
+                and self.task is None and getattr(self, "after", None) is None):
+            # 0.44.0 (M1): "Save and restart" right after a "Use" command that
+            # is still starting: the save follows that command when it has
+            # gone through, and is dropped (with a note) when it failed
+            self.after = script
+            self.note("dashboard: %s (after the command before it)" % script)
+            web_request.send({"queued": script, "after": self.pending})
+            return
         why = self._busy_reason()
         if why:
             raise web_request.error("not started: %s" % why)
-        script = " ".join(parts)
         self.pending = script
         self.note("dashboard: " + script)
         self.reactor.register_callback(lambda e: self._run_script(script))
         web_request.send({"queued": script})
 
     def _run_script(self, script):
+        ok = False
         try:
             self.ml.gcode.run_script(script)
+            ok = True
         except Exception as e:
             self.note("error: %s" % (e,))
             try:
@@ -449,7 +628,15 @@ class WebAPI:
             except Exception:
                 pass
         finally:
+            after, self.after = getattr(self, "after", None), None
             self.pending = None
+        if after:
+            if ok:
+                self.pending = after
+                self._run_script(after)
+            else:
+                self.note("not saved: the command before the save failed; the "
+                          "changes still waiting are as they were")
 
     def _ep_stop(self, web_request):
         if self.task is None:
@@ -635,7 +822,9 @@ class WebAPI:
         s = dict(DEFAULT_SETTINGS)
         try:
             with open(self.settings_path()) as f:
-                s.update(json.load(f))
+                got = json.load(f)
+            if isinstance(got, dict):       # valid JSON that is no object: ignored
+                s.update(got)
         except (OSError, ValueError):
             pass
         return s

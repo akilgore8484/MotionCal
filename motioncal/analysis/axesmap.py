@@ -456,6 +456,30 @@ def _handed(axes_map):
     return -1. if np.linalg.det(m) < -0.5 else 1.
 
 
+CLIP_MIN = 2. * G      # no chip MotionCal supports clips below this
+
+
+def flat_top(v):
+    """0.44.0 (0.43.1 review, finding 21): samples of one axis that sit on a
+    flat top, read from the data itself instead of a fixed 16 g (an ADXL345
+    clips its X and Y at about 15.5 g, MPU chips at 8 g). A clipped reading
+    repeats its largest (or smallest) value exactly, sample after sample; a
+    real peak at these rates never does, and readings at rest stay far
+    under CLIP_MIN. -> the number of such samples (0 when none)."""
+    v = np.asarray(v, float)
+    if len(v) < 3 or not np.all(np.isfinite(v)) or v.max() == v.min():
+        return 0
+    n = 0
+    for ext in (v.max(), v.min()):
+        if abs(ext) < CLIP_MIN:
+            continue
+        at = v == ext
+        # three in a row: two equal samples can be a peak met symmetrically
+        if int(at.sum()) >= 5 and bool(np.any(at[2:] & at[1:-1] & at[:-2])):
+            n += int(at.sum())
+    return n
+
+
 def health(t, xyz, still=False):
     """Capture health of one recording. still: the toolhead did not move
     (gravity and stability are judged only then)."""
@@ -475,11 +499,11 @@ def health(t, xyz, still=False):
         out["notes"].append("%d gap(s) in the data, longest %.1f ms"
                             % (gaps, out["max_gap_ms"]))
     # one axis at a time (0.42.2, memory)
-    sat = sum(int(np.sum(np.abs(np.asarray(a[:, k], float)) > 0.98 * FULL_SCALE))
-              for k in range(a.shape[1]))
+    sat = sum(flat_top(a[:, k]) for k in range(a.shape[1]))
     out["saturated"] = sat
     if sat:
-        out["notes"].append("%d sample(s) at the chip's full scale" % sat)
+        out["notes"].append("%d sample(s) at the chip's full scale (the "
+                            "reading stays flat at its largest value)" % sat)
         out["degraded"] = True
     if still:
         mag = np.linalg.norm(np.asarray(a, float), axis=1)

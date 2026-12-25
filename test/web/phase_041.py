@@ -267,10 +267,11 @@ async def main():
             await tab.locator(".card[data-help=ph_vercard] > h2 .hbtn").first.click()
             await pg.wait_for_timeout(300)
             help_text = flat(await pg.locator("[data-helpbox=ph_vercard]").first.inner_text())
-            for s in ("Likely between", "Student's t", "Made worse", "MotionCal's own limit",
-                      "MOTIONCAL_PHASE ACTION=REBUILD", "Not reduced",
+            # 0.44.0 (finding 40): "made worse" needs 10 % and more than the noise; the old limit is named for older results
+            for s in ("Likely between", "Student's t", "Made worse", "at least 10 % larger", "rules of thumb",
+                      "twice the scatter", "MOTIONCAL_PHASE ACTION=REBUILD", "Not reduced",
                       # after the review: what the figures cannot tell, and when the command is named
-                      "about once in eleven", "down at that noise", "shows less reduction than there really is",
+                      "down at that noise", "shows less reduction than there really is",
                       "before 0.21.3", "would change nothing", "narrower than a 95 % range"):
                 check(s in help_text, scheme + ": the card's help explains “%s”" % s)
             check("then builds it again" not in help_text, scheme + ": and no longer promises a rebuild for every older table")

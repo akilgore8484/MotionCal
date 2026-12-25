@@ -32,6 +32,7 @@ THEME = os.environ.get("MOCK_THEME", "")
 if THEME:
     THEME = ('<script>try{localStorage.setItem("motioncal.theme","%s")}catch(e){}</script>'
              % re.sub(r"[^a-z0-9_-]", "", THEME.lower())).encode()
+TOOL = {"homed": "xyz", "print": "standby"}     # /mock/state (0.44.0)
 FAULT = {}          # set through /mock/fault?shaper=keep_y|refuse|; /mock/blip?n=2
 STATE = {"state": "ready", "msg": "Printer is ready"}
 CAMS = [{"name": "bed cam", "enabled": True, "service": "webrtc-camerastreamer",
@@ -172,6 +173,10 @@ class Gcode:
             # 0.30.1 / 0.31.0: the same record keeping as the real commands
             from motioncal import cfgsave
             import threading
+            if FAULT.get("delay") and script.startswith(("MOTIONCAL_DRIVER_APPLY", "MOTIONCAL_LIMITS_APPLY")):
+                # 0.44.0 (finding 27): a command that takes a while, as SET_TMC_FIELD does on a printer
+                # (it waits for the MCU): /mock/fault?delay=0.6
+                time.sleep(float(FAULT["delay"]))
             APPLIED.append(script)
             kv = dict(x.split("=") for x in script.split()[1:])
             save = kv.get("SAVE") == "1"
@@ -198,7 +203,14 @@ class Gcode:
                         # (as the real MOTIONCAL_DISCARD_PENDING does)
                         for line in i["undo"]:
                             self.run_script(str(line))
-                cfgsave.pending_clear(DATA); return
+                cfgsave.pending_clear(DATA)
+                # 0.44.0: what the real command says at its end (the page reads it from the Status log);
+                # /mock/fault?discard=fail: an item that cannot be put back
+                if FAULT.get("discard") == "fail":
+                    raise Exception("MotionCal: could not put back: stepper_x chopper settings (no earlier value). "
+                                    "A Klipper restart returns everything to what printer.cfg says.")
+                w.note("the printer is back to what it was; nothing was saved")
+                return
             if script.startswith("MOTIONCAL_SAVE_PENDING"):
                 items = cfgsave.pending_load(DATA)
                 if not items:
@@ -478,7 +490,8 @@ class Req:
         if v is None: raise Exception("missing " + k)
         return str(v)
     def get_dict(self, k, default=None): return self.params.get(k, default)
-    def error(self, m): return Exception(m)
+    class error(Exception):      # a class, as Klipper's web_request.error is (0.44.0: the catch-all tells a refusal from a fault by it)
+        pass
     def send(self, d): self.result = d
 
 
@@ -502,12 +515,21 @@ class H(BaseHTTPRequestHandler):
             return self._json(503, {"error": {"message": "Klippy busy (mock)"}})
         if u.path.startswith("/printer/objects/query"):
             st = {"motioncal": ml.web.get_status(0), "webhooks": {"state": STATE["state"], "state_message": STATE["msg"]},
-                  "print_stats": {"state": "standby"}, "toolhead": {"homed_axes": "xyz", "max_accel": 12000.0, "max_velocity": 400.0,
+                  "print_stats": {"state": TOOL["print"]}, "toolhead": {"homed_axes": TOOL["homed"], "max_accel": 12000.0, "max_velocity": 400.0,
                                                                    "position": [195.0, 192.5, 20.0, 0.0],
                                                                    "axis_minimum": [0.0, 0.0, -2.0, 0.0],
                                                                    "axis_maximum": [390.0, 385.0, 340.0, 0.0]},
                   "configfile": {"save_config_pending_items": {"bed_mesh default": {"points": "..."}}}}
             return self._json(200, {"result": {"eventtime": 0, "status": st}})
+        if u.path == "/mock/state":       # 0.44.0: homed axes and the print state (/mock/state?homed=xy&print=printing)
+            q = dict(x.split("=", 1) for x in (u.query or "").split("&") if "=" in x)
+            if "homed" in q: TOOL["homed"] = q["homed"]
+            if "print" in q: TOOL["print"] = q["print"]
+            return self._json(200, {"tool": TOOL})
+        if u.path == "/mock/live":        # 0.44.0: a run that belongs to the test running now (/mock/live?run=<id>, empty: none)
+            q = dict(x.split("=", 1) for x in (u.query or "").split("&") if "=" in x)
+            ml.web.live_runs = set([q["run"]]) if q.get("run") else set()
+            return self._json(200, {"live": sorted(ml.web.live_runs)})
         if u.path == "/mock/fault":
             q = dict(x.split("=") for x in (u.query or "").split("&") if "=" in x)
             FAULT.update(q); return self._json(200, {"fault": FAULT})

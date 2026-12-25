@@ -177,8 +177,9 @@ class MotionCal:
         self.reactor = self.printer.get_reactor()
         self.gcode = self.printer.lookup_object("gcode")
         explicit = config.get("data_dir", None)
-        self.data_dir = os.path.expanduser(
-            explicit or "~/printer_data/config/MotionCal")
+        self.data_dir, self.data_dir_note = (
+            (os.path.expanduser(explicit), None) if explicit
+            else _choose_data_dir(self.printer, config=config))
         # an installation from before the rename: take its data along
         from motioncal import migrate
         self.migrated = migrate.data_dir(self.data_dir, explicit is not None)
@@ -257,7 +258,8 @@ class MotionCal:
         for cmd in ("TOWER_PREPARE", "TOWER_BEGIN", "TOWER_END", "TOWER_FINISH",
                     "TOWER_USE"):
             self.gcode.register_command(
-                "MOTIONCAL_" + cmd, getattr(self, "cmd_MOTIONCAL_" + cmd),
+                "MOTIONCAL_" + cmd,
+                self.inc.wrap(getattr(self, "cmd_MOTIONCAL_" + cmd)),
                 desc=getattr(self, "help_MOTIONCAL_" + cmd))
         # saving (motioncal/incsave.py): the save code puts its values on
         # self.inc.cfg and self.inc.commit() saves them, in an included file
@@ -275,7 +277,7 @@ class MotionCal:
                     "TUNE_STEALTHCHOP", "STEALTH_APPLY",
                     "TUNE_HOMING", "HOMING_APPLY",
                     "TEST_EXTRUDER", "TUNE_EXTRUDER", "EXTRUDER_APPLY",
-                    "DISCARD_PENDING", "INCLUDES_SEEN"):
+                    "DISCARD_PENDING", "INCLUDES_SEEN", "DELETE_RUN"):
             name = "MOTIONCAL_" + cmd
             self.gcode.register_command(
                 name, self.inc.wrap(getattr(self, "cmd_" + name)),
@@ -288,6 +290,20 @@ class MotionCal:
             self.gcode.register_command(
                 "MOTIONCAL_" + cmd,
                 self.inc.wrap(lambda gcmd, fn=fn: fn(self, gcmd)), desc=desc)
+        # MOTIONCAL_PHASE is registered by motioncal/phase/control.py: put the
+        # same catch-all around it (0.44.0)
+        # (Klipper hands back its own wrapper of the handler, so the handler
+        # itself is registered again, wrapped)
+        handler = getattr(self.phase, "cmd_PHASE", None)
+        if handler is not None and getattr(self.phase, "enabled", False):
+            try:
+                if self.gcode.register_command("MOTIONCAL_PHASE", None) \
+                        is not None:
+                    self.gcode.register_command(
+                        "MOTIONCAL_PHASE", self.inc.wrap(handler),
+                        desc=getattr(self.phase, "help_PHASE", None))
+            except Exception:
+                logging.exception("MotionCal: MOTIONCAL_PHASE not wrapped")
 
     def mech_info(self):
         """For the dashboard's Mechanics tab: what each check can do here."""
@@ -308,14 +324,43 @@ class MotionCal:
         try:
             for sh in obj.get_shapers():
                 st = sh.params.get_status()
+                ax = sh.get_name()[-1]
+                if "shaper_freq" not in st and "smoother_freq" not in st:
+                    # 0.44.0: Kalico bleeding edge's "custom" shaper and
+                    # "smoother" have no frequency; reported as they are (with
+                    # what puts them back), not as switched off
+                    out[ax] = _custom_shaper(st)
+                    continue
                 # Kalico's smooth shapers report "smoother_freq"
                 f = float(st.get("shaper_freq", st.get("smoother_freq", 0.)))
-                out[sh.get_name()[-1]] = None if f <= 0. else {
+                out[ax] = None if f <= 0. else {
                     "type": str(st["shaper_type"]), "freq": round(f, 2),
                     "damping": round(float(st["damping_ratio"]), 4)}
         except Exception:
             logging.exception("MotionCal: reading input_shaper failed")
         return out
+
+    def _max_damping(self, shaper_type):
+        """The largest damping ratio the running firmware takes for this
+        shaper type (stock Klipper's shaper_defs: 0.2 for 3hump_ei), or None
+        where it sets no limit per type (Kalico)."""
+        try:
+            obj = self.printer.lookup_object("input_shaper", None)
+            mod = sys.modules.get(type(obj).__module__) if obj is not None else None
+            defs = getattr(mod, "shaper_defs", None)
+            if defs is None:
+                defs = (sys.modules.get("extras.shaper_defs")
+                        or sys.modules.get("klippy.extras.shaper_defs"))
+            if defs is None:
+                import importlib
+                defs = importlib.import_module("extras.shaper_defs")
+            for c in getattr(defs, "INPUT_SHAPERS", []):
+                if c.name == shaper_type:
+                    v = getattr(c, "max_damping_ratio", None)
+                    return float(v) if v is not None else None
+        except Exception:
+            logging.debug("MotionCal: no shaper limits found", exc_info=True)
+        return None
 
     def _shaper_types(self):
         """(shaper types, smooth shaper types) the running Klipper knows.
@@ -365,8 +410,13 @@ class MotionCal:
                 th.dwell(self.SENSOR_SECONDS)
                 th.wait_moves()
                 client.finish_measurements()
+                # 0.44.0 (K5): only what the driver counted during this
+                # recording (its counter can run from an earlier start, such as
+                # an open live view); read before the samples are let go
+                errors, overflows = sensors.counted(
+                    client, getattr(client, "request_start_time", None),
+                    getattr(client, "request_end_time", None))
                 smp = self.offload(_samples, client)
-                errors, overflows = sensors.counters(client)
                 r.update(sensors.judge(smp[:, 0], smp[:, 1:4], self.SENSOR_SECONDS,
                                        errors=errors, overflows=overflows))
             except MotionCalError as e:
@@ -428,7 +478,16 @@ class MotionCal:
                         if t.startswith("smooth_") else ""))
             f = gcmd.get_float(ax + "_FREQ", minval=5., maxval=300.)
             d = gcmd.get_float(ax + "_DAMPING", None, minval=0.01, maxval=0.3)
-            picks[ax] = (t, round(f, 1), d)
+            # 0.44.0: a row without a measured damping is used with Klipper's
+            # default 0.1, so a damping saved by an earlier run does not stay
+            # in use with the new type and frequency
+            picks[ax] = (t, round(f, 1), self.DEFAULT_DAMPING if d is None else d)
+            top = self._max_damping(t)
+            if top is not None and picks[ax][2] > top:
+                # (R5 4) stock Klipper would refuse to start with it saved
+                raise gcmd.error(
+                    "MotionCal: %s_DAMPING=%.3f is above what this Klipper allows "
+                    "for %s (at most %g); nothing changed" % (ax, picks[ax][2], t, top))
         if not picks:
             raise gcmd.error("MotionCal: give X_TYPE/X_FREQ and/or Y_TYPE/Y_FREQ")
         save = bool(gcmd.get_int("SAVE", 0))
@@ -503,6 +562,8 @@ class MotionCal:
             raise fail("The save was refused: %s. The setting is in use until "
                        "the next restart but is not in printer.cfg." % e, now=now)
 
+    DEFAULT_DAMPING = 0.1           # Klipper's damping_ratio default
+
     def _shaper_cfg_set(self, picks):
         """Hand shaper picks {AX: (type, freq, damping)} to the save
         (self.inc.commit)."""
@@ -524,8 +585,9 @@ class MotionCal:
                 keys.append("smoother_freq_" + a)
             for key in keys:
                 cfg.set("input_shaper", key, "%.1f" % f)
-            if d is not None:
-                cfg.set("input_shaper", "damping_ratio_" + a, "%.3f" % d)
+            # (a waiting item from before 0.44.0 may carry no damping)
+            cfg.set("input_shaper", "damping_ratio_" + a, "%.3f" % (
+                self.DEFAULT_DAMPING if d is None else d))
 
     # -- discovery ---------------------------------------------------------------
     def _handle_ready(self):
@@ -535,7 +597,7 @@ class MotionCal:
             self.settings = {sec: dict(opts) for sec, opts in raw.items()}
             self._shaper_after_restart()
             self.info = discovery.discover(self.settings, live=None)
-            discovery.add_live_accelerometers(
+            discovery.loaded_accelerometers(
                 self.info, self.printer.lookup_objects(), self.settings)
             self._cfg_after_restart()
             fp = discovery.fingerprint(self.info)
@@ -543,8 +605,19 @@ class MotionCal:
             fp_path = os.path.join(self.data_dir, "fingerprint.json")
             old = None
             if os.path.exists(fp_path):
-                with open(fp_path) as f:
-                    old = json.load(f)
+                # 0.44.0 (finding 30): a damaged file (power cut) means "first
+                # run", not "discovery failed" for good
+                try:
+                    with open(fp_path) as f:
+                        old = json.load(f)
+                    if not (isinstance(old, dict)
+                            and isinstance(old.get("groups"), dict)
+                            and isinstance(old.get("detail"), dict)):
+                        raise ValueError("not MotionCal's fingerprint")
+                except (OSError, ValueError) as e:
+                    logging.warning("MotionCal: %s unreadable (%s); taken as a "
+                                    "first run", fp_path, e)
+                    old = None
             self.changes = discovery.detect_changes(old, fp)
             runs.write_json(os.path.join(self.data_dir, "discovery.json"),
                             {"info": self.info, "changes": self.changes,
@@ -562,8 +635,30 @@ class MotionCal:
         if getattr(self, "migrated", None):
             self.web.note(self.migrated)
             self.migrated = None
+        self._say_data_dir_note()
         self._old_tower_file()
         self._install_check()
+
+    DATA_NOTE_FILE = "data_dir_note.json"
+
+    def _say_data_dir_note(self):
+        """Said once (remembered in the data folder): this printer keeps
+        using the shared earlier data folder, and how to give it its own."""
+        note = getattr(self, "data_dir_note", None)
+        if not note:
+            return
+        mark = os.path.join(self.data_dir, self.DATA_NOTE_FILE)
+        try:
+            if os.path.exists(mark):
+                with open(mark) as f:
+                    if json.load(f).get("note") == note:
+                        return
+            logging.info("MotionCal: %s", note)
+            self.web.note(note)
+            self.gcode.respond_info("MotionCal: " + note)
+            runs.write_json(mark, {"note": note, "time": time.time()})
+        except Exception:
+            logging.exception("MotionCal: data folder note")
 
     def _old_tower_file(self):
         """0.42.2: a shaper tower file of an earlier version is renamed
@@ -804,14 +899,30 @@ class MotionCal:
                 self.gcode.run_script_from_command(
                     "SET_TMC_FIELD STEPPER=%s FIELD=%s VALUE=%d" % (name, f, tuned[f]))
         except Exception as e:
+            self._driver_put_back(name, before, live_fields)
             raise ValueError("Klipper refused the setting for %s: %s" % (name, e))
         now = self._live_driver(fields, sec_settings)
         bad = ["%s: asked for %d, the driver has %s" % (f, tuned[f], now.get(f))
                for f in live_fields if now.get(f) != tuned[f]]
         if bad:
+            self._driver_put_back(name, before, live_fields)
             raise ValueError("the %s driver did not take the setting (%s)"
                              % (name, "; ".join(bad)))
         return section, {f: before.get(f) for f in tuned}, now
+
+    def _driver_put_back(self, name, before, fields):
+        """0.44.0 (K "also noticed"): after a refused or failed setting, the
+        fields of `name` go back to what they were (best effort, logged), so
+        "NOT changed" is true."""
+        for f in fields:
+            v = (before or {}).get(f)
+            if v is None or (f == "toff" and not self.has_enable_pin(name)):
+                continue
+            try:
+                self.gcode.run_script_from_command(
+                    "SET_TMC_FIELD STEPPER=%s FIELD=%s VALUE=%d" % (name, f, int(v)))
+            except Exception:
+                logging.exception("MotionCal: putting back %s %s failed", name, f)
 
     def _driver_commit(self, name, tuned, hits):
         """Queue a driver's values for SAVE_CONFIG; with hits, switch its
@@ -819,29 +930,95 @@ class MotionCal:
         section, fields = self._driver_of(name)
         sec_settings = self._settings_now().get(section.lower()) or {}
         live = self._live_driver(fields, sec_settings)
+        if hits and "toff" not in tuned and not live.get("toff", 1) \
+                and not self.has_enable_pin(name):
+            # 0.44.0 (finding 28): Klipper switches this driver with toff, so
+            # toff reads 0 while its motor is off and what autotune set for it
+            # cannot be read
+            raise ValueError(
+                "%s's driver is switched off right now (it has no enable pin of "
+                "its own, so Klipper switches it with toff, which reads 0), and "
+                "the toff TMC autotune set cannot be read. Switch the motors on "
+                "(home the printer) and save again" % name)
         want = cfgsave.driver_plan(sec_settings, live, tuned, bool(hits))
-        backup = None
+        first = None
         if hits:
-            path, first, end = hits[0]
-            try:
-                backup = cfgsave.comment_out(path, first, end, os.path.join(
-                    self.data_dir, cfgsave.BACKUPS))
-            except Exception as e:
-                raise ValueError("could not switch autotune off in %s: %s"
-                                 % (os.path.basename(path), e))
+            first = self._autotune_off(self.driver_info(name)["autotune_section"],
+                                       hits)
         cfg = self.inc.cfg
         for opt, v in want.items():
             cfg.set(section, opt, str(v))
-        return section, want, (backup, hits[0][0]) if backup else None
+        return section, want, first
 
-    @staticmethod
-    def _restore(backups):
+    def _autotune_off(self, section, hits):
+        """Switch [section] (an [autotune_tmc ...]) off for the save being
+        made (0.44.0, findings 5 and 6): EVERY live copy found is commented
+        out (one backup per file), and the section is taken out of Klipper's
+        SAVE_CONFIG block at the save (a homing value saved earlier may have
+        put a copy there). Returns (backup, path) of the first file; the
+        others are put back with it by _restore. Raises ValueError."""
+        by_file = []
+        for path, first, end in hits:
+            for entry in by_file:
+                if entry[0] == path:
+                    entry[1].append((first, end))
+                    break
+            else:
+                by_file.append((path, [(first, end)]))
+        done = []
+        try:
+            for path, ranges in by_file:
+                b = cfgsave.comment_out_ranges(
+                    path, ranges, os.path.join(self.data_dir, cfgsave.BACKUPS),
+                    self._config_dir())
+                done.append((b, os.path.realpath(path)))
+        except Exception as e:
+            failed = self._restore(done)
+            raise ValueError("could not switch autotune off in %s: %s%s" % (
+                os.path.basename(path), e, "".join(
+                    "; %s could NOT be put back (copy %s over it)" % (p, b)
+                    for p, b in failed)))
+        self.inc.remove(section)
+        if not done:
+            return None
+        groups = self.__dict__.setdefault("_backup_groups", {})
+        groups[done[0][0]] = done
+        return done[0]
+
+    def _config_dir(self):
+        cfg = self.printer.get_start_args().get("config_file")
+        return os.path.dirname(os.path.abspath(cfg)) if cfg else None
+
+    def _restore(self, backups):
+        """Put files back from their backups, newest first (0.44.0, finding
+        6: two backups of one file must end with the oldest)."""
         import shutil
-        for backup, path in backups:
+        groups = self.__dict__.get("_backup_groups") or {}
+        flat = []
+        for entry in backups:
+            if not entry:
+                continue
+            flat.extend(groups.get(entry[0]) or [entry])
+        failed = []
+        for backup, path in reversed(flat):
             try:
                 shutil.copy2(backup, path)
             except Exception:
                 logging.exception("MotionCal: restoring %s failed", path)
+                failed.append((path, backup))
+        return failed
+
+    def _restore_text(self, backups):
+        """Put the files back (_restore) and say truthfully how it went (R5 2):
+        "" without backups."""
+        if not backups:
+            return ""
+        failed = self._restore(backups)
+        if not failed:
+            return " Autotune was put back as it was."
+        return (" Autotune could NOT be put back in %s. Before restarting Klipper, "
+                "copy %s." % (", ".join(os.path.basename(p) for p, _ in failed),
+                              "; ".join("%s over %s" % (b, p) for p, b in failed)))
 
     def _apply_guard(self, gcmd):
         self._guard(gcmd, moves=False)
@@ -891,7 +1068,10 @@ class MotionCal:
                 section, before[name], live = self._driver_live(name, tuned, save or queue)
                 now[section] = {"driver_" + f: live.get(f) for f in cfgsave.CHOPPER}
         except ValueError as e:
-            raise fail("%s." % str(e)[:1].upper() + str(e)[1:])
+            # the motors set before the one that failed go back too
+            for done, b in before.items():
+                self._driver_put_back(done, b, list(tuned))
+            raise fail("%s." % (str(e)[:1].upper() + str(e)[1:]))
         self._msg(gcmd, "%s now (read back from the driver)" % title)
         if not save:
             if queue:
@@ -916,21 +1096,24 @@ class MotionCal:
                     backups.append(b)
                     self._msg(gcmd, "[autotune_tmc %s] commented out in %s (copy kept "
                               "in %s)" % (name, os.path.basename(b[1]), b[0]))
-        except ValueError as e:
-            self._restore(backups)
-            raise fail("%s. Nothing was saved." % str(e)[:1].upper() + str(e)[1:])
-        cfgsave.finish(self.data_dir, rec, cfgsave.SAVING, want=want,
-                       backup=backups[0][0] if backups else None,
-                       backups=[b[0] for b in backups])
-        self._cfg_cache = None
-        self._msg(gcmd, "saving %s with SAVE_CONFIG; Klipper restarts" % title)
+        except Exception as e:
+            if not isinstance(e, ValueError):
+                logging.exception("MotionCal: driver save failed")
+            back = self._restore_text(backups)
+            raise fail("%s. Nothing was saved.%s" % (str(e)[:1].upper() + str(e)[1:],
+                                                     back))
         try:
+            # (0.44.0, R2 4: a storage error here puts autotune back too)
+            cfgsave.finish(self.data_dir, rec, cfgsave.SAVING, want=want,
+                           backup=backups[0][0] if backups else None,
+                           backups=[b[0] for b in backups])
+            self._cfg_cache = None
+            self._msg(gcmd, "saving %s; Klipper restarts" % title)
             self.inc.commit(gcmd)
         except Exception as e:
-            self._restore(backups)
+            back = self._restore_text(backups)
             raise fail("The save was refused: %s.%s The setting is in use until the "
-                       "next restart." % (e, " Autotune was put back as it was."
-                                          if backups else ""))
+                       "next restart." % (e, back))
 
     # -- driver report and MotionCal's own driver settings (0.40.0; the code
     #    is in motioncal/driver_report.py and motioncal/drivercalc.py)
@@ -1097,54 +1280,65 @@ class MotionCal:
                 want.setdefault(section, {}).update(w)
                 if b:
                     backups.append(b)
-        except ValueError as e:
-            self._restore(backups)
+        except Exception as e:
+            if not isinstance(e, ValueError):
+                logging.exception("MotionCal: save failed")
+            back = self._restore_text(backups)
             raise fail("%s. Nothing was saved; the changes are still in use and "
-                       "still waiting." % str(e)[:1].upper() + str(e)[1:])
-        cfg = self.inc.cfg          # collects; self.inc.commit() below saves
-        for li in limits:
-            cfg.set("printer", "max_accel", str(int(li["accel"])))
-            want["printer"] = {"max_accel": int(li["accel"])}
-        for mi in [i for i in items if i.get("kind") == "motor"]:
-            from motioncal import driver_report     # [motioncal_driver ...]
-            want[mi["section"]] = driver_report.motor_commit(cfg, mi)
-        for hi in [i for i in items if i.get("kind") == "homing"]:
-            from motioncal import exp_homing        # homing sensitivity
-            for section, w in exp_homing.pending_commit(self, hi).items():
-                want.setdefault(section, {}).update(w)
-        # any other kind that carries "want": {section: {option: value}} is
-        # saved as it stands and read back like the rest
-        for gi in items:
-            if gi.get("kind") in self.PENDING_KINDS or not isinstance(gi.get("want"), dict):
-                continue
-            for section, opts in gi["want"].items():
-                for opt, v in (opts or {}).items():
-                    cfg.set(section, opt, str(v))
-                    want.setdefault(section, {})[opt] = v
-        if shapers:
-            picks = {i["axis"]: tuple(i["pick"]) for i in shapers}
-            now = self.shaper_now()
-            srec[0] = shaper_save.begin(self.data_dir, req, shaper_save.asked(picks),
-                                        True, now)
-            self._shaper_cfg_set(picks)
-            srec[0] = shaper_save.finish(self.data_dir, srec[0], shaper_save.SAVING,
-                                         now=now)
-        cfgsave.finish(self.data_dir, rec, cfgsave.SAVING, want=want,
-                       backup=backups[0][0] if backups else None,
-                       backups=[b[0] for b in backups], shaper=bool(shapers))
-        cfgsave.pending_clear(self.data_dir)
-        self._cfg_cache = self._pending_cache = None
-        self._msg(gcmd, "saving %d change(s) with SAVE_CONFIG; Klipper restarts. "
-                  "Home again before printing" % len(items))
+                       "still waiting.%s" % (str(e)[:1].upper() + str(e)[1:], back))
         try:
+            cfg = self.inc.cfg          # collects; self.inc.commit() below saves
+            for li in limits:
+                cfg.set("printer", "max_accel", str(int(li["accel"])))
+                want["printer"] = {"max_accel": int(li["accel"])}
+            for mi in [i for i in items if i.get("kind") == "motor"]:
+                from motioncal import driver_report     # [motioncal_driver ...]
+                want[mi["section"]] = driver_report.motor_commit(cfg, mi)
+            for hi in [i for i in items if i.get("kind") == "homing"]:
+                from motioncal import exp_homing        # homing sensitivity
+                for section, w in exp_homing.pending_commit(self, hi).items():
+                    want.setdefault(section, {}).update(w)
+            # any other kind that carries "want": {section: {option: value}} is
+            # saved as it stands and read back like the rest
+            for gi in items:
+                if gi.get("kind") in self.PENDING_KINDS or not isinstance(gi.get("want"), dict):
+                    continue
+                for section, opts in gi["want"].items():
+                    for opt, v in (opts or {}).items():
+                        cfg.set(section, opt, str(v))
+                        want.setdefault(section, {})[opt] = v
+            if shapers:
+                picks = {i["axis"]: tuple(i["pick"]) for i in shapers}
+                now = self.shaper_now()
+                srec[0] = shaper_save.begin(self.data_dir, req, shaper_save.asked(picks),
+                                            True, now)
+                self._shaper_cfg_set(picks)
+                srec[0] = shaper_save.finish(self.data_dir, srec[0], shaper_save.SAVING,
+                                             now=now)
+        except Exception as e:
+            # (0.44.0, R2 4) nothing is saved: autotune goes back as it was
+            back = self._restore_text(backups)
+            raise fail("%s. Nothing was saved; the changes are still in use and "
+                       "still waiting.%s" % (str(e)[:1].upper() + str(e)[1:], back))
+        try:
+            # (0.44.0, R2 4: a storage error here puts autotune back too)
+            cfgsave.finish(self.data_dir, rec, cfgsave.SAVING, want=want,
+                           backup=backups[0][0] if backups else None,
+                           backups=[b[0] for b in backups], shaper=bool(shapers))
+            cfgsave.pending_clear(self.data_dir)
+            self._cfg_cache = self._pending_cache = None
+            self._msg(gcmd, "saving %d change(s); Klipper restarts. "
+                      "Home again before printing" % len(items))
             self.inc.commit(gcmd)
         except Exception as e:
-            self._restore(backups)
-            cfgsave.pending_store(self.data_dir, items)
+            back = self._restore_text(backups)
+            try:
+                cfgsave.pending_store(self.data_dir, items)
+            except Exception:
+                logging.exception("MotionCal: waiting list not stored again")
             self._pending_cache = None
             raise fail("The save was refused: %s.%s The changes are in use until the "
-                       "next restart and are still waiting." % (
-                           e, " Autotune was put back as it was." if backups else ""))
+                       "next restart and are still waiting." % (e, back))
 
     help_MOTIONCAL_DISCARD_PENDING = ("Undo the changes made with QUEUE=1: put the "
                                       "driver, shaper and limits back as they were")
@@ -1182,7 +1376,14 @@ class MotionCal:
                         "SET_VELOCITY_LIMIT ACCEL=%d" % int(b))
                 elif i.get("kind") == "shaper":
                     ax = i["axis"]
-                    if b:
+                    if b and isinstance(b.get("custom"), dict):
+                        # Kalico's custom shaper or smoother, put back whole
+                        self.gcode.run_script_from_command(
+                            "SET_INPUT_SHAPER SHAPER_TYPE_%s=%s %s" % (
+                                ax, b["type"], " ".join(
+                                    "%s_%s=%s" % (k, ax, v)
+                                    for k, v in sorted(b["custom"].items()))))
+                    elif b:
                         self.gcode.run_script_from_command(
                             "SET_INPUT_SHAPER SHAPER_TYPE_%s=%s SHAPER_FREQ_%s=%.1f "
                             "DAMPING_RATIO_%s=%.3f" % (ax, b["type"], ax, b["freq"],
@@ -1429,6 +1630,14 @@ class MotionCal:
 
     UNSUPPORTED_KIN = ("delta", "rotary_delta", "deltesian", "polar", "winch")
 
+    def _refuse_printing(self, gcmd):
+        """The print part of _guard alone, for commands that work on saved
+        runs and do not need the printer's description."""
+        stats = self.printer.lookup_object("print_stats", None)
+        if stats is not None and stats.get_status(self._now()).get("state") in (
+                "printing", "paused"):
+            raise gcmd.error("MotionCal: refused while a print is active")
+
     def _guard(self, gcmd, moves=True):
         self._need_info(gcmd)
         kin = str(self.info.get("kinematics") or "").lower()
@@ -1490,40 +1699,46 @@ class MotionCal:
 
     # -- run lifecycle -----------------------------------------------------------
     def _new_run(self, tests, gcmd):
+        # a refused TAG= must not leave an empty run folder behind (0.44.0)
+        tag = gcmd.get("TAG", None)
+        if tag and not re.match(r"^[A-Za-z0-9_.\-]{1,24}\Z", tag):
+            raise gcmd.error("MotionCal: TAG may hold letters, digits and "
+                             "_.- (up to 24)")
         root = os.path.join(self.data_dir, "runs")
         run_id = runs.new_run_id(root)
         run_dir = os.path.join(root, run_id)
         os.makedirs(os.path.join(run_dir, runs.RAW), exist_ok=True)
-        start = self.printer.get_start_args()
-        meta = {"run_id": run_id, "version": __version__, "created": time.time(),
-                "software_version": start.get("software_version"),
-                "klipper_path": self.klipper_path, "tests": list(tests),
-                "discovery": self.info, "changes": self.changes,
-                "settings": {"accel_per_hz": self.accel_per_hz,
-                             "hz_per_sec": self.hz_per_sec, "fmin": self.fmin,
-                             "fmax": self.fmax,
-                             "sweeping_accel": self.sweeping_accel,
-                             "sweeping_period": self.sweeping_period,
-                             "survey_accel": self.survey_accel,
-                             "survey_cruise_time": self.survey_cruise_s,
-                             "phase_min_um": self.min_um},
-                "command": gcmd.get_commandline(), "warnings": [], "done": [],
-                "errors": []}
-        meta["temps"] = self._temps()
-        tag = gcmd.get("TAG", None)
-        if tag:
-            if not re.match(r"^[A-Za-z0-9_.\-]{1,24}$", tag):
-                raise gcmd.error("MotionCal: TAG may hold letters, digits and "
-                                 "_.- (up to 24)")
-            meta["tag"] = tag
-        if self._phase_plugin_active():
-            meta["warnings"].append(
-                "[phase_correction] (another plugin) is configured. If it is "
-                "enabled, the motor survey measures the corrected motor, not the "
-                "bare one.")
-        self._coolstep_refresh()
-        for w in self.info.get("warnings", []):
-            meta["warnings"].append(w)
+        self._live_runs().add(run_id)
+        try:
+            start = self.printer.get_start_args()
+            meta = {"run_id": run_id, "version": __version__, "created": time.time(),
+                    "software_version": start.get("software_version"),
+                    "klipper_path": self.klipper_path, "tests": list(tests),
+                    "discovery": self.info, "changes": self.changes,
+                    "settings": {"accel_per_hz": self.accel_per_hz,
+                                 "hz_per_sec": self.hz_per_sec, "fmin": self.fmin,
+                                 "fmax": self.fmax,
+                                 "sweeping_accel": self.sweeping_accel,
+                                 "sweeping_period": self.sweeping_period,
+                                 "survey_accel": self.survey_accel,
+                                 "survey_cruise_time": self.survey_cruise_s,
+                                 "phase_min_um": self.min_um},
+                    "command": gcmd.get_commandline(), "warnings": [], "done": [],
+                    "errors": []}
+            meta["temps"] = self._temps()
+            if tag:
+                meta["tag"] = tag
+            if self._phase_plugin_active():
+                meta["warnings"].append(
+                    "[phase_correction] (another plugin) is configured. If it is "
+                    "enabled, the motor survey measures the corrected motor, not the "
+                    "bare one.")
+            self._coolstep_refresh()
+            for w in self.info.get("warnings", []):
+                meta["warnings"].append(w)
+        except BaseException:
+            self._live_runs().discard(run_id)
+            raise
         return run_dir, meta
 
     TEMP_PREFIXES = ("extruder", "heater_bed", "heater_generic ",
@@ -1643,9 +1858,61 @@ class MotionCal:
         if not self._inline_work():
             self.offload(memory.give_back)
 
+    def _live_runs(self):
+        """Run ids in progress (delete_run refuses them)."""
+        s = getattr(self.web, "live_runs", None)
+        if not isinstance(s, set):
+            s = set()
+            try:
+                self.web.live_runs = s
+            except Exception:
+                pass
+        return s
+
+    def _recount(self):
+        f = getattr(self.web, "recount", None)
+        if f is not None:
+            try:
+                f()
+            except Exception:
+                logging.exception("MotionCal: data folder not recounted")
+
+    def _check_disk(self, gcmd):
+        """Refuse a test that records when the storage is nearly full, before
+        anything moves (0.44.0, finding 43): a full card is what turned a
+        save into a shutdown before 0.44.0, and a run takes up to ~100 MB."""
+        try:
+            why = self.web.space_refusal()
+        except Exception:
+            logging.exception("MotionCal: free space not checked")
+            why = None
+        if why:
+            raise gcmd.error(why)
+
+    SWEEP_TESTS = ("shaper_x", "shaper_y", "belts")
+
     def _execute_run(self, gcmd, tests, extra=None):
+        if any(t in self.SWEEP_TESTS for t in tests):
+            # before anything moves (the sweep checks it again itself)
+            try:
+                why = _sweep_too_long(
+                    gcmd.get_float("FREQ_START", self.fmin),
+                    gcmd.get_float("FREQ_END", self.fmax),
+                    gcmd.get_float("HZ_PER_SEC", self.hz_per_sec))
+            except Exception:
+                why = None              # a wrong value is refused by the test
+            if why:
+                raise gcmd.error(why)
+        self._check_disk(gcmd)
         self._check_memory(gcmd, tests)
         run_dir, meta = self._new_run(tests, gcmd)
+        try:
+            return self._execute_run_in(gcmd, tests, extra, run_dir, meta)
+        finally:
+            self._live_runs().discard(meta["run_id"])
+            self._recount()
+
+    def _execute_run_in(self, gcmd, tests, extra, run_dir, meta):
         if extra:
             meta["warnings"].extend(extra.get("warnings", []))
             if extra.get("sequence"):
@@ -1824,7 +2091,11 @@ class MotionCal:
 
     # -- analysis in a background process ----------------------------------------
     def _background(self, func, *args):
-        parent, child = multiprocessing.Pipe()
+        # 0.44.0 (finding 7): "fork" asked for by name. From Python 3.14 the
+        # default on Linux is "forkserver", which cannot start the nested
+        # wrapper below and shut Klipper down at every analysis
+        ctx = multiprocessing.get_context("fork")
+        parent, child = ctx.Pipe()
 
         def wrapper():
             try:
@@ -1836,7 +2107,7 @@ class MotionCal:
             except Exception:
                 child.send((True, traceback.format_exc()))
             child.close()
-        proc = multiprocessing.Process(target=wrapper)
+        proc = ctx.Process(target=wrapper)
         proc.daemon = True
         proc.start()
         eventtime = self._now()
@@ -1919,6 +2190,28 @@ class MotionCal:
         return snap
 
     # -- accelerometer check -------------------------------------------------------
+    def _find_cruise(self, segs):
+        """Give each stroke in segs its constant-speed window ("cruise") from
+        Klipper's record of past moves. Returns the strokes still without
+        one (not yet made, or never at that speed)."""
+        if not segs:
+            return []
+        moves = self._trapq_moves(min(s["t0"] for s in segs) - 1e-3,
+                                  max(s["t1"] for s in segs) + 1e-3)
+        left = []
+        for seg in segs:
+            cr = [m for m in moves if m["accel"] == 0.
+                  and m["print_time"] >= seg["t0"] - 1e-6
+                  and m["print_time"] + m["move_t"] <= seg["t1"] + 1e-6
+                  and abs(m["start_v"] - seg["speed"]) < 0.02 * seg["speed"]]
+            if cr:
+                m = max(cr, key=lambda m: m["move_t"])
+                seg["cruise"] = [m["print_time"] + 0.05 * m["move_t"],
+                                 m["print_time"] + 0.95 * m["move_t"]]
+            else:
+                left.append(seg)
+        return left
+
     def _trapq_moves(self, start, end):
         dtq = self.motion_report.dtrapqs.get("toolhead")
         if dtq is None:
@@ -2081,6 +2374,11 @@ class MotionCal:
                     t_start = th.get_last_move_time()
                     th.dwell(.1)
                     segs = []
+                    # 0.44.0 (finding 4): Klipper keeps its record of past
+                    # moves for 30 s and one angle takes up to ~40 s, so the
+                    # record is read while the angle runs, after each speed,
+                    # for every stroke made by then (not once at the end)
+                    open_segs = []
                     for si, v in enumerate(speeds):
                         self._stop_point()
                         done_n = (phase_arms.index(arm) * len(angles)
@@ -2109,23 +2407,21 @@ class MotionCal:
                             self._move(target, v)
                             t1 = th.get_last_move_time()
                             segs.append({"speed": v, "t0": t0, "t1": t1})
+                            open_segs.append(segs[-1])
                         th.dwell(.05)
+                        open_segs = self._find_cruise(open_segs)
                     th.dwell(.1)
                     for _, c in clients:
                         c.finish_measurements()
-                    t_end = th.get_last_move_time()
-                    moves = self._trapq_moves(t_start, t_end)
-                    for seg in segs:
-                        if seg.get("skipped"):
-                            continue
-                        cr = [m for m in moves if m["accel"] == 0.
-                              and m["print_time"] >= seg["t0"] - 1e-6
-                              and m["print_time"] + m["move_t"] <= seg["t1"] + 1e-6
-                              and abs(m["start_v"] - seg["speed"]) < 0.02 * seg["speed"]]
-                        if cr:
-                            m = max(cr, key=lambda m: m["move_t"])
-                            seg["cruise"] = [m["print_time"] + 0.05 * m["move_t"],
-                                             m["print_time"] + 0.95 * m["move_t"]]
+                    th.wait_moves()
+                    open_segs = self._find_cruise(open_segs)
+                    lost = sorted({s["speed"] for s in open_segs})
+                    if lost:
+                        self._msg(gcmd, "vibrations: angle %g: no steady stretch "
+                                  "at %s mm/s (the move never reached that "
+                                  "speed, or its record was gone); those speeds "
+                                  "are left out of this angle"
+                                  % (ang, ", ".join("%g" % s for s in lost)))
                     for n, c in clients:
                         # (0.42.0: off the main loop. Read on it, this
                         # held Klipper up for 0.3 to 2.1 s per direction)
@@ -2195,6 +2491,9 @@ class MotionCal:
         if p["fmax"] < p["fmin"] + 10.:
             raise gcmd.error("MotionCal: FREQ_END must be at least 10 Hz above "
                              "FREQ_START")
+        why = _sweep_too_long(p["fmin"], p["fmax"], p["hz_per_sec"])
+        if why:
+            raise gcmd.error(why)
         if mode == "sweep":
             p["sweeping_accel"] = gcmd.get_float(
                 "SWEEPING_ACCEL", d["sweeping_accel"], above=0., maxval=5000.)
@@ -2461,6 +2760,10 @@ class MotionCal:
         th.wait_moves()
         paused = eng.pause_fine() if eng is not None else []
         put_back = lambda: None
+        # 0.44.0 (finding 19): the sweep ends at its last move's acceleration
+        # (8100 mm/s^2 by default in Pulse mode); the travel to the next point
+        # of a bed map must run at the printer's own limits again
+        limits = self._save_limits()
         try:
             clients = [(n, sensors.start_client(o)) for n, o in chips]
             # for the service's live drawing of this sweep
@@ -2476,8 +2779,10 @@ class MotionCal:
             lifted, put_back = kinematics.lift_axis_limits(
                 th.get_kinematics(), summary["max_accel"])
             if lifted:
-                self._msg(gcmd, "per-axis acceleration limits lifted for the "
-                          "sweep, as Klipper's own resonance test does")
+                self._msg(gcmd, "per-axis acceleration limits lifted%s for the "
+                          "sweep, as Klipper's own resonance test does" % (
+                              " (and their scaling switched off)"
+                              if "scale_per_axis" in lifted else ""))
             start = list(th.get_position())
             limit = getattr(th, "limit_next_junction_speed", None)
             # A short dwell puts the toolhead's clock a little ahead of real
@@ -2550,6 +2855,7 @@ class MotionCal:
         finally:
             self.recording = None
             put_back()
+            self._restore_limits(limits)
             if eng is not None:
                 eng.resume_fine(paused)
         for _, c in clients:
@@ -2634,7 +2940,8 @@ class MotionCal:
                 room = min(center[i] - lim["min"], lim["max"] - center[i]) - MARGIN
                 half = min(half, room / abs(u[i]))
         if speeds_req:
-            grid = sorted(float(v) for v in speeds_req.split(","))
+            grid = sorted(speeds_req if isinstance(speeds_req, (list, tuple))
+                          else number_list(speeds_req, "SPEEDS"))
         else:
             grid = survey.default_speeds(period_mm)
         if max_speed:
@@ -2729,11 +3036,23 @@ class MotionCal:
         if self.phase.engine is None:
             raise gcmd.error("MotionCal: phase correction unavailable: %s"
                              % (self.phase.error or "disabled in config"))
+        self._check_disk(gcmd)
         self._check_memory(gcmd, ["phase"])
         from motioncal.phase import report as phase_report
         from motioncal.phase import runner as phase_runner
         from motioncal import webapi
         run_dir, meta = self._new_run(["phase_" + kind], gcmd)
+        try:
+            return self._phase_run_in(gcmd, kind, direct, run_dir, meta)
+        finally:
+            # (0.44.0, R2 5) whatever happens, the run is no longer in progress
+            self._live_runs().discard(meta["run_id"])
+            self._recount()
+
+    def _phase_run_in(self, gcmd, kind, direct, run_dir, meta):
+        from motioncal.phase import report as phase_report
+        from motioncal.phase import runner as phase_runner
+        from motioncal import webapi
         meta["warnings"] = [w for w in meta["warnings"]
                             if "[phase_correction]" not in w]
         self.web.begin("phase %s (run %s)" % (kind, meta["run_id"]))
@@ -2789,7 +3108,11 @@ class MotionCal:
                 with open(rep, "w") as f:
                     f.write(html)
                 return runs.bundle(run_dir, reports)
-            z = self.offload(write_up)
+            try:
+                z = self.offload(write_up)
+            finally:
+                self._live_runs().discard(meta["run_id"])
+                self._recount()
             self._memory_back()
             self._msg(gcmd, "Report: %s\nShare this file (all raw data): %s"
                       % (rep, z))
@@ -2936,7 +3259,7 @@ class MotionCal:
 
     help_MOTIONCAL_TUNE_DRIVER = ("Experimental: try driver chopper settings and "
                                   "measure the motor's vibration for each "
-                                  "[STEPPER= QUICK=1 CANDIDATES=toff:hstrt:hend;...]")
+                                  "[STEPPER= QUICK=1 CANDIDATES=toff:hstrt:hend/...]")
 
     def cmd_MOTIONCAL_TUNE_DRIVER(self, gcmd):
         if self._guard(gcmd):
@@ -3029,7 +3352,7 @@ class MotionCal:
         "Experimental: compare extruder driver "
         "settings (StealthChop/SpreadCycle, run current, chopper timing, "
         "interpolation) by measured vibration, WITHOUT FILAMENT [FLOWS= STAGES= "
-        "QUICK=1 CANDIDATES=toff:hstrt:hend[:tbl];... HOLD= ACCEL=] NO_FILAMENT=1 "
+        "QUICK=1 CANDIDATES=toff:hstrt:hend[:tbl]/... HOLD= ACCEL=] NO_FILAMENT=1 "
         "CONFIRM=1")
     help_MOTIONCAL_EXTRUDER_APPLY = (
         "Set extruder driver settings found by MOTIONCAL_TUNE_EXTRUDER: any of "
@@ -3146,6 +3469,11 @@ class MotionCal:
     help_MOTIONCAL_MOTOR_SURVEY = "Measure motor vibration across speeds (phase off)"
 
     def cmd_MOTIONCAL_MOTOR_SURVEY(self, gcmd):
+        # a typing slip in SPEEDS= is refused before anything moves
+        try:
+            number_list(gcmd.get("SPEEDS", None), "SPEEDS", empty_ok=True)
+        except MotionCalError as e:
+            raise gcmd.error("MotionCal: %s" % e)
         if self._guard(gcmd):
             self._execute(gcmd, ["drivers", "motors"])
 
@@ -3168,9 +3496,13 @@ class MotionCal:
                               "two latest)")
 
     def cmd_MOTIONCAL_COMPARE(self, gcmd):
+        # 0.44.0 (finding 25): refused during a print like every other
+        # command, and the report is built off Klipper's main loop
+        self._refuse_printing(gcmd)
         root = os.path.join(self.data_dir, "runs")
         ids = sorted(n for n in os.listdir(root)
-                     if os.path.exists(os.path.join(root, n, "results.json"))) \
+                     if runs.is_run_id(n) and "\n" not in n and os.path.exists(
+                         os.path.join(root, n, "results.json"))) \
             if os.path.isdir(root) else []
         after = gcmd.get("AFTER", ids[-1] if ids else None)
         before = gcmd.get("BEFORE", None)
@@ -3185,9 +3517,15 @@ class MotionCal:
         for r in (before, after):
             if not os.path.exists(os.path.join(root, r, "results.json")):
                 raise gcmd.error("MotionCal: run %s has no results" % r)
-        rep = runs.compare_runs(os.path.join(root, before),
-                                os.path.join(root, after),
-                                os.path.join(self.data_dir, "reports"))
+        try:
+            rep = self.offload(runs.compare_runs, os.path.join(root, before),
+                               os.path.join(root, after),
+                               os.path.join(self.data_dir, "reports"))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            logging.exception("MotionCal: comparison failed")
+            raise gcmd.error("MotionCal: the comparison of %s and %s failed: %s "
+                             "(a result file may be damaged; details in "
+                             "klippy.log)" % (before, after, e))
         self._msg(gcmd, "comparison %s -> %s: %s" % (before, after, rep))
 
     help_MOTIONCAL_COLLECT = ("Run every measurement in one run: drivers, "
@@ -3218,6 +3556,7 @@ class MotionCal:
         if self.phase.engine is None:
             raise gcmd.error("MotionCal: phase correction unavailable: %s"
                              % (self.phase.error or "disabled in config"))
+        self._check_disk(gcmd)
         self._check_memory(gcmd, list(tests) + ["phase"])
         first = [t for t in ("drivers", "accel", "axes") if t in tests]
         rest = ["drivers"] + [t for t in tests if t not in first]
@@ -3320,20 +3659,51 @@ class MotionCal:
     help_MOTIONCAL_ANALYZE = "Re-run the analysis of a run (RUN=<id>, default latest)"
 
     def cmd_MOTIONCAL_ANALYZE(self, gcmd):
+        # 0.44.0 (finding 25): the analysis holds the G-code lock for up to
+        # 15 minutes, so it is refused during a print
+        self._refuse_printing(gcmd)
         root = os.path.join(self.data_dir, "runs")
         run = gcmd.get("RUN", None)
-        if run and not runs.is_run_id(run):
+        if run and not (runs.is_run_id(run) and "\n" not in run):
             raise gcmd.error("MotionCal: RUN must be a run id such as "
                              "20261219-181704")
         if not run:
-            ids = sorted(os.listdir(root)) if os.path.isdir(root) else []
+            # the newest run folder; other names (a stray file) are ignored
+            ids = sorted(n for n in os.listdir(root) if runs.is_run_id(n)
+                         and "\n" not in n and os.path.exists(
+                             os.path.join(root, n, "meta.json"))) \
+                if os.path.isdir(root) else []
             if not ids:
                 raise gcmd.error("MotionCal: no runs yet")
             run = ids[-1]
         run_dir = os.path.join(root, run)
         if not os.path.exists(os.path.join(run_dir, "meta.json")):
             raise gcmd.error("MotionCal: run %s not found" % run)
-        self._analyze(gcmd, run_dir)
+        self._live_runs().add(run)
+        try:
+            self._analyze(gcmd, run_dir)
+        finally:
+            self._live_runs().discard(run)
+            self._recount()
+
+    help_MOTIONCAL_DELETE_RUN = ("Delete a run's folder, report and zip for "
+                                 "good: RUN=<run id> CONFIRM=1")
+
+    def cmd_MOTIONCAL_DELETE_RUN(self, gcmd):
+        rid = gcmd.get("RUN", None)
+        if not rid:
+            raise gcmd.error("MotionCal: name the run: MOTIONCAL_DELETE_RUN "
+                             "RUN=<run id> CONFIRM=1")
+        if not gcmd.get_int("CONFIRM", 0):
+            self._msg(gcmd, "this deletes run %s (its folder, report and zip) "
+                      "for good. Repeat with CONFIRM=1 to delete it." % rid)
+            return
+        try:
+            out = self.web.delete_run(rid)
+        except ValueError as e:
+            raise gcmd.error(str(e))
+        self._msg(gcmd, "run %s deleted (%.1f MB freed)"
+                  % (out["deleted"], out["freed_mb"]))
 
 
 def _analyze_job(run_dir, klipper_path, data_dir):
@@ -3364,6 +3734,166 @@ def _samples(client):
 
 def _safe(name):
     return name.replace(" ", "_")
+
+
+MAX_SWEEP_S = 900.      # s; Klipper's sensor client keeps at most 1000 s
+
+
+def _sweep_too_long(fmin, fmax, hz_per_sec):
+    """The refusal when a sweep would take longer than a recording can hold
+    (0.44.0: HZ_PER_SEC 0.1 made 5-135 Hz take 1300 s), else None."""
+    try:
+        secs = (float(fmax) - float(fmin)) / float(hz_per_sec)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    if secs <= MAX_SWEEP_S:
+        return None
+    return ("MotionCal: this sweep would take %.0f s (%g to %g Hz at HZ_PER_SEC "
+            "%g), and a recording can hold at most %.0f s. Raise HZ_PER_SEC to at "
+            "least %.2f or narrow the frequency range"
+            % (secs, float(fmin), float(fmax), float(hz_per_sec), MAX_SWEEP_S,
+               math.ceil((float(fmax) - float(fmin)) / MAX_SWEEP_S * 100.) / 100.))
+
+
+def _custom_shaper(st):
+    """shaper_now's entry for a shaper status without a frequency: Kalico
+    bleeding edge's "custom" (shaper_a/shaper_t) and "smoother"
+    (shaper_coeffs/shaper_smooth_time). None when it holds nothing."""
+    typ = str(st.get("shaper_type") or "")
+    if st.get("shaper_a") and st.get("shaper_t"):
+        custom = {"SHAPER_A": str(st["shaper_a"]), "SHAPER_T": str(st["shaper_t"])}
+    elif st.get("shaper_coeffs"):
+        custom = {"COEFFS": str(st["shaper_coeffs"]),
+                  "SMOOTH_TIME": "%g" % float(st.get("shaper_smooth_time") or 0.)}
+    else:
+        return None
+    return {"type": typ, "freq": None, "damping": None, "custom": custom}
+
+
+def number_list(text, option, above=0., empty_ok=False,
+                example="30,60,100"):
+    """A list of numbers typed as OPTION=a,b,c (0.44.0, finding 2): numbers
+    only, each finite and above `above`, separated by commas. Raises
+    MotionCalError with a plain sentence. None or "" gives None when
+    empty_ok."""
+    raw = "" if text is None else str(text).strip()
+    if not raw:
+        if empty_ok:
+            return None
+        raise MotionCalError("%s is empty; give numbers separated by commas, "
+                             "such as %s=%s" % (option, option, example))
+    out = []
+    for part in raw.split(","):
+        s = part.strip()
+        if not s:
+            raise MotionCalError(
+                "%s=%s has an empty entry (two commas, or a comma at the start "
+                "or end); give numbers separated by commas, such as %s=%s"
+                % (option, raw, option, example))
+        try:
+            v = float(s)
+        except ValueError:
+            raise MotionCalError("%s=%s: \"%s\" is not a number; give numbers "
+                                 "separated by commas, such as %s=%s"
+                                 % (option, raw, s, option, example))
+        if not math.isfinite(v):
+            raise MotionCalError("%s=%s: \"%s\" is not a usable number"
+                                 % (option, raw, s))
+        if above is not None and v <= above:
+            raise MotionCalError("%s=%s: every value must be above %g"
+                                 % (option, raw, above))
+        out.append(v)
+    return out
+
+
+LEGACY_DATA_DIR = "~/printer_data/config/MotionCal"
+
+
+SERVICE_LINE = ("The MotionCal service as installed serves %s only, so for this "
+                "printer the dashboard works without it: the live view and the live "
+                "drawing of a running test need it (install.sh sets the service up "
+                "for that standard folder).")
+
+
+def _choose_data_dir(printer, legacy=LEGACY_DATA_DIR, config=None):
+    """(data folder, note or None) when [motioncal] sets no data_dir
+    (0.44.0, finding 42 with the lead's decisions after R2 3 and R5 5).
+    Normally the printer's own folder beside its printer.cfg. The folder used
+    before 0.44.0 (~/printer_data/config/MotionCal) is kept for this printer
+    only when its own folder does not exist yet and the old folder really
+    holds this printer's data: more than the files the service and the
+    installer put there, and a fingerprint.json of this printer's mechanics
+    (or none). Nothing is moved. The note says where the data is and what
+    the service covers."""
+    from motioncal import migrate
+    own = os.path.expanduser(_default_data_dir(printer))
+    old = os.path.expanduser(legacy)
+    try:
+        same = os.path.realpath(own) == os.path.realpath(old)
+    except OSError:
+        same = False
+    if same:
+        return own, None
+    service = SERVICE_LINE % old
+    try:
+        if (not os.path.exists(own)
+                and not os.path.isdir(os.path.join(os.path.dirname(own),
+                                                   "MotionLab"))
+                and os.path.isdir(old)
+                and any(n not in migrate.SERVICE_ONLY for n in os.listdir(old))
+                and _same_printer(old, config)):
+            return old, (
+                "this printer keeps using the MotionCal data folder %s, where its "
+                "earlier runs are. To give it a folder of its own, copy that folder "
+                "to %s and add data_dir: %s to [motioncal] in printer.cfg. The "
+                "MotionCal service as installed serves %s only, so with a folder of "
+                "its own this printer's dashboard works without the service: the "
+                "live view and the live drawing of a running test need it "
+                "(install.sh sets the service up for that standard folder)."
+                % (old, own, own, old))
+    except OSError:
+        pass
+    return own, ("MotionCal keeps this printer's data in %s. %s" % (own, service))
+
+
+def _same_printer(folder, config):
+    """True when folder's fingerprint.json has this printer's mechanics, or
+    the folder has no fingerprint; False when they differ or this printer's
+    cannot be worked out."""
+    path = os.path.join(folder, "fingerprint.json")
+    if not os.path.exists(path):
+        return True
+    try:
+        with open(path) as f:
+            old = json.load(f)
+        fc = config.fileconfig
+        settings = {s: {o: fc.get(s, o) for o in fc.options(s)}
+                    for s in fc.sections()}
+        mine = discovery.fingerprint(discovery.discover(settings))["detail"]
+        a, b = old["detail"]["mechanics"], mine["mechanics"]
+        # the printer's shape, not its tuning: kinematics, axis travel and
+        # which steppers it has (limits may have been changed since)
+        return (a.get("kinematics") == b.get("kinematics")
+                and a.get("axes") == b.get("axes")
+                and sorted(a.get("steppers") or {}) == sorted(b.get("steppers") or {}))
+    except Exception:
+        logging.info("MotionCal: %s not compared with this printer", path,
+                     exc_info=True)
+        return False
+
+
+def _default_data_dir(printer):
+    """<folder of the running printer.cfg>/MotionCal (0.44.0, finding 42: each
+    printer on one computer keeps its own data). On a standard install that is
+    ~/printer_data/config/MotionCal, the same as before."""
+    try:
+        cfg = printer.get_start_args().get("config_file")
+        if cfg:
+            return os.path.join(os.path.dirname(os.path.abspath(
+                os.path.expanduser(cfg))), "MotionCal")
+    except Exception:
+        logging.exception("MotionCal: config folder not found")
+    return "~/printer_data/config/MotionCal"
 
 
 def load_config(config):

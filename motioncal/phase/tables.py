@@ -292,6 +292,10 @@ class ProfileStore:
                 damaged = True
                 logging.warning("motioncal: phase table %s cannot be read: %s",
                                 cur, e)
+        if not damaged and os.path.exists(self.cleared_path(stepper)):
+            # 0.44.0: the table was cleared by the user (moved aside); the
+            # previous one must not take its place by itself
+            return None
         prev = self.load(stepper, prev=True)
         if prev is None:
             if damaged:
@@ -328,6 +332,61 @@ class ProfileStore:
             os.replace(new_prev, prev)
         self._sync_dir()
         self.notes.pop(profile.stepper, None)
+
+    # -- kept off (0.44.0) -------------------------------------------------------
+    # Off and Clear are remembered per motor by a small marker file, so that a
+    # table the user switched off does not come back on at the next start.
+    def off_path(self, stepper):
+        return os.path.join(self.root, "off-%s" % stepper)
+
+    def cleared_path(self, stepper):
+        return os.path.join(self.root, "phase-%s.cleared.json" % stepper)
+
+    def is_off(self, stepper):
+        return os.path.exists(self.off_path(stepper))
+
+    def mark_off(self, stepper, why="off"):
+        """Write the marker (raises OSError when it cannot be written)."""
+        os.makedirs(self.root, exist_ok=True)
+        p = self.off_path(stepper)
+        with open(p + ".tmp", "w") as f:
+            f.write("%s: phase correction %s by the user; it stays off after a "
+                    "restart until ON or a new calibration\n" % (stepper, why))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(p + ".tmp", p)
+        self._sync_dir()
+
+    def clear_off(self, stepper):
+        """Remove the marker; True when there was one."""
+        p = self.off_path(stepper)
+        if not os.path.exists(p):
+            return False
+        os.remove(p)
+        self._sync_dir()
+        return True
+
+    def move_aside(self, stepper):
+        """ACTION=CLEAR: the table file is renamed to .cleared.json (not
+        deleted), so that nothing loads it at the next start. Returns the new
+        path, or None when there was no table file."""
+        cur = self.path(stepper)
+        if not os.path.exists(cur):
+            return None
+        dest = self.cleared_path(stepper)
+        if os.path.exists(dest):
+            # an earlier cleared table is kept under its own name (R1)
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(os.path.getmtime(dest)))
+            older = os.path.join(self.root, "phase-%s.cleared-%s.json" % (stepper, stamp))
+            n = 1
+            while os.path.exists(older):
+                older = os.path.join(self.root, "phase-%s.cleared-%s-%d.json"
+                                     % (stepper, stamp, n))
+                n += 1
+            os.replace(dest, older)
+        os.replace(cur, dest)
+        self._sync_dir()
+        return dest
 
     def restore_previous(self, stepper):
         """Swap current and previous. The current file is replaced in one

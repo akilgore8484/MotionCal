@@ -265,7 +265,7 @@ class TwoSensorsOnStockKlipper(unittest.TestCase):
             self.assertEqual((p["shaper"], p["freq"]), (own["shaper"], own["freq"]))
         labels = sum(([o["label"]] + o["also"] for o in b["options"]), [])
         self.assertFalse(any(x.startswith("Lowest vibration (") for x in labels), labels)
-        self.assertTrue(any(re.match(r"Klipper's own pick from (adxl345|beacon)", x) for x in labels), labels)
+        self.assertTrue(any(re.match(r"Best by Klipper's figure from (adxl345|beacon)", x) for x in labels), labels)
 
     def test_fewer_than_two_sensors_give_nothing(self):
         kf = td.kfit()
@@ -540,7 +540,7 @@ class TwoSensorsOnKalico(unittest.TestCase):
             texts += [o["label"], o["why"] or ""] + o["also"]
         for t in texts:
             self.assertIsNone(tk.WORDS.search(t), t)
-        self.assertTrue(any(re.match(r"Kalico's own pick from ", t) for t in texts))
+        self.assertTrue(any(re.match(r"Best by Kalico's figure from ", t) for t in texts))
         for r in b["options"]:
             self.assertEqual(len(r["figs"]), 2)
 

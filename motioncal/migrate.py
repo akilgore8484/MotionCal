@@ -9,6 +9,10 @@ import os
 
 OLD = "MotionLab"
 NEW = "MotionCal"
+# files the service (service_port.json) and install.sh (install.json) may put
+# into a new MotionCal folder before Klipper starts with it
+SERVICE_ONLY = ("service_port.json", "service_port.json.tmp", "install.json",
+                "install.json.tmp")
 
 
 def data_dir(new_dir, explicit=False):
@@ -18,7 +22,7 @@ def data_dir(new_dir, explicit=False):
     printer.cfg is left exactly as configured. Returns a sentence when
     something was moved, else None."""
     try:
-        if explicit or os.path.exists(new_dir):
+        if explicit:
             return None
         parent, name = os.path.split(new_dir.rstrip("/"))
         if name != NEW:
@@ -26,6 +30,18 @@ def data_dir(new_dir, explicit=False):
         old = os.path.join(parent, OLD)
         if not os.path.isdir(old) or os.path.islink(old):
             return None
+        if os.path.exists(new_dir):
+            # 0.44.0: a folder the MotionCal service or the installer made
+            # first, holding only their own small files, does not stop the
+            # take-over; those files move into the folder being taken over
+            if os.path.islink(new_dir) or not os.path.isdir(new_dir):
+                return None
+            have = os.listdir(new_dir)
+            if any(n not in SERVICE_ONLY for n in have):
+                return None
+            for n in have:
+                os.replace(os.path.join(new_dir, n), os.path.join(old, n))
+            os.rmdir(new_dir)
         os.rename(old, new_dir)
         n = report_names(os.path.join(new_dir, "reports"))
         note = ("the data of %s (run history, phase tables, settings) is now "

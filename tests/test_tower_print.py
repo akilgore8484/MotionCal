@@ -1638,8 +1638,12 @@ class OverHTTP(unittest.TestCase):
         cls.httpd.shutdown()
         cls.httpd.server_close()
 
-    def ask(self, method, path, body=None, **headers):
+    def ask(self, method, path, body=None, token=True, **headers):
         import http.client
+        if token:
+            # 0.44.0: the key the dashboard reads from service_port.json
+            with open(os.path.join(self.data, "service_port.json")) as f:
+                headers["X-MotionCal-Token"] = json.load(f)["token"]
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         c.request(method, path, body=body, headers=headers)
         r = c.getresponse()
@@ -1651,10 +1655,13 @@ class OverHTTP(unittest.TestCase):
         return "127.0.0.1:%d" % self.port
 
     def test_other_endpoints_are_as_before(self):
+        # 0.44.0: no "*" any more; a page of another site gets no ACAO header
         status, h, _ = self.ask("GET", "/api/health", Origin="http://evil.example")
-        self.assertEqual((status, h["access-control-allow-origin"]), (200, "*"))
+        self.assertEqual(status, 200)
+        self.assertNotIn("access-control-allow-origin", h)
         status, h, _ = self.ask("OPTIONS", "/api/live/start", Origin="http://evil.example")
-        self.assertEqual((status, h["access-control-allow-origin"]), (204, "*"))
+        self.assertEqual(status, 204)
+        self.assertNotIn("access-control-allow-origin", h)
         status, h, _ = self.ask("POST", "/api/live/stop", body="{}",
                                 **{"Content-Type": "text/plain"})
         self.assertEqual(status, 200)
@@ -1675,6 +1682,17 @@ class OverHTTP(unittest.TestCase):
         status, h, _ = self.ask("GET", "/api/tower/plan")
         self.assertEqual(status, 200)
         self.assertNotIn("access-control-allow-origin", h)
+
+    def test_without_the_key_it_is_refused(self):
+        """0.44.0: every tower request and every POST needs the key."""
+        origin = "http://127.0.0.1:8080"
+        for method, path in (("GET", "/api/tower/plan"), ("POST", "/api/tower/forget"),
+                             ("POST", "/api/live/stop")):
+            status, _h, data = self.ask(method, path, body="{}" if method == "POST" else None,
+                                        token=False, Origin=origin, Host=self.host(),
+                                        **{"Content-Type": "application/json"})
+            self.assertEqual(status, 403, (method, path))
+            self.assertEqual(json.loads(data).get("token"), "bad")
 
     def test_a_page_of_another_site_may_not(self):
         evil = "http://evil.example"

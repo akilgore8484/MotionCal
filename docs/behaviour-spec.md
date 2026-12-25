@@ -226,8 +226,10 @@ import of Klipper CSV files.
   - The analysis range follows the tested range, not a fixed 200 Hz.
   - The shaper search goes up to the end of the swept range when that is above
     150 Hz. It warns when the best shaper is at the top frequency tried.
-  - Damping ratio comes from the −50 % width of the main peak (Shake&Tune uses
-    70 %). The width stops where the spectrum rises again by ≥ 10 % of the
+  - Damping ratio comes from the width of the main peak where the power
+    spectrum has fallen to 50 % of the peak (half power; on an amplitude
+    scale that is 70.7 %). Shake&Tune's level was noted here as "70 %"
+    without saying of what; that comparison is not verified. The width stops where the spectrum rises again by ≥ 10 % of the
     main peak. A longer window is used when the sweep rate is known and slow
     enough.
   - A shaper whose formula is invalid at the estimated damping
@@ -244,7 +246,7 @@ import of Klipper CSV files.
     but the spectrum's own line width is taken out before the width becomes
     a damping ratio. MotionCal measures that line by giving the installed
     spectrum code a pure tone; it does not use a longer window (the list
-    above) and it does not use the 70 % level. A peak narrower than the line
+    above) and it does not use the level noted above as Shake&Tune's. A peak narrower than the line
     keeps the plain value and is reported as too narrow to measure well.
   - "Left at main peak": for every row, the share of the main resonance the
     shaper leaves, from the shaper as the installed firmware defines it and

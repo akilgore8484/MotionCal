@@ -218,8 +218,17 @@ def judge(raw):
            "homing was not repeated, so how well it repeats is not known")
     cause, nxt = [], []
     if verdict == "none":
-        headline = ("Nothing lost: the toolhead was where Klipper thought it "
-                    "was (%s; %s)." % (sizes, how))
+        # 0.44.0 (E.md 6): name the repeat the verdict was judged against
+        # when it is an earlier check's, larger than this check's own
+        judged = max((axes[a]["repeat"] or 0.) for a in "xy")
+        if judged > (rep or 0.) + 1e-9 and judged > tol:
+            headline = ("Nothing larger than %.2f mm could be seen: homing has "
+                        "varied by up to %.2f mm in the last checks, and the "
+                        "toolhead was within that of where Klipper thought it "
+                        "was (%s; %s this time)." % (judged, judged, sizes, how))
+        else:
+            headline = ("Nothing lost: the toolhead was where Klipper thought it "
+                        "was (%s; %s)." % (sizes, how))
         nxt.append("If the print still shows a shifted layer, the motors and "
                    "belts did not lose their place since the printer was last "
                    "homed: look at whether the part came loose from the bed, "
@@ -386,8 +395,16 @@ def _file_left(ml):
                 "print file. During a print the check runs only from the end "
                 "G-code")
     try:
-        path = vsd.file_path()
-        pos, size = int(vsd.file_position), int(vsd.file_size)
+        # 0.44.0: Kalico's bleeding edge keeps the print file's path and
+        # position in the virtual SD card's G-code provider
+        src = vsd
+        get = getattr(vsd, "get_gcode_provider", None)
+        if get is not None:
+            prov = get()
+            if prov is not None and hasattr(prov, "file_path"):
+                src = prov
+        path = src.file_path()
+        pos, size = int(src.file_position), int(src.file_size)
     except Exception:
         path = None
     if not path:
@@ -683,17 +700,27 @@ def command(ml, gcmd):
     it runs without CONFIRM, leaves Z lifted, and never raises an error
     while the print is active."""
     in_print = _flag(gcmd, "IN_PRINT")
-    state = print_state(ml)
+    try:
+        state = print_state(ml)
+    except Exception:
+        if not in_print:
+            raise
+        logging.exception("MotionCal: print state not read")
+        state = "idle"
+    if state == "idle" and in_print:
+        # 0.44.0 (finding 16): IN_PRINT=1 stands in an end macro, which may
+        # run with no print active (by hand, after a cancel). The line must
+        # never stop the macro: every refusal is a message.
+        try:
+            _idle(ml, gcmd)
+        except Exception as e:
+            if ml.printer.is_shutdown():
+                raise
+            ml._msg(gcmd, "lost-steps check not made: %s. The rest of the "
+                    "macro goes on." % str(e).replace("MotionCal: ", ""))
+        return
     if state == "idle":
-        ml._need_info(gcmd)
-        _options(gcmd)
-        why = _cannot(ml)
-        if why:
-            raise gcmd.error("MotionCal: " + why)
-        if ml.web.task is not None:
-            raise gcmd.error("MotionCal: refused while %s is running" % ml.web.task)
-        if ml._guard(gcmd):
-            ml._execute(gcmd, ["drivers", TEST])
+        _idle(ml, gcmd)
         return
     # A print is active. From here nothing may raise: an error in a line of
     # the print file ends the print.
@@ -722,6 +749,19 @@ def command(ml, gcmd):
         ml._msg(gcmd, "lost-steps check not made: %s. %s" % (
             str(e).replace("MotionCal: ", ""), NOT_HOMED_AFTER if lost else
             "The rest of the end G-code goes on."))
+
+
+def _idle(ml, gcmd):
+    """No print active: like every test that moves (homed, CONFIRM=1)."""
+    ml._need_info(gcmd)
+    _options(gcmd)
+    why = _cannot(ml)
+    if why:
+        raise gcmd.error("MotionCal: " + why)
+    if ml.web.task is not None:
+        raise gcmd.error("MotionCal: refused while %s is running" % ml.web.task)
+    if ml._guard(gcmd):
+        ml._execute(gcmd, ["drivers", TEST])
 
 
 # Klipper and Kalico switch every motor off when a home fails, so the printer

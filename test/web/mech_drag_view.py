@@ -176,8 +176,9 @@ async def half(pg):
     check("half: Y is marked as having no map, with the reason", "(no map)" in t and "no StallGuard" in t, t)
     opts = await pg.evaluate("[...document.querySelectorAll('#dragAxis option')].map(o => o.textContent)")
     check("half: only X is offered in the dialog", opts == ["X only"], opts)
-    check("half: X is read in SpreadCycle (StallGuard2), so there is no line about more current",
-          (await pg.inner_text("#dragSg4")).strip() == "")
+    sg = (await pg.inner_text("#dragSg4")).strip()
+    check("half: X is read in SpreadCycle (StallGuard2), so there is no line about more current (0.44.0: the default's reason only)",
+          sg == "" or (sg.startswith("Default: ") and "steadier with more current" not in sg), sg)
     await shot(pg, "#confirm", "half_dialog.png")
     await pg.click("#cfYes")
     await pg.wait_for_timeout(800)
@@ -282,23 +283,34 @@ async def normal(pg):
     check("dialog: axis X and Y / X / Y, speed empty with the printer's default shown, 3 passes",
           vals == {"axis": ["XY:X and Y", "X:X only", "Y:Y only"], "pick": "XY", "speed": "", "hint": "100", "passes": "3"}, vals)
     cuts = await pg.evaluate("[[...document.querySelectorAll('#dragCut option')].map(o => o.value + ':' + o.textContent), document.getElementById('dragCut').value]")
-    check("dialog: 'Motor current during the test' offers no reduction, 10, 25 (the default, chosen), 40 and 50 % less",
-          cuts == [["0:no reduction", "10:10 % less", "25:25 % less (default)", "40:40 % less", "50:50 % less"], "25"]
-          and "Motor current during the test" in d, cuts)
+    # 0.44.0 (finding 44): the default follows the drivers (mech_info.drag.cut_defaults): no reduction for these TMC2209
+    # motors read in StealthChop, 25 % less from a plugin that does not say
+    dflt = await pg.evaluate("dragCutDef(mechInfo.drag,'XY')")
+    labels = ["%d:%s%s" % (c, "%d %% less" % c if c else "no reduction", " (default here)" if c == dflt else "") for c in (0, 10, 25, 40, 50)]
+    check("dialog: 'Motor current during the test' offers no reduction, 10, 25, 40 and 50 % less, the default for these drivers chosen",
+          cuts == [labels, str(dflt)] and "Motor current during the test" in d, (cuts, dflt))
     cur = await pg.evaluate("[...document.querySelectorAll('#cfExtra [data-drag-cur]')].map(e => e.textContent)")
-    check("dialog: the table shows each motor's current for the choice (0.80 A, about 0.60 A while it measures)",
-          len(cur) == 4 and all(c == "run current 0.80 A, about 0.60 A while it measures, then back" for c in cur), cur)
+    want_cur = "run current 0.80 A, not changed" if dflt == 0 else "run current 0.80 A, about 0.60 A while it measures, then back"
+    check("dialog: the table shows each motor's current for the default choice (%s)" % want_cur,
+          len(cur) == 4 and all(c == want_cur for c in cur), cur)
+    why = await pg.evaluate("dragCutWhy(mechInfo.drag,'XY')")
     await pg.select_option("#dragCut", "50")
     await pg.wait_for_timeout(120)
     cur = await pg.evaluate("[...document.querySelectorAll('#cfExtra [data-drag-cur]')].map(e => e.textContent)")
     check("dialog: another choice changes the currents shown (about 0.40 A)", all("about 0.40 A" in c for c in cur), cur)
     sg4 = await pg.inner_text("#dragSg4")
-    check("dialog: these motors are read through StallGuard4, so one line says more current reads steadier there",
-          sg4.startswith("stepper_x and stepper_y are read in StealthChop (StallGuard4).") and "steadier with more current" in sg4
-          and "“no reduction” is worth comparing" in sg4 and "chosen now" not in sg4, sg4)
+    if why:
+        check("dialog: the line under the fields gives the default's reason and names another choice",
+              sg4.startswith("Default: " + why) and "You chose 50 % less instead" in sg4, sg4)
+    else:
+        check("dialog: these motors are read through StallGuard4, so one line says more current reads steadier there",
+              sg4.startswith("stepper_x and stepper_y are read in StealthChop (StallGuard4).") and "steadier with more current" in sg4
+              and "“no reduction” is worth comparing" in sg4 and "chosen now" not in sg4, sg4)
     await pg.select_option("#dragCut", "0")
     await pg.wait_for_timeout(120)
-    check("dialog: with no reduction chosen the line says so", "That is what is chosen now." in await pg.inner_text("#dragSg4"))
+    sg4 = await pg.inner_text("#dragSg4")
+    check("dialog: with no reduction chosen the line says so",
+          ("You chose" not in sg4 and sg4.startswith("Default: ")) if (why and dflt == 0) else ("That is what is chosen now." in sg4 or "You chose no reduction" in sg4), sg4)
     cur = await pg.evaluate("[...document.querySelectorAll('#cfExtra [data-drag-cur]')].map(e => e.textContent)")
     check("dialog: no reduction says the current is not changed", all(c == "run current 0.80 A, not changed" for c in cur), cur)
     await pg.select_option("#dragCut", "25")
@@ -308,7 +320,7 @@ async def normal(pg):
                       ("md_cut", "AN-002"), ("md_cut", "rule of thumb"), ("md_cut", "stall the motor"),
                       ("md_cut", "For drivers read in SpreadCycle (StallGuard2"),
                       ("md_cut", "the reading gets steadier with more current"), ("md_cut", "no reduction is worth comparing"),
-                      ("md_cut", "25 % less is the default"), ("md_passes", "first look")):
+                      ("md_cut", "The default depends on the drivers"), ("md_passes", "first look")):
         if await pg.locator('#cfExtra .fhelp[data-fhelp="%s"]' % key).count():
             await pg.click('#cfExtra [data-fh="%s"]' % key)         # (closes it: asked again for the next word)
         btn = pg.locator('#cfExtra [data-fh="%s"]' % key)

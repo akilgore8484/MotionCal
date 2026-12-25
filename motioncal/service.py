@@ -24,10 +24,13 @@ This file may be distributed under the terms of the GNU GPLv3 license.
 import argparse
 import collections
 import errno
+import hmac
 import json
 import logging
 import math
 import os
+import re
+import secrets
 import socket
 import threading
 import time
@@ -55,6 +58,37 @@ DEFAULT_PORT = 7150              # 7140 is Wobblescope's
 PORT_TRIES = 10                  # busy port: try the next ones
 PORT_FILE = rundata.PORT_FILE     # tells the dashboard which port
 INFO_FILE = "service.json"       # written by the Klipper part at start
+# 0.44.0 (0.43.1 review, findings 46-50): a key made at every start and
+# written into the port file, which the dashboard reads through Moonraker
+# (behind Moonraker's own access rules). Every request that changes
+# something, and every request of the print-file endpoints, must carry it.
+TOKEN_HEADER = "X-MotionCal-Token"
+MAX_BODY = 1000000
+IDLE_TIMEOUT = 30                # seconds a connection may stay silent
+BAD_TOKEN = {"error": "MotionCal service: this request needs the dashboard's "
+                      "key; reload the page", "token": "bad"}
+
+
+def _chips(body):
+    """The "chips" list of a request body (0.44.0: anything else is a bad
+    request, not an error inside the service)."""
+    ch = body.get("chips", [])
+    if not isinstance(ch, list):
+        raise ValueError("chips must be a list of sensor names")
+    return ch
+
+
+def same_host(origin, host):
+    """The Origin when its host name is the host name of the request's Host
+    header (any port), else None."""
+    if not origin or not host:
+        return None
+    try:
+        o = urlparse(origin).hostname
+        h = urlparse("//" + host).hostname
+    except ValueError:
+        return None
+    return origin if o and h and o.lower() == h.lower() else None
 
 
 # ----------------------------------------------------------- Klipper socket
@@ -103,7 +137,9 @@ class KlippyConnection:
         if not ev.wait(timeout):
             self.waiting.pop(rid, None)
             raise TimeoutError("%s: no answer from Klipper" % method)
-        res = self.waiting.pop(rid)[1]
+        res = self.waiting.pop(rid, [None, None])[1]
+        if res is None:
+            raise ConnectionError("%s: Klipper closed the connection" % method)
         if "error" in res:
             err = res["error"]
             raise RuntimeError(err.get("message", str(err))
@@ -139,6 +175,11 @@ class KlippyConnection:
             self.closed.set()
             for ev, _ in list(self.waiting.values()):
                 ev.set()
+            # 0.44.0: the socket goes with the reader (finding 46)
+            try:
+                self.sock.close()
+            except OSError:
+                pass
 
 
 # ----------------------------------------------------------- sensor stream
@@ -162,9 +203,15 @@ class Stream:
     def start(self):
         np.ndarray              # load NumPy before the first samples come
         self.conn.connect()
-        self.conn.request("motioncal/stream", {
-            "chips": ",".join(self.chips),
-            "response_template": {"key": "motioncal_stream"}})
+        try:
+            self.conn.request("motioncal/stream", {
+                "chips": ",".join(self.chips),
+                "response_template": {"key": "motioncal_stream"}})
+        except BaseException:
+            # 0.44.0: a refused start must not leave the connection to
+            # Klipper open (finding 46)
+            self.conn.close()
+            raise
 
     def stop(self):
         self.conn.close()
@@ -363,11 +410,18 @@ class LiveView:
             self.stop_locked()
 
     def reset_peak(self):
-        self.peak = {}
+        with self.lock:
+            self.peak = {}
 
     def snapshot(self, axis="total", average="balanced", fmax=200.0):
         """Everything the page draws: per chip the spectrum, the peak hold,
-        the rate and the spectrogram columns (last 60 s, 4 per second)."""
+        the rate and the spectrogram columns (last 60 s, 4 per second).
+        0.44.0: one at a time; two open pages share the peak hold and the
+        spectrogram columns."""
+        with self.lock:
+            return self._snapshot(axis, average, fmax)
+
+    def _snapshot(self, axis, average, fmax):
         self.last_ask = time.time()
         st = self.stream
         if st is None or not st.alive:
@@ -530,6 +584,10 @@ class Service:
         self.lock = threading.Lock()
         self.trend_cache = trends.TrendCache()
         self.started = time.time()
+        self.token = secrets.token_hex(16)
+
+    def token_ok(self, given):
+        return bool(given) and hmac.compare_digest(str(given), self.token)
 
     # -- what the Klipper part tells us at its start
     def read_info(self):
@@ -560,10 +618,14 @@ class Service:
                 conn = KlippyConnection(self.socket_path(), self._on_status,
                                         name="motioncal-status")
                 conn.connect()
-                res = conn.request("objects/subscribe", {
-                    "objects": {"motioncal": ["busy", "task", "stage",
-                                              "progress", "recording"]},
-                    "response_template": {"key": "motioncal_status"}})
+                try:
+                    res = conn.request("objects/subscribe", {
+                        "objects": {"motioncal": ["busy", "task", "stage",
+                                                  "progress", "recording"]},
+                        "response_template": {"key": "motioncal_status"}})
+                except BaseException:
+                    conn.close()            # 0.44.0 (finding 46)
+                    raise
                 st = ((res or {}).get("status") or {}).get("motioncal") or {}
                 self._apply_status(st)
                 self.status_conn = conn
@@ -624,7 +686,7 @@ class Service:
         if path == "/api/progress":
             return self.progress.snapshot()
         if path == "/api/live/start" and method == "POST":
-            chips = [c for c in body.get("chips", []) if isinstance(c, str)][:4]
+            chips = [c for c in _chips(body) if isinstance(c, str)][:4]
             if not chips:
                 raise ValueError("no sensor chosen")
             self.live.start(chips)
@@ -640,14 +702,21 @@ class Service:
             axis = q("axis", "total")
             if axis not in ("x", "y", "z", "total"):
                 raise ValueError("axis must be x, y, z or total")
+            try:
+                fmax = float(q("fmax", "200"))
+            except ValueError:
+                fmax = float("nan")
+            if not fmax > 0.:
+                raise ValueError("fmax must be a number above 0")
             return rundata.plain(self.live.snapshot(
-                axis, q("average", "balanced"), min(float(q("fmax", "200")), 1500.0)))
+                axis, q("average", "balanced"), min(fmax, 1500.0)))
         if path == "/api/pluck/start" and method == "POST":
-            chips = [c for c in body.get("chips", []) if isinstance(c, str)][:2]
+            chips = [c for c in _chips(body) if isinstance(c, str)][:2]
             if not chips:
                 raise ValueError("no sensor chosen")
             if self.pluck_stream is not None:
                 self.pluck_stream.stop()
+                self.pluck_stream = None
             st = Stream(self.socket_path(), chips, keep=8.0)
             st.start()
             self.pluck_stream = st
@@ -669,6 +738,8 @@ class Service:
 
         class Handler(BaseHTTPRequestHandler):
             server_version = "MotionCal/" + __version__
+            # 0.44.0: a silent connection is dropped (finding 50)
+            timeout = IDLE_TIMEOUT
 
             def log_message(self, fmt, *args):
                 logging.debug("motioncal service: " + fmt, *args)
@@ -678,22 +749,19 @@ class Service:
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self._cors()
-                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.send_header("Access-Control-Allow-Headers",
+                                 "Content-Type, " + TOKEN_HEADER)
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
 
             def _cors(self):
-                """Which pages may read the answer. The read-only endpoints: any
-                (as before). /api/tower/ writes a print file, so only a page
-                from this same machine, the dashboard (tower_print.py)."""
-                if not urlparse(self.path).path.startswith("/api/tower/"):
-                    self.send_header("Access-Control-Allow-Origin", "*")
-                    return
-                from . import tower_print
-                origin = tower_print.allowed_origin(self.headers.get("Origin"),
-                                                    self.headers.get("Host"))
+                """Which pages may read the answer: 0.44.0, only a page served
+                from this same machine (the Origin's host name is the one the
+                request was sent to), on every endpoint (finding 49)."""
+                origin = same_host(self.headers.get("Origin"),
+                                   self.headers.get("Host"))
                 if origin:
                     self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
@@ -702,12 +770,24 @@ class Service:
                 self.send_response(204)
                 self._cors()
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.send_header("Access-Control-Allow-Headers",
+                                 "Content-Type, " + TOKEN_HEADER)
+                # every page request carries the key, so each is asked
+                # about first: let the browser keep the answer 10 minutes
+                self.send_header("Access-Control-Max-Age", "600")
+                self.send_header("Content-Length", "0")
                 self.end_headers()
 
             def _do(self, method):
                 u = urlparse(self.path)
                 body = {}
+                # 0.44.0: the key on every POST and on the print-file
+                # endpoints (findings 47, 49)
+                if (method == "POST" or u.path.startswith("/api/tower/")) \
+                        and not svc.token_ok(self.headers.get(TOKEN_HEADER)):
+                    if method == "POST":
+                        self.close_connection = True    # the body is not read
+                    return self._send(403, BAD_TOKEN)
                 if u.path.startswith("/api/tower/"):
                     # the shaper tower's endpoints write a print file: JSON only
                     # (a browser then asks first), and no page of another site
@@ -721,13 +801,24 @@ class Service:
                         return self._send(415, {"error": "send JSON "
                                                 "(Content-Type: application/json)"})
                 if method == "POST":
-                    n = int(self.headers.get("Content-Length") or 0)
-                    if n > 1_000_000:
+                    # 0.44.0: a length that is no whole number, negative or
+                    # too large is refused before anything is read (finding 48)
+                    raw = str(self.headers.get("Content-Length") or "0")
+                    if not re.fullmatch(r"\d{1,7}", raw):
+                        self.close_connection = True
+                        if re.fullmatch(r"-?\d+", raw):   # negative or too long
+                            return self._send(413, {"error": "request too large"})
+                        return self._send(400, {"error": "bad Content-Length"})
+                    n = int(raw)
+                    if n < 0 or n > MAX_BODY:
+                        self.close_connection = True
                         return self._send(413, {"error": "request too large"})
                     try:
                         body = json.loads(self.rfile.read(n) or b"{}")
                     except ValueError:
                         return self._send(400, {"error": "bad JSON"})
+                    if not isinstance(body, dict):
+                        return self._send(400, {"error": "send a JSON object"})
                 try:
                     self._send(200, svc.handle(method, u.path, parse_qs(u.query), body))
                 except KeyError as e:
@@ -770,7 +861,8 @@ class Service:
             tmp = path + ".tmp"
             with open(tmp, "w") as f:
                 json.dump({"port": self.port, "version": __version__,
-                           "pid": os.getpid(), "started": time.time()}, f)
+                           "pid": os.getpid(), "started": time.time(),
+                           "token": self.token}, f)
             os.replace(tmp, path)
         except OSError:
             logging.exception("motioncal service: writing %s failed", path)

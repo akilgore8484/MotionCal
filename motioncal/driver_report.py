@@ -834,12 +834,18 @@ def cmd_set(ml, gcmd):
     if at_off and not (save or queue):
         raise gcmd.error("MotionCal: AUTOTUNE_OFF=1 needs SAVE=1 or QUEUE=1 "
                          "(Klipper has to restart without autotune)")
-    plans, tuned = {}, {}
+    plans, tuned, off = {}, {}, []
     try:
         if not names:
             raise ValueError("give STEPPER=")
         for name in names:
             d = gather(ml, name)
+            if not ml.has_enable_pin(name) and (d.get("fields") or {}).get(
+                    "toff", 1) == 0:
+                # 0.44.0 (K7): switched off (Klipper switches this driver with
+                # toff), so its settings cannot be judged now
+                off.append(name)
+                continue
             if hyst and not drivercalc.hysteresis_formula(d.get("type")):
                 raise ValueError(
                     "HYSTERESIS=1 is for TMC2660 drivers only: Trinamic gives "
@@ -870,9 +876,16 @@ def cmd_set(ml, gcmd):
                                  "it to printer.cfg" % ", ".join(clash))
     except ValueError as e:
         raise gcmd.error("MotionCal: %s; nothing changed" % e)
+    for name in off:
+        ml._msg(gcmd, "%s: its driver is switched off right now (toff reads 0; it "
+                "has no enable pin of its own), so MotionCal cannot judge it and "
+                "changed nothing there. Switch the motors on (home the printer) "
+                "and try again" % name)
     if not tuned:
-        ml._msg(gcmd, "%s: already as MotionCal would set %s; nothing changed"
-                % (" and ".join(names), "it" if len(names) == 1 else "them"))
+        rest = [n for n in names if n not in off]
+        if rest:
+            ml._msg(gcmd, "%s: already as MotionCal would set %s; nothing changed"
+                    % (" and ".join(rest), "it" if len(rest) == 1 else "them"))
         return
     title = "; ".join(set_title(n, tuned[n], False) for n in tuned)
     notes = ["TMC autotune switched off for %s" % n for n in tuned if plans[n][2]]
@@ -892,20 +905,26 @@ def cmd_set(ml, gcmd):
                                                           save or queue)
             now[section] = {"driver_" + f: live.get(f) for f in tuned[name]}
     except ValueError as e:
+        # 0.44.0: the motors set before the one that failed go back too
+        put_back = getattr(ml, "_driver_put_back", None)
+        for done, b in before.items():
+            if put_back is not None:
+                put_back(done, b, list(tuned[done]))
         raise fail("%s." % (str(e)[:1].upper() + str(e)[1:]))
     ml._msg(gcmd, "%s now (read back from the driver)" % title)
+    for name in tuned:
+        if "toff" in tuned[name] and not ml.has_enable_pin(name):
+            # (K7) toff is this driver's on/off switch: not written now
+            ml._msg(gcmd, "%s: toff %d is saved only and applies after the "
+                    "restart (Klipper switches this driver with toff, so it "
+                    "is not changed while running)" % (name, tuned[name]["toff"]))
     if save or queue:
         items = cfgsave.pending_load(ml.data_dir)
         for name in tuned:
             key = "driver:" + name
-            old = [i for i in items if i.get("key") == key]
             b = dict(before[name])
-            if old:
-                # what was there before the first change of this session
-                b.update({k: v for k, v in (old[0].get("before") or {}).items()
-                          if v is not None})
-                items = [i for i in items if i.get("key") != key]
-                cfgsave.pending_store(ml.data_dir, items)
+            # 0.44.0 (finding 26): pending_add merges this into a waiting item
+            # of the same motor (both changes kept, the oldest "before" wins)
             cfgsave.pending_add(ml.data_dir, {
                 "key": key, "kind": "driver", "stepper": name,
                 "tuned": tuned[name], "autotune_off": plans[name][2],

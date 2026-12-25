@@ -377,6 +377,26 @@ in the update list. Then delete the old folder:
 rm -r ~/MotionCal-zip
 ```
 
+## Two printers on one computer
+
+Each printer keeps its MotionCal data beside its own printer.cfg (for
+example `~/printer_2_data/config/MotionCal`); there is nothing to set. A
+printer that already used `~/printer_data/config/MotionCal` with its own
+data keeps using that folder, and MotionCal says once in the console how to
+give it its own (`data_dir:` in `[motioncal]`).
+
+The installer and the MotionCal service set up the first printer
+(`~/printer_data`). For a second printer the dashboard works without the
+service; live view and the drawing of running tests need it. To point the
+service at the second printer instead, edit
+`/etc/systemd/system/motioncal.service` so that it says
+`--data ~/printer_2_data/config/MotionCal` (written out in full, with your
+home folder), then run:
+
+```
+sudo systemctl daemon-reload && sudo systemctl restart motioncal
+```
+
 ## Uninstalling
 
 SSH window:

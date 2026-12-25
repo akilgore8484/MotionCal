@@ -7,7 +7,9 @@ class AutotuneTMC:
     def __init__(self, config):
         self.printer = config.get_printer()
         self.name = config.get_name().split(None, 1)[1]
-        config.get("motor", None)
+        # required, as klipper_tmc_autotune itself does (0.44.0: a leftover
+        # section without it must stop the test printer as it stops a real one)
+        config.get("motor")
         config.get("tuning_goal", None)
         self.printer.register_event_handler("klippy:connect", self._connect)
 

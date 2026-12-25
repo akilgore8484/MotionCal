@@ -75,7 +75,9 @@ class WebAPITest(unittest.TestCase):
             # 0.40.1
             "tower_info", "extruder_info",
             # 0.43.0: the skew and size square's start and end lines
-            "square_lines")})
+            "square_lines",
+            # 0.44.0: deleting a run (finding 43)
+            "delete_run")})
 
     def test_run_whitelist(self):
         res = self.call("run", {"command": "test_shaper", "args": {"AXIS": "X"}})

@@ -7,6 +7,7 @@ from . import spectrum
 
 GRAVITY = 9806.65
 AXIS_NAMES = ("x", "y", "z")
+SEEN_LO, SEEN_HI = 0.6, 1.6   # a move counts as clearly seen in this gain range
 
 
 def sample_rate_stats(t):
@@ -285,30 +286,68 @@ def motion(t, xyz, moves, current_map=None):
         i = int(np.argmax(np.abs(gains[:, j])))
         found[name] = {"axis": AXIS_NAMES[i], "sign": 1 if gains[i, j] > 0 else -1,
                        "gain": float(gains[i, j])}
+    seen = {a: bool(SEEN_LO < abs(found[a]["gain"]) < SEEN_HI)
+            for a in ("x", "y")}
     ok = (found["x"]["axis"] == "x" and found["x"]["sign"] > 0 and
           found["y"]["axis"] == "y" and found["y"]["sign"] > 0 and
-          all(0.6 < abs(found[a]["gain"]) < 1.6 for a in ("x", "y")))
-    out = {"gains": gains.tolist(), "found": found, "ok": bool(ok)}
-    if not ok and current_map:
-        out["suggested_axes_map"] = suggest_map(current_map, found)
+          all(seen.values()))
+    out = {"gains": gains.tolist(), "found": found, "ok": bool(ok),
+           "seen": seen}
+    if ok:
+        return out
+    # 0.44.0 (0.43.1 review, finding 20): a map is suggested only when both
+    # moves are clearly seen, on two different chip axes. A move the sensor
+    # does not feel (a bed-moving printer, a sensor on the bed) gives no
+    # suggestion: the axes map test finds the map from a dedicated motion.
+    clear = all(seen.values()) and found["x"]["axis"] != found["y"]["axis"]
+    if clear and current_map:
+        sug = suggest_map(current_map, found)
+        if sug:
+            out["suggested_axes_map"] = sug
+            return out
+    missing = [a.upper() for a in ("x", "y") if not seen[a]]
+    out["advice"] = (
+        "%s. No axes_map is suggested from this check; run "
+        "MOTIONCAL_AXES_MAP to find it" % (
+            "the sensor did not clearly feel the %s move%s (a sensor that does "
+            "not ride with that axis, e.g. on a bed-moving printer, cannot)"
+            % (" and ".join(missing), "s" if len(missing) > 1 else "")
+            if missing else "both moves showed on the same chip axis"))
     return out
 
 
 def suggest_map(current_map, found, vertical=None):
-    """New axes_map from the current one and what the motion check found."""
-    cur = [s.strip() for s in current_map.split(",")]
+    """New axes_map from the current one and what the motion check found
+    (X and Y), or None when no proper map follows. 0.44.0: never a map that
+    names one chip axis twice, and Z takes the sign that makes the map a
+    turn of the chip, not a mirror image (a mount cannot mirror the chip)."""
+    cur = [s.strip().lower() for s in str(current_map).split(",")]
+    if len(cur) != 3:
+        return None
 
     def neg(term):
         return term[1:] if term.startswith("-") else "-" + term
 
-    new = [None, None, None]
+    new = [None, None]
     for printer_axis, f in found.items():
+        if printer_axis not in ("x", "y"):
+            continue
         src = cur["xyz".index(f["axis"])]
-        new["xyz".index(printer_axis)] = src if f["sign"] > 0 else neg(src)
-    used = {s.lstrip("-") for s in new if s}
-    rest = [c for c in cur if c.lstrip("-") not in used]
-    new[2] = rest[0] if rest else cur[2]
-    return ",".join(new)
+        new["xy".index(printer_axis)] = src if f["sign"] > 0 else neg(src)
+    if None in new:
+        return None
+    letters = [t.lstrip("-") for t in new]
+    if len(set(letters)) < 2 or not set(letters) <= set("xyz"):
+        return None
+    rest = [c for c in "xyz" if c not in letters][0]
+
+    def vec(term):
+        v = [0., 0., 0.]
+        v["xyz".index(term.lstrip("-"))] = -1. if term.startswith("-") else 1.
+        return v
+    m = np.array([vec(new[0]), vec(new[1]), vec(rest)])
+    third = rest if np.linalg.det(m) > 0 else "-" + rest
+    return ",".join(new + [third])
 
 
 def belts(t_a, xyz_a, t_b, xyz_b, fmin=5.0, fmax=135.0):

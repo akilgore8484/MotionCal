@@ -1737,8 +1737,10 @@ class Saver(Base):
     def test_what_each_waiting_change_will_save(self):
         w = self.ml.inc.wants
         self.assertEqual(w({"kind": "limits", "accel": 9000.0}), {"printer": {"max_accel": "9000"}})
+        # 0.44.0: no damping in the row is saved as Klipper's default 0.1
         self.assertEqual(w({"kind": "shaper", "axis": "X", "pick": ["mzv", 50, None]}),
-                         {"input_shaper": {"shaper_type_x": "mzv", "shaper_freq_x": "50.0"}})
+                         {"input_shaper": {"shaper_type_x": "mzv", "shaper_freq_x": "50.0",
+                                           "damping_ratio_x": "0.100"}})
         self.ml._shaper_types = lambda: (("mzv",), ("smooth_mzv",))
         self.assertEqual(w({"kind": "shaper", "axis": "Y", "pick": ["smooth_mzv", 40.0, 0.1]}),
                          {"input_shaper": {"shaper_type_y": "smooth_mzv", "shaper_freq_y": "40.0",

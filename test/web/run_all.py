@@ -64,6 +64,13 @@ UNITS = (
                                   "options", "buttons", "safety", "sensor_check", "help_view",
                                   "nav_back", "refresh")]
     + [U("mock", [T("autorefresh")], env={"MOCK_NEW_RUN": "20261218-072517"}),
+       # 0.44.0: the dashboard's fixes from the review of 0.43.1 (emergency stop, Mechanics buttons, overlapping drawings,
+       # the service's token, waiting for a change before the save, the new belt rating, deleting a run...); writes and
+       # deletes files in the copy and starts a stand-in for the service on a port of its own
+       U("mock", [T("d0440_view", args=("{data}",))], clean=("cfg_last.json", "cfg_pending.json")),
+       # 0.44.0 (finding 43): deleting runs from History as a user would; with the run list from Klipper, and (below)
+       # from the MotionCal service
+       U("mock", [T("d_delete_view", args=("{data}",))]),
        # the short list of shapers and "Show all shapers" (0.40.2); writes its own runs into the copy
        U("mock", [T("shaper_view", args=("{data}",))]),
        # 0.41.0: the main-peak column, the corrected damping, peaks the sweep never passed through,
@@ -175,6 +182,7 @@ UNITS = (
          env={"MOCK_ZLASH": "none"}, clean=M4),
        # with the MotionCal service and a fake Klipper socket
        U("mock4", [T("service_view"), T("help_view@service", "help_view")], fixture="service", clean=M4),
+       U("mock", [T("d_delete_view@service", "d_delete_view", args=("{data}",))], fixture="service"),
        # shaper comparison tower (0.40.1): the tick column, the setup dialog, the file, the result card;
        # then a config without a nozzle size, and (no service) the greyed-out button with its reason
        U("mock4", [T("tower_view", args=("{data}",))], fixture="service", clean=M4 + TWR),
@@ -203,7 +211,29 @@ def say(text):
         print(text, flush=True)
 
 
+PORT_LOCK = threading.Lock()
+PORTS_GIVEN = {}      # port -> when it was given out (not given again for 30 s, while its program starts)
+
+
 def free_port():
+    """A free port; from MC_PORT_RANGE ("8870-8899") when that is set, so that runs side by side keep to their own ports."""
+    rng = os.environ.get("MC_PORT_RANGE", "")
+    if rng:
+        lo, hi = (int(x) for x in rng.split("-"))
+        with PORT_LOCK:
+            for p in range(lo, hi + 1):
+                if time.time() - PORTS_GIVEN.get(p, 0) < 30:
+                    continue
+                s = socket.socket()
+                try:
+                    s.bind(("127.0.0.1", p))
+                except OSError:
+                    continue
+                finally:
+                    s.close()
+                PORTS_GIVEN[p] = time.time()
+                return p
+        raise RuntimeError("no free port in MC_PORT_RANGE " + rng)
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
     p = s.getsockname()[1]

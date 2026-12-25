@@ -32,7 +32,7 @@ RAW = "raw"
 
 # A run id is a time stamp, with a counter when two start in one second.
 # Anything else handed in as a run id (a path, "..") is refused.
-RUN_ID = re.compile(r"^\d{8}-\d{6}(-\d{1,3})?$")
+RUN_ID = re.compile(r"^\d{8}-\d{6}(-\d{1,3})?\Z")     # \Z: no newline (0.44.0)
 
 
 def is_run_id(text):
@@ -110,6 +110,22 @@ def write_json(path, obj):
     os.replace(tmp, path)
 
 
+def write_text(path, text):
+    """Through a temporary file, so a reader never sees half a page and a
+    full disk leaves the old file whole (0.44.0, J.md also-noticed)."""
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def read_json(path):
     with open(path) as f:
         return json.load(f)
@@ -120,8 +136,21 @@ def _files(run_dir, prefix):
     d = os.path.join(run_dir, RAW)
     if not os.path.isdir(d):
         return []
+    # 0.44.0 (J.md 9): a recording whose save was cut short is left as
+    # <name>.npz.tmp.npz (save_npz); it is no recording
     return sorted(os.path.join(d, f) for f in os.listdir(d)
-                  if f.startswith(prefix) and f.endswith(".npz"))
+                  if f.startswith(prefix) and f.endswith(".npz")
+                  and not f.endswith(".tmp.npz"))
+
+
+def _axis_of(path):
+    """(axis, sensor) from a recording's file name, <prefix>_<axis>_<sensor>
+    [_r<n>].npz, for a message when the file itself cannot be read."""
+    name = os.path.basename(path)[:-len(".npz")]
+    parts = name.split("_", 2)
+    if len(parts) < 3:
+        return None, None
+    return parts[1], re.sub(r"_r\d+$", "", parts[2])
 
 
 def _shaper_source(klipper_path):
@@ -408,17 +437,28 @@ def _analyze_shapers(run_dir, meta, kfit, out):
         "square_corner_velocity", 5.)
     pacc = ((meta.get("discovery") or {}).get("limits") or {}).get("max_accel")
     pacc = float(pacc) if pacc else None
+    # R3 5: [resonance_tester] max_smoothing, where the run recorded it (the
+    # "What SHAPER_CALIBRATE would pick" row uses it as the command does)
+    rt = (meta.get("discovery") or {}).get("resonance_tester")
+    stock_smoothing = shaper_fit.STOCK_UNKNOWN
+    if isinstance(rt, dict) and "max_smoothing" in rt:
+        try:
+            stock_smoothing = float(rt["max_smoothing"]) \
+                if rt["max_smoothing"] not in (None, "") else None
+        except (TypeError, ValueError):
+            stock_smoothing = shaper_fit.STOCK_UNKNOWN
     recs = {}
     fits = {}             # per axis: each sensor's spectrum and fit (0.41.0)
     # 0.42.2: a recording is dropped as soon as its spectrum is made; the
     # search for the shapers needs the memory more
-    for path in _files(run_dir, "shaper_"):
+    def one(path):
+        """One recording (0.44.0: its own errors stay with it)."""
         data = t = xyz = table = None
         memory.give_back()      # before the next one is read (0.42.4)
         data, info = load_npz(path)
         axis = info["axis"]
         if axis not in ("x", "y"):
-            continue                      # belt paths: analyze_belts
+            return                      # belt paths: analyze_belts
         t, xyz = sweep_window(data["t"], data["xyz"], info)
         data = None
         entry = {"axis": axis, "chip": info["chip"],
@@ -430,7 +470,7 @@ def _analyze_shapers(run_dir, meta, kfit, out):
         t, xyz = _note_capture(entry, *sweep_capture(t, xyz, info))
         if kfit is None:
             out["tests"].append(entry)
-            continue
+            return
         # Klipper's data from all three axes (psd_sum), as SHAPER_CALIBRATE
         table = shaper_fit.table(t, xyz)
         t = xyz = None
@@ -439,12 +479,15 @@ def _analyze_shapers(run_dir, meta, kfit, out):
         if cd is None:
             entry["error"] = "recording too short"
             out["tests"].append(entry)
-            continue
+            return
         r = shaper_fit.fit(kfit, cd, sweep_max=float(info.get("fmax") or 135.),
-                           scv=scv, printer_accel=pacc)
+                           scv=scv, printer_accel=pacc,
+                           stock_smoothing=stock_smoothing)
         for o in r["options"]:
-            o["response"] = shaper_fit.response(kfit, o["shaper"], o["freq"],
-                                                r["freqs"])
+            # 0.44.0: drawn with the damping the row is built and saved with
+            o["response"] = shaper_fit.response(
+                kfit, o["shaper"], o["freq"], r["freqs"],
+                None if o.get("stock") else r["design_damping"])
         cur = _current_shaper(meta, axis)
         if cur:
             sc = shaper_fit.score_shaper(kfit, cd, cur["shaper"], cur["freq"],
@@ -454,13 +497,14 @@ def _analyze_shapers(run_dir, meta, kfit, out):
                 sc.pop("response_freqs", None)
                 sc.pop("response", None)
                 cur.update(sc)
-                cur["response"] = shaper_fit.response(kfit, cur["shaper"],
-                                                      cur["freq"], r["freqs"])
+                cur["response"] = shaper_fit.response(
+                    kfit, cur["shaper"], cur["freq"], r["freqs"],
+                    cur.get("damping"))
                 # 0.41.0: the same figures of MotionCal's own as the rows
                 shaper_fit.score_current(kfit, r, cur)
         rec = r["recommended"]
         rec_resp = shaper_fit.response(kfit, rec["shaper"], rec["freq"],
-                                       r["freqs"])
+                                       r["freqs"], r["design_damping"])
         entry.update(freqs=r["freqs"], psd=r["psd"], psd_xyz=r["psd_xyz"],
                      peaks=r["peaks"], damping=r["damping"],
                      # 0.41.0: "damping" has the spectrum's own line width
@@ -484,13 +528,15 @@ def _analyze_shapers(run_dir, meta, kfit, out):
         # 0.41.0, third round: only there where the rows are judged over all
         # resonances (the firmware's figure is a score), and only when it
         # could not be told what that figure is
-        for k in ("after_corner", "figure_unknown"):
+        for k in ("after_corner", "figure_unknown", "untrusted"):
             if r.get(k):
                 entry[k] = r[k]
         shaper_fit.keep_current(entry)
         # the config lines are for MotionCal's recommended row (0.40.2), not
-        # for the firmware's own pick when the two differ
-        entry["snippet"] = shaper_fit.snippet(
+        # for the firmware's own pick when the two differ; 0.44.0: none where
+        # nothing is recommended (finding 12, H5)
+        entry["snippet"] = None if (r.get("recommend") or {}).get(
+            "no_recommendation") else shaper_fit.snippet(
             axis, shaper_fit.recommended_row(entry) or rec, r["design_damping"],
             shaper_pick.damping_bound(entry))
         from .analysis import hints
@@ -508,6 +554,22 @@ def _analyze_shapers(run_dir, meta, kfit, out):
         fits.setdefault(axis, []).append({"chip": info["chip"], "cd": cd,
                                           "fit": r})
         out["tests"].append(entry)
+    for path in _files(run_dir, "shaper_"):
+        try:
+            one(path)
+        except shaper_fit.CompatError:
+            raise
+        except Exception as e:
+            # 0.44.0 (H.md 6): one bad recording no longer loses the
+            # whole input shaper part; the others are kept
+            ax, chip = _axis_of(path)
+            if ax not in ("x", "y"):
+                continue                  # belt paths: analyze_belts
+            out["tests"].append({
+                "axis": ax, "chip": chip,
+                "file": os.path.basename(path),
+                "error": "this recording could not be analysed: %s" % (
+                    str(e) or type(e).__name__)})
     # 0.41.0: one answer per axis when two sensors recorded it. Only then is
     # there a "both" key; a run with one sensor per axis is stored as before.
     for axis, fs in fits.items():
@@ -778,8 +840,7 @@ def analyze_run(run_dir, klipper_path=None, write=True):
         write_json(os.path.join(run_dir, "results.json"), results)
         from . import report
         html = report.render(meta, clean(results))
-        with open(os.path.join(run_dir, "report.html"), "w") as f:
-            f.write(html)
+        write_text(os.path.join(run_dir, "report.html"), html)
     return results
 
 
@@ -858,15 +919,33 @@ def experimental_lines(exp):
         lines.extend(exp_extruder.summary_lines(exp))
     lim = (exp or {}).get("limits")
     if lim:
-        for b in lim["speeds"]:
+        # 0.44.0 (finding 11): the limits test's own headline, built from
+        # every tested speed; then each speed in words
+        if lim.get("headline"):
+            lines.append("Limits: %s" % str(lim["headline"]).rstrip(".")
+                         .replace(u"mm/s\u00b2", "mm/s^2"))
+        for b in lim.get("speeds") or []:
+            if not isinstance(b, dict):
+                continue
+            if b.get("failed_at_start") or (b.get("failed")
+                                            and not b.get("passed")):
+                lines.append("Limits at %g mm/s: steps lost already at the "
+                             "lowest acceleration tried (%s mm/s^2)" % (
+                                 b["speed"], b.get("failed")))
+                continue
             lines.append("Limits at %g mm/s: no lost steps up to %s mm/s^2%s" % (
-                b["speed"], b["passed"] if b["passed"] else "(none passed)",
-                ", lost at %s" % b["failed"] if b["failed"] else ""))
+                b["speed"], b["passed"] if b.get("passed") else "(none passed)",
+                ", lost at %s" % b["failed"] if b.get("failed") else ""))
     return lines
 
 
 def summary_lines(meta, res):
     lines = []
+    try:        # 0.44.0: the new belt rating also for a result stored before it
+        from .analysis import belts as _b
+        _b.add_stored_ratings(res)
+    except Exception:
+        pass
     for name, d in sorted((meta.get("drivers") or {}).items()):
         f = (d.get("registers") or {}).get("CHOPCONF", {}).get("fields", {})
         st = d.get("status") or {}
@@ -883,8 +962,11 @@ def summary_lines(meta, res):
         s = "Accelerometer %s: %.0f samples/s, gravity %.2f g" % (
             chip, st["rate"] or 0, st["gravity"] / checks.GRAVITY)
         if mv is not None:
-            s += ", axes %s" % ("OK" if mv["ok"] else "WRONG - suggested axes_map: %s"
-                                % mv.get("suggested_axes_map", "?"))
+            s += ", axes %s" % (
+                "OK" if mv["ok"] else "WRONG - suggested axes_map: %s"
+                % mv["suggested_axes_map"] if mv.get("suggested_axes_map")
+                else "not confirmed: %s" % mv["advice"] if mv.get("advice")
+                else "WRONG - run MOTIONCAL_AXES_MAP")
         lines.append(s)
     for chip, a in (res.get("axes") or {}).items():
         if a.get("result") != "ok":
@@ -973,6 +1055,9 @@ def summary_lines(meta, res):
         lines.append("Shaper %s (%s): %s%s %.1f Hz, %s, smoothing "
                      "%.3f, max_accel %d; damping %s%s%s" % (
                          e["axis"].upper(), e["chip"],
+                         # 0.44.0 (finding 52): the setting in use is as good
+                         "best alternative (no need to change) "
+                         if new and rr.get("keep") else
                          "recommended " if new else "", rec["shaper"].upper(),
                          rec["freq"], shaper_pick.figure_words(e, rec),
                          rec["smoothing"], rec["max_accel"],
@@ -997,6 +1082,16 @@ def summary_lines(meta, res):
         lines.append("Shaper fit skipped: %s" % sh["error"])
     from .analysis import belts as _belts
     for chip, b in (res.get("belts") or {}).items():
+        rt = b.get("rating")
+        if rt:          # 0.44.0: the rating, and nothing of the old score
+            lines.append("Belts (%s): %s%s. %s" % (
+                chip, rt.get("verdict"),
+                ", rating %.0f of 100%s" % (
+                    rt["score"], " (mean of %d runs)" % b["repeats"]
+                    if (b.get("repeats") or 1) > 1 else "")
+                if rt.get("score") is not None else "",
+                rt.get("text") or ""))
+            continue
         if b.get("health") is None:       # the runs disagree: no rating
             lines.append("Belts (%s): %s%s" % (
                 chip, b["verdict"],
@@ -1006,6 +1101,8 @@ def summary_lines(meta, res):
         level = _belts.level_note(b)      # what lowered the score, first
         if level:
             notes.insert(1 if b.get("borderline") else 0, level)
+        if b.get("rating_note"):
+            notes = [b["rating_note"].rstrip(".")]
         lines.append("Belts (%s): %s, similarity %.0f %%%s%s" % (
             chip, b["verdict"],
             100 * (b.get("similarity") or 0),
@@ -1077,8 +1174,7 @@ def compare_runs(before_dir, after_dir, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "MotionCal-compare-%s-vs-%s.html" % (
         bid, res.get("run_id") or os.path.basename(after_dir.rstrip("/"))))
-    with open(path, "w") as f:
-        f.write(html)
+    write_text(path, html)
     return path
 
 

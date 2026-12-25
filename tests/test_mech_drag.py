@@ -1049,7 +1049,9 @@ class Current(Whole, unittest.TestCase):
         self.assertTrue(drag.current_plan(0.1, 0.1, 0)["ok"])              # no cut: nothing to refuse
 
     def test_default_is_a_quarter_less_and_it_is_put_back(self):
-        sim = Sim(load=spot("x", 180., 30., 0.2))
+        # 0.44.0: a quarter less on drivers read in SpreadCycle (TMC5160);
+        # none on a TMC2209 (test_default_none_in_stealthchop)
+        sim = Sim(kind="tmc5160", load=spot("x", 180., 30., 0.2))
         res = self.go(sim, CURRENT_CUT=None)                  # (go() checks that all is back)
         self.assertEqual(self.meta["drag"]["current_cut"], 25.)
         self.assertEqual(res["current_cut"], 25.)
@@ -1070,6 +1072,21 @@ class Current(Whole, unittest.TestCase):
         # these motors go back to SpreadCycle: no StealthChop tuning move at the end
         self.assertNotIn("stealth_tuned_after", self.meta["drag"]["axes"]["x"])
         self.assertEqual(len(cur), 8)                   # two motors, two axes, there and back
+
+    def test_default_none_in_stealthchop(self):
+        # 0.44.0 (finding 44): TMC2209 reads in StealthChop: no reduction
+        sim = Sim(load=spot("x", 180., 30., 0.2))
+        res = self.go(sim, AXIS="X", CURRENT_CUT=None)
+        self.assertEqual(self.meta["drag"]["current_cut"], 0.)
+        self.assertTrue(self.meta["drag"]["current_cut_default"])
+        self.assertIn("StealthChop", self.meta["drag"]["current_cut_why"])
+        self.assertFalse([sc for sc in sim.scripts if "CURRENT" in sc])
+        info = drag.info(sim)
+        self.assertEqual(info["cut_defaults"], {"X": 0, "Y": 0, "XY": 0})
+        self.assertIn("StealthChop", info["cut_why"]["XY"])
+        info = drag.info(Sim(kind="tmc5160"))
+        self.assertEqual(info["cut_defaults"], {"X": 25, "Y": 25, "XY": 25})
+        self.assertIn("25 % less", info["cut_why"]["X"])
 
     def test_no_cut_makes_no_current_call_at_all(self):
         sim = Sim()

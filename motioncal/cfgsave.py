@@ -99,6 +99,11 @@ def driver_plan(settings_section, live, tuned, keep_autotune_values):
     want = {}
     if keep_autotune_values:
         for ch in autotune_changes(settings_section, live):
+            if ch["field"] == "toff" and not ch["live"]:
+                # 0.44.0 (finding 28): toff 0 is a driver switched off (on a
+                # driver without its own enable pin, a motor that is off), not
+                # something autotune set; saved, the driver never switches on
+                continue
             if ch["field"] not in tuned:
                 want[ch["option"]] = ch["live"]
     for f in tuned:
@@ -192,9 +197,38 @@ def find_section(files, section):
     return hits
 
 
-def comment_out(path, first, end, backup_dir):
-    """Comment out lines [first, end) of path (trailing blank lines stay as
-    they are), after a dated backup. Returns the backup path."""
+def _may_write(path, config_dir=None):
+    """The real file behind path, after the checks of the included-file
+    writer; ValueError with the reason otherwise."""
+    real = os.path.realpath(path)
+    shown = os.path.basename(path)
+    if config_dir and not _inside(real, config_dir):
+        raise ValueError("%s is a link to a file outside the config folder (%s); "
+                         "MotionCal does not change files there" % (shown, real))
+    st = os.stat(real)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("%s is not an ordinary file" % shown)
+    if st.st_nlink > 1:
+        raise ValueError("%s has a second name (a hard link), which would keep "
+                         "the old text" % shown)
+    if not os.access(real, os.W_OK) or not os.access(os.path.dirname(real),
+                                                     os.W_OK | os.X_OK):
+        raise ValueError("MotionCal is not allowed to write %s (it or its "
+                         "folder is read-only)" % shown)
+    if hasattr(os, "geteuid") and os.geteuid() != 0 and st.st_uid != os.geteuid():
+        raise ValueError("%s belongs to another user" % shown)
+    return real
+
+
+# Copies made by the MotionCal command now running (a switch-off of autotune,
+# the SAVE_CONFIG block): never pruned while that command may still need them
+# to put files back (R5 1). incsave empties this when the command ends.
+PROTECTED = set()
+
+
+def _dated_backup(path, real, backup_dir, raw=None):
+    """A dated copy of real in backup_dir, written and checked on the disk
+    (_copy); a copy that could not be written whole is deleted (R5 6)."""
     os.makedirs(backup_dir, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     backup = os.path.join(backup_dir, "%s.%s" % (os.path.basename(path), stamp))
@@ -202,20 +236,117 @@ def comment_out(path, first, end, backup_dir):
     while os.path.exists(backup):
         backup = os.path.join(backup_dir, "%s.%s-%d" % (os.path.basename(path), stamp, n))
         n += 1
-    shutil.copy2(path, backup)
-    with open(path) as f:
+    if raw is None:
+        raw = _read_raw(real)
+    try:
+        _copy(real, raw, backup)
+    except OSError:
+        try:
+            os.remove(backup)
+        except OSError:
+            pass
+        raise
+    PROTECTED.add(backup)
+    return backup
+
+
+AUTOSAVE_MARK = "#*# <---------------------- SAVE_CONFIG ---------------------->"
+
+
+def drop_autosave_block(main, sections, backup_dir, config_dir=None, reader=None):
+    """Take Klipper's SAVE_CONFIG block out of printer.cfg when it holds
+    nothing but `sections` (0.44.0, R2 1: Klipper's own SAVE_CONFIG writes
+    nothing once its list is empty, so an [autotune_tmc ...] left there by an
+    earlier homing save would stay and stop the next start). Guards as for
+    the included files: a dated backup, the write through the real file
+    name, a read-back that must show the same printer.cfg without the block
+    (with the firmware's own reader where given), and the backup put back
+    on any failure. Returns the backup path; raises ValueError."""
+    real = _may_write(main, config_dir)
+    raw = _read_raw(real)
+    data = raw.decode("utf-8", "surrogateescape")
+    lines = data.split("\n")
+    at = [i for i, ln in enumerate(lines) if ln.rstrip("\r") == AUTOSAVE_MARK]
+    if len(at) != 1:
+        raise ValueError("printer.cfg has %s SAVE_CONFIG block" % (
+            "no" if not at else "more than one"))
+    block = lines[at[0]:]
+    if any(ln.strip() and not ln.startswith("#*#") for ln in block):
+        raise ValueError("the SAVE_CONFIG block at the end of printer.cfg has "
+                         "lines Klipper did not write, so MotionCal leaves it alone")
+    held = set(_norm(s) for s in autosave_options(real))
+    want = set(_norm(s) for s in sections)
+    if not held or not held <= want:
+        extra = sorted(held - want)
+        raise ValueError(
+            "the SAVE_CONFIG block at the end of printer.cfg also holds %s, which "
+            "MotionCal does not take out; Klipper's SAVE_CONFIG keeps it, so "
+            "nothing was changed" % ", ".join("[%s]" % s for s in extra))
+    regular = "\n".join(lines[:at[0]])
+    nl = "\r\n" if "\r\n" in regular else "\n"
+    new = regular.rstrip() + nl
+    # read the way Klipper does: through the name it was started with, so an
+    # include is found from that file's folder, also when it is a link (R5 3)
+    before = reader(main) if reader else read_merged(main)
+    try:
+        backup = _dated_backup(main, real, backup_dir, raw)
+    except OSError:
+        raise ValueError("no copy of printer.cfg could be kept (the storage may be "
+                         "full), so MotionCal did not change it")
+    replaced = False
+    try:
+        _replace(real, new.encode("utf-8", "surrogateescape"))
+        replaced = True
+        with open(real, encoding="utf-8", errors="surrogateescape", newline="") as f:
+            got = f.read()
+        if got != new or any(ln.startswith("#*#") for ln in got.split("\n")):
+            raise ValueError("printer.cfg did not read back as written")
+        after = reader(main) if reader else read_merged(main)
+        if after != before:
+            raise ValueError("printer.cfg read differently after the change")
+    except Exception as e:
+        why = str(e) if isinstance(e, ValueError) else (
+            "the storage may be full or not writable")
+        if not replaced:
+            raise ValueError("the SAVE_CONFIG block could not be taken out (%s); "
+                             "printer.cfg was not changed" % why)
+        try:
+            _replace(real, raw)
+        except Exception:
+            raise ValueError("the SAVE_CONFIG block could not be taken out (%s), "
+                             "and printer.cfg could not be put back: copy %s over "
+                             "it before restarting Klipper" % (why, backup))
+        raise ValueError("the SAVE_CONFIG block could not be taken out (%s); "
+                         "printer.cfg was put back" % why)
+    return backup
+
+
+def comment_out(path, first, end, backup_dir, config_dir=None):
+    """Comment out lines [first, end) of path (trailing blank lines stay as
+    they are), after a dated backup. Returns the backup path."""
+    return comment_out_ranges(path, [(first, end)], backup_dir, config_dir)
+
+
+def comment_out_ranges(path, ranges, backup_dir, config_dir=None):
+    """Comment out each [first, end) of path in one write, after one dated
+    backup; returns the backup path. 0.44.0 (F7): the file is changed
+    through its real name, so a link stays a link; line ends (CRLF) stay as
+    they are; and the checks of the included-file writer apply: a file
+    outside the config folder (with config_dir), not an ordinary file, one
+    with a second name, one MotionCal may not write or one of another user
+    is refused with ValueError."""
+    real = _may_write(path, config_dir)
+    backup = _dated_backup(path, real, backup_dir)
+    with open(real, encoding="utf-8", errors="surrogateescape", newline="") as f:
         lines = f.read().split("\n")
-    last = end
-    while last > first + 1 and not lines[last - 1].strip():
-        last -= 1
-    for i in range(first, last):
-        if lines[i].strip():
-            lines[i] = OFF_MARK + lines[i]
-    tmp = path + ".motioncal-tmp"
-    with open(tmp, "w") as f:
-        f.write("\n".join(lines))
-    shutil.copymode(path, tmp)
-    os.replace(tmp, path)
+    for first, end in ranges:
+        last = min(end, len(lines))
+        while last > first + 1 and not lines[last - 1].strip():
+            last -= 1
+        for i in range(first, last):
+            if lines[i].strip() and not lines[i].startswith(OFF_MARK):
+                lines[i] = OFF_MARK + lines[i]
+    _replace(real, "\n".join(lines).encode("utf-8", "surrogateescape"))
     return backup
 
 
@@ -872,13 +1003,23 @@ def _prune(backup_dir, names, keep_these, keep=KEEP_COPIES):
         have = os.listdir(backup_dir)
     except OSError:
         return 0
+    def when(n):
+        # by the date in the name: a copy keeps the file's own (older) date
+        # on the disk, so the disk date does not tell when it was made (R5 1)
+        # (within one second, where a freed name can be used again, the disk
+        # date decides: copies are written fresh, so it is the newer one)
+        m = re.search(r"\.(\d{8}-\d{6})(?:-(\d+))?$", n)
+        try:
+            mt = os.stat(os.path.join(backup_dir, n)).st_mtime_ns
+        except OSError:
+            mt = 0
+        return (m.group(1), mt, int(m.group(2) or 1), n) if m else ("", mt, 0, n)
     for name in names:
         mine = sorted((n for n in have if re.match(
-            re.escape(name) + r"\.\d{8}-\d{6}(-\d+)?$", n)),
-            key=lambda n: (os.stat(os.path.join(backup_dir, n)).st_mtime_ns, n))
+            re.escape(name) + r"\.\d{8}-\d{6}(-\d+)?$", n)), key=when)
         for n in mine[:-keep] if len(mine) > keep else []:
             p = os.path.join(backup_dir, n)
-            if p in keep_these:
+            if p in keep_these or p in PROTECTED:
                 continue
             try:
                 os.remove(p)
@@ -1270,13 +1411,45 @@ def pending_store(data_dir, items):
     return items
 
 
+def pending_merge(old, item):
+    """One waiting item from two of the same key (0.44.0, finding 26): the
+    changed fields of both are kept (the newer value of a field wins), and of
+    'before' the oldest value of each field wins, so that saving saves both
+    changes and discarding goes back to what was there before the first."""
+    item = dict(item)
+    asked = set(item.get("tuned") or {}) if isinstance(item.get("tuned"), dict) else set()
+    for k in ("tuned", "values"):
+        if isinstance(old.get(k), dict) and isinstance(item.get(k), dict):
+            merged = dict(old[k])
+            merged.update(item[k])
+            item[k] = merged
+    if "before" in old:
+        if isinstance(old.get("before"), dict) and isinstance(item.get("before"), dict):
+            b = dict(item["before"])
+            # an earlier value that could not be read stays unknown (None), so
+            # a discard says it cannot put that field back (R2 8)
+            b.update(old["before"])
+            item["before"] = b
+        else:
+            item["before"] = old["before"]
+    if old.get("autotune_off") and "autotune_off" in item:
+        item["autotune_off"] = True
+    if item.get("kind") == "driver" and isinstance(item.get("tuned"), dict) \
+            and set(item["tuned"]) != asked:
+        item["title"] = "%s: driver settings (%s)%s" % (
+            item.get("stepper"), ", ".join("%s %s" % (f, v) for f, v in
+                                           item["tuned"].items()),
+            "; TMC autotune off" if item.get("autotune_off") else "")
+    return item
+
+
 def pending_add(data_dir, item):
-    """Add or replace by key. The first 'before' of a key is kept, so that
-    discarding returns to what was there before the first change."""
+    """Add by key; a second item of the same key is merged into the first
+    (pending_merge)."""
     items = pending_load(data_dir)
     old = [i for i in items if i.get("key") == item["key"]]
-    if old and "before" in old[0]:
-        item = dict(item, before=old[0]["before"])
+    if old:
+        item = pending_merge(old[0], item)
     items = [i for i in items if i.get("key") != item["key"]] + [dict(item, time=time.time())]
     return pending_store(data_dir, items)
 

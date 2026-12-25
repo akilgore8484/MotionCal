@@ -281,17 +281,23 @@ class BesideTheRecommendation(unittest.TestCase):
     def test_the_setting_in_use_is_at_least_as_good(self):
         e = self.entry()
         shaper_fit.keep_current(e)
-        self.assertEqual(
-            e["recommend"]["keep"]["text"],
-            "SMOOTH_MZV 43.0 Hz, the setting the printer had when this was measured, is at least "
-            "as good here (it leaves 3.5 % after a corner against 4.2 % and 3.5 % at the main peak "
-            "against 4.0 %, with less smoothing), so there is no need to change it.")
-        for worse in ({"after_corner_pct": 4.3}, {"at_peak_pct": 4.1}, {"smoothing": 0.121},
-                      {"freq": 42.1}, {"shaper": "zv"}, {"vibrations_pct": None},
+        # 0.44.0 (finding 52): the owner's rule, 0.5 point or 10 % less smoothing
+        t = e["recommend"]["keep"]["text"]
+        self.assertTrue(t.startswith("SMOOTH_MZV 43.0 Hz, the setting in use when this was "
+                                     "measured, is as good: "), t)
+        self.assertIn("4.2 % after a corner against 3.5 %", t)
+        self.assertTrue(t.endswith("No need to change."), t)
+        # a gain under half a point is no reason to change either
+        for small in ({"after_corner_pct": 4.3}, {"at_peak_pct": 4.1}, {"smoothing": 0.121},
                       {"at_peak_pct": None}):
-            e = self.entry(**worse)
+            e = self.entry(**small)
             shaper_fit.keep_current(e)
-            self.assertNotIn("keep", e["recommend"], worse)
+            self.assertIn("keep", e["recommend"], small)
+        for no in ({"freq": 42.1}, {"shaper": "zv"}, {"vibrations_pct": None},
+                   {"after_corner_pct": 4.8}):
+            e = self.entry(**no)
+            shaper_fit.keep_current(e)
+            self.assertNotIn("keep", e["recommend"], no)
         # stock Klipper: the firmware's figure and the main peak
         e = self.entry(vibrations_pct=0.7)
         e["figure"] = "share"

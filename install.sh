@@ -49,6 +49,14 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+# 0.44.0: as root (sudo) the service would run as root, pointed at root's home
+# folder, where the dashboard never looks. (The installer's own tests, which
+# set MOTIONCAL_UNIT, may run as root.)
+if [ "$(id -u)" = "0" ] && [ -z "$MOTIONCAL_UNIT" ]; then
+    echo "Run install.sh without sudo, as the user Klipper runs as (usually your normal user): ./install.sh" >&2
+    echo "It asks for your password itself where it needs it (for the MotionCal service)." >&2
+    exit 1
+fi
 # MOTIONCAL_UNIT is for the installer's own tests (a unit file path that
 # needs no root). Leave it unset on a printer.
 UNIT="${MOTIONCAL_UNIT:-/etc/systemd/system/motioncal.service}"
@@ -303,7 +311,8 @@ if [ $UNINSTALL = 1 ]; then
         echo "removed the MotionCal service"
     fi
     moon_remove
-    echo "Remove the [motioncal] section from printer.cfg, then restart Klipper."
+    echo "Remove the [motioncal] section from printer.cfg, and any [motioncal_driver ...]"
+    echo "sections MotionCal saved in its SAVE_CONFIG block at the end, then restart Klipper."
     echo "Your measurement data stays in ~/printer_data/config/MotionCal."
     exit 0
 fi
@@ -320,7 +329,11 @@ PY="$HOME/klippy-env/bin/python"
 [ -x "$PY" ] || PY="$(command -v python3)"
 if ! "$PY" -c "import numpy" 2>/dev/null; then
     echo "numpy is missing in $PY. Install it with:" >&2
-    echo "  $HOME/klippy-env/bin/pip install numpy" >&2
+    if [ "$PY" = "$HOME/klippy-env/bin/python" ]; then
+        echo "  $HOME/klippy-env/bin/pip install numpy" >&2
+    else
+        echo "  $PY -m pip install numpy   (or: sudo apt install python3-numpy)" >&2
+    fi
     exit 1
 fi
 if ! "$PY" -c "import sys; sys.exit(sys.version_info < (3, 7))"; then
@@ -372,7 +385,7 @@ After=network.target klipper.service
 
 [Service]
 Type=simple
-User=$USER
+User=$(id -un)
 WorkingDirectory=$SRC
 ExecStart=$PY -m motioncal.service --data $HOME/printer_data/config/MotionCal
 Restart=always
@@ -384,13 +397,24 @@ WantedBy=multi-user.target
 UNITFILE
     sudo systemctl daemon-reload
     sudo systemctl enable motioncal >/dev/null 2>&1
-    rm -f "$HOME/printer_data/config/MotionCal/service_port.json"
-    sudo systemctl restart motioncal
     # let Moonraker (and so Mainsail/Fluidd) restart it like Klipper
     ASVC="$HOME/printer_data/moonraker.asvc"
     if [ -f "$ASVC" ] && ! grep -qx "motioncal" "$ASVC"; then
+        # a last line without its line end would become "crowsnestmotioncal"
+        if [ -s "$ASVC" ] && [ -n "$(tail -c 1 "$ASVC")" ]; then
+            echo >> "$ASVC"
+        fi
         echo "motioncal" >> "$ASVC"
     fi
+    if [ -d "$CFG/MotionLab" ] && [ ! -e "$CFG/MotionCal" ]; then
+        # 0.44.0: the service would make the MotionCal folder now, and
+        # MotionLab's data is only taken over while there is none
+        sudo systemctl stop motioncal >/dev/null 2>&1 || true
+        SERVICE_NOTE="MotionCal service: installed, not started yet, so that MotionCal can first take over MotionLab's data at the next Klipper start. After that restart, start it: sudo systemctl start motioncal (or Mainsail/Fluidd: power menu, Services, motioncal)."
+        return
+    fi
+    rm -f "$HOME/printer_data/config/MotionCal/service_port.json"
+    sudo systemctl restart motioncal
     # give it a moment: a service that fails at start still shows "active"
     # for its first second
     PORTFILE="$HOME/printer_data/config/MotionCal/service_port.json"
@@ -438,6 +462,7 @@ MSG
      come along), moves the dashboard to /motioncal/ and updates the
      Mainsail menu entry.
   3. Commands are now MOTIONCAL_... (MOTIONCAL_STATUS, and so on).
+$SERVICE_NOTE
 
 $MOON_NOTE
 MSG

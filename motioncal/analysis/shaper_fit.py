@@ -47,7 +47,19 @@ from .. import shaper_pick
 
 PEAK_MARK = 0.05
 PEAK_SIGNIFICANT = 0.12
-END_OF_SWEEP_BINS = 1.5       # see fit(): a peak this close under the sweep's top
+NO_SIGNAL_TOP = 1e3            # = hints.PEAK_TOO_LOW: under it, and ...
+NO_SIGNAL_RATIO = 30.          # ... no higher than this x the median: no signal
+                               # (noise alone reads about 10 x, a resonance 100 x+)
+# 0.44.0 (0.43.1 review, finding 45 and H.md 4): the firmware's pick with
+# the measured damping is no longer called the firmware's "choice"; the row
+# of what SHAPER_CALIBRATE itself picks is worked out on its own.
+FW_LABEL = "Lowest vibration (%s's figure, with the measured damping)"
+FW_LABEL_SCORE = "Best score (%s's figure, with the measured damping)"
+FW_LABEL_BOTH = "Best by %s's figure from %s (with the measured damping)"
+STOCK_LABEL = "What SHAPER_CALIBRATE would pick"
+STOCK_UNKNOWN = object()       # the run does not say what max_smoothing was
+DEFAULT_DAMPING = 0.1          # the firmware's DEFAULT_DAMPING_RATIO (all three)
+END_OF_SWEEP_BINS = 2.5       # see fit(): a peak this close under the sweep's top
 DAMPING_VALID = {"3hump_ei": 0.2, "2hump_ei": 0.3}
 WOBBLE_SHAPERS = ("zv", "mzv", "ei", "2hump_ei", "3hump_ei")
 PROFILE_WEIGHTS = {"quality": 0.02, "balanced": 0.06, "performance": 0.15}
@@ -488,7 +500,8 @@ class KlipperFit:
         top = max(max_freq or self.cal_mod.MAX_FREQ, float(r.freq))
         return cd.freq_bins[cd.freq_bins <= top]
 
-    def scan(self, cd, shapers, damping, scv, shaper_freqs, max_freq):
+    def scan(self, cd, shapers, damping, scv, shaper_freqs, max_freq,
+             max_smoothing=None):
         """find_best_shaper, plus the result at every frequency it tried:
         (pick, [each type's pick], {type: [results, highest frequency first]}).
         The results come without their response curves (`vals` is None,
@@ -506,6 +519,8 @@ class KlipperFit:
             return same(best), [same(p) for p in picks], curves
         kw = dict(shapers=shapers, damping_ratio=damping, scv=scv,
                   shaper_freqs=shaper_freqs, max_freq=max_freq)
+        if max_smoothing:
+            kw["max_smoothing"] = max_smoothing
         if not self.by_cfg:
             orig = self.cal.fit_shaper
             real = self.cal_mod.CalibrationResult
@@ -554,14 +569,17 @@ class KlipperFit:
             curves.setdefault(r.name, []).append(r)
         return lean(best, picks)
 
-    def ratio(self, name, freq, dr, freqs):
-        """Vibration left by a shaper at each frequency, for one damping."""
+    def ratio(self, name, freq, dr, freqs, design=None):
+        """Vibration left by a shaper at each frequency, for one damping dr
+        of the printer. design: the damping the shaper is built for (0.44.0;
+        the firmware's default when None)."""
+        dz = design if design and 0. < design < 1. \
+            else self.defs.DEFAULT_DAMPING_RATIO
         init = getattr(self.defs, "init_shaper", None)
         if init is not None and not self.is_smoother(name):
-            shaper = init(name, freq, self.defs.DEFAULT_DAMPING_RATIO)
+            shaper = init(name, freq, dz)
         else:
-            shaper = self.cfg(name).init_func(
-                freq, self.defs.DEFAULT_DAMPING_RATIO)
+            shaper = self.cfg(name).init_func(freq, dz)
         own = getattr(self.cal, "_estimate_shaper", None)
         if own is not None and not self.is_smoother(name):
             return own(shaper, dr, freqs)
@@ -1126,12 +1144,29 @@ def seen_by_all(rings, allow):
                     any(abs(f - p["freq"]) <= allow + 1e-9 for f in m)
                     for k, m in enumerate(marks) if k != i):
                 out.append({"chip": q.get("chip"), "freq": p["freq"],
-                            "rel": p["rel"]})
+                            "rel": p["rel"],
+                            # 0.44.0 (finding 51): its share of that sensor's
+                            # ringing after a corner before it was left out
+                            "weight": float(p.get("weight") or 0.)})
             else:
                 keep.append(dict(p))
         if len(keep) < len(q["spots"]):
             q["spots"] = _shares(keep)
     return out
+
+
+def seen_by_one_text(alone):
+    """0.44.0 (finding 51): one sentence naming every peak the two-sensor
+    rule left out."""
+    return ("Left out of the combined figures: %s. A resonance that one "
+            "sensor alone shows can be real (a part that moves near that "
+            "sensor only); each sensor's own figure is shown beside the "
+            "combined one." % "; ".join(
+                "a small peak at %.1f Hz (%.0f %% of the main peak) that only "
+                "the %s shows, which made %.0f %% of that sensor's ringing "
+                "after a corner" % (p["freq"], 100. * p["rel"], p["chip"],
+                                    100. * (p.get("weight") or 0.))
+                for p in alone))
 
 
 def _shares(spots):
@@ -1201,7 +1236,8 @@ def _result_row(r):
 
 
 def fit(kfit, cd, *, sweep_max, scv=5., shapers=None,
-        damping=None, printer_accel=None, policy=None, judges=None):
+        damping=None, printer_accel=None, policy=None, judges=None,
+        stock_smoothing=STOCK_UNKNOWN):
     """Klipper's find_best_shaper on calibration data cd (normalized here),
     with the search range and damping set as described above.
 
@@ -1230,8 +1266,10 @@ def fit(kfit, cd, *, sweep_max, scv=5., shapers=None,
     # of the sweep then cuts it into a bump that is no resonance at that
     # frequency (2026-12-19, Kalico, Y: "134 Hz" with the sweep ending at
     # 135). A resonance that the sweep really passed through shows at least
-    # one lower bin after it that was still shaken; END_OF_SWEEP_BINS is
-    # that bin and a half (about 2.3 Hz). MotionCal's own choice.
+    # one lower bin after it that was still shaken. 0.44.0: END_OF_SWEEP_BINS
+    # is two and a half bins (about 3.9 Hz), the measured reach of that bump
+    # (0.43.1 review, finding 12: a still-rising response put it 1.0 to 2.4
+    # bins under the top). MotionCal's own choice.
     df = float(freqs[1] - freqs[0])
     edge = float(sweep_max) + 0.5 * df
     for p in peaks:
@@ -1242,11 +1280,24 @@ def fit(kfit, cd, *, sweep_max, scv=5., shapers=None,
     inside = [p for p in swept if not p["at_sweep_end"]]
     main = (max(inside or swept or peaks, key=lambda p: p["psd"])
             if peaks else None)
+    # 0.44.0 (0.43.1 review, finding 12 and H5): no recommendation when there
+    # is no usable signal, or when the only main peak is the bump at the end
+    # of the sweep or above it. That bump is no resonance measured at its
+    # frequency, so no damping is read from it either.
+    finite = rng.any() and bool(np.all(np.isfinite(psd[rng])))
+    top = float(psd[rng].max()) if finite else 0.
+    stands = finite and top > NO_SIGNAL_RATIO * float(np.median(psd[rng]))
+    no_rec = None
+    if main is None or not finite or top <= 0. \
+            or (top < NO_SIGNAL_TOP and not stands):
+        no_rec = "no_signal"
+    elif not inside:
+        no_rec = "above_sweep"
     detail = None
     window = spectrum_window(kfit, freqs) if main else None
     if damping:
         z = damping
-    elif main:
+    elif main and no_rec is None:
         detail = damping_detail(freqs, psd, main["freq"], window)
         z = detail["zeta"]
     else:
@@ -1268,6 +1319,18 @@ def fit(kfit, cd, *, sweep_max, scv=5., shapers=None,
     design_z = z if z is not None and 0.01 <= z <= 0.3 else None
     best, all_shapers, curves = kfit.scan(
         cd, use, design_z, scv, (None, search_end, .2), max_freq)
+    # 0.44.0 (finding 45): what the installed firmware's SHAPER_CALIBRATE
+    # picks from this recording, worked out exactly as it does: its own list
+    # of types and frequencies, its fixed damping, no max_smoothing (unset in
+    # the config). One more search; the curves are cached.
+    try:
+        stock = kfit.scan(cd, None, None, scv, None, max_freq,
+                          stock_smoothing if stock_smoothing
+                          is not STOCK_UNKNOWN else None)[0]
+    except CompatError:
+        raise
+    except Exception:
+        stock = None
 
     # what each row leaves at the main peak (left_at_peak), worked out once
     # per shaper and frequency
@@ -1354,7 +1417,17 @@ def fit(kfit, cd, *, sweep_max, scv=5., shapers=None,
                        after_corner=(lambda r: after_corner(r.name, r.freq))
                        if score and ring else None,
                        peak_hz=main["freq"] if main and not judges else None,
-                       policy=policy)
+                       policy=policy,
+                       ring_left=(lambda r: after_corner(r.name, r.freq))
+                       if len(ring) > 1 else None)
+    # 0.44.0 (H.md also-noticed): the same warning when MotionCal's own
+    # recommended row is the one at the top of the search
+    rrow = next((o for o in opts if o.get("id") == rec.get("id")), None)
+    if rrow is not None and rrow["freq"] >= search_end - 0.25 \
+            and pick["freq"] < search_end - 0.25:
+        warnings.append("the recommended shaper is at the highest frequency "
+                        "tried (%.0f Hz): the real resonance may be higher; "
+                        "sweep further" % search_end)
     if judges:
         for o in opts:
             o["at_peaks"] = each.get((str(o["shaper"]),
@@ -1363,6 +1436,18 @@ def fit(kfit, cd, *, sweep_max, scv=5., shapers=None,
         notes_on_peaks(opts, rec, [{"spots": ring, "far": far}],
                        lambda o: [at_each(o["shaper"], o["freq"])], score)
     shaper_pick.mark_lots_left(opts, rec, score)        # 0.42.0, a label only
+    if stock is not None:
+        srow = _result_row(stock)
+        vs = [left_at_peak(kfit, stock.name, float(stock.freq), None, f, zt)
+              for f, zt in spots]
+        srow["at_peak_pct"] = (round(max(vs), 1) if vs and None not in vs
+                               else None)
+        if score and ring:
+            v = left_after_corner(left_at_each(
+                kfit, stock.name, float(stock.freq), None, ring), ring)
+            srow["after_corner_pct"] = None if v is None else round(v, 1)
+        add_stock_row(opts, rec, srow, design_z is None, printer_accel,
+                      stock_label(stock_smoothing))
     peak_info = None
     if judges:
         peak_info = {"freq": None, "band_pct": shaper_pick.PEAK_BAND_PCT,
@@ -1400,7 +1485,98 @@ def fit(kfit, cd, *, sweep_max, scv=5., shapers=None,
             out["after_corner"] = {"peaks": ring, "out_of_reach": far}
     if policy.get("figure_unknown"):
         out["figure_unknown"] = True
+    if stock is not None:
+        out["stock"] = {"shaper": stock.name, "freq": round(float(stock.freq), 1),
+                        "label": stock_label(stock_smoothing)}
+    if no_rec:
+        no_recommendation(out, no_rec, float(sweep_max), top)
     return out
+
+
+def no_recommendation(out, kind, sweep_max, top=None):
+    """0.44.0: take the recommendation off a result (in place). The rows
+    stay as information, the recommended row becomes the best fit (as
+    tips.mark_untrusted does), and "untrusted" carries the sentence, so the
+    page, the report and the printer's own look-up treat it as no
+    recommendation. kind: "above_sweep" or "no_signal"."""
+    if kind == "above_sweep":
+        text = ("The resonance is above the top of the sweep (%.0f Hz): the "
+                "response was still rising where the sweep stopped, so no "
+                "shaper is recommended and no damping is measured. Run the "
+                "test with a higher top frequency." % sweep_max)
+    else:
+        text = ("This recording shows no usable resonance (%s), so no shaper "
+                "is recommended. Check that the sensor is fixed firmly to the "
+                "toolhead and that it is the one that moved, then run the "
+                "test again." % ("no peak was found" if not top else
+                                 "the strongest response is only %.0e; a "
+                                 "sweep normally reaches 1e4 or more" % top))
+    rec = out.setdefault("recommend", {})
+    shaper_pick.withdraw(out)
+    rec.update(no_recommendation=kind, text=text, robust_id=None,
+               max_accel_id=None)
+    rec.pop("traded", None)
+    if isinstance(rec.get("peak"), dict):
+        rec["peak"] = dict(rec["peak"], text="", better=None)
+    out["untrusted"] = text
+    out["design_damping"] = None
+    if kind == "above_sweep":
+        out["damping"] = None
+        out["damping_raw"] = None
+        out["damping_detail"] = None
+        if out.get("at_peak"):
+            out["at_peak"] = dict(out["at_peak"], damping=None)
+    return out
+
+
+def stock_label(max_smoothing=None):
+    """R3 5: the row's label. The run says what [resonance_tester]
+    max_smoothing was (a number or none set): the plain label. Otherwise the
+    row is worked out with none and says so."""
+    if max_smoothing is STOCK_UNKNOWN:
+        return STOCK_LABEL + " (no max_smoothing set)"
+    return STOCK_LABEL
+
+
+def add_stock_row(opts, rec, srow, same_damping, printer_accel=None,
+                  label=None):
+    """0.44.0 (finding 45): put the row of what SHAPER_CALIBRATE would pick
+    among the options (after the main rows), and recommend["stock_pick"].
+    same_damping: the other rows were fitted with the firmware's default
+    damping too (none was measured), so an equal row is the same fit."""
+    twin = None
+    if same_damping:
+        twin = next((o for o in opts if o["shaper"] == srow["shaper"]
+                     and abs(o["freq"] - srow["freq"]) < 0.06), None)
+    label = label or STOCK_LABEL
+    if twin is not None:
+        twin["also"].append(label)
+        twin["stock"] = True
+        row = twin
+    else:
+        used = set(o.get("id") for o in opts)
+        n = len(opts)
+        while "o%d" % n in used:
+            n += 1
+        row = dict(srow)
+        if row.get("score") is not None:
+            # the last digits depend on how the firmware's search was cached
+            row["score"] = float("%.10g" % row["score"])
+        row.update(id="o%d" % n, group="stock", label=label, also=[],
+                   target=None, tier="all", role=None, why=None,
+                   caution=caution_for(row["shaper"]) or None,
+                   meets=(printer_accel is None
+                          or row["max_accel"] >= printer_accel - 50.),
+                   stock=True, damping_used=None)
+        at = max([i + 1 for i, o in enumerate(opts) if o.get("tier") == "main"]
+                 or [0])
+        opts.insert(at, row)
+    main = next((o for o in opts if o.get("id") == rec.get("id")), None)
+    rec["stock_pick"] = {
+        "id": row["id"], "shaper": row["shaper"], "freq": row["freq"],
+        "same": bool(main is not None and main["shaper"] == row["shaper"]
+                     and abs(main["freq"] - row["freq"]) < 0.06)}
+    return row
 
 
 def _hz(f):
@@ -1650,6 +1826,18 @@ def less_soft(c, d):
                 or v > sp.SOFT_MAX + 1e-9:
             continue
         pool.append((v, c.smoothing(r), r, any(r is q for q in own)))
+    guard = getattr(c, "leaves_more", None) or (lambda _a, _b: False)
+    ring = getattr(c, "ring", None)
+
+    def traded_ok(r):
+        """0.44.0: the trade 0.42.0 made on purpose stays: a fit with half
+        the smoothing may leave up to SOFT_PTS more over all resonances
+        than the first pick (measured from the first pick, so several
+        steps cannot add up to more)."""
+        if ring is None:
+            return True
+        a, b0 = ring(r), ring(first)
+        return a is None or b0 is None or a <= b0 + sp.SOFT_PTS + 1e-9
     now = first
     while True:
         v0, s0 = fig(now), c.smoothing(now)
@@ -1657,10 +1845,14 @@ def less_soft(c, d):
             break
         ok = [x for x in pool if
               (x[1] <= sp.SOFT_HALF * s0 + 1e-9
-               and x[0] <= v0 + sp.SOFT_PTS + 1e-9)
+               and x[0] <= v0 + sp.SOFT_PTS + 1e-9
+               and traded_ok(x[2]))
+              # 0.44.0 (finding 39): the other way in never goes to a fit
+              # that leaves more over all resonances than the pick
               or (x[3] and base_type(x[2].name) != base_type(now.name)
                   and x[1] <= sp.SOFT_SAME * s0 + 1e-9
-                  and x[0] <= GOOD_PCT + 1e-9)]
+                  and x[0] <= GOOD_PCT + 1e-9
+                  and not guard(x[2], now))]
         if not ok:
             break
         # the least left; equal: the less smoothing (each step takes away a
@@ -1980,7 +2172,7 @@ def options(curves, klipper_pick, printer_accel=None, who="Klipper",
 
 def choose(curves, klipper_pick, printer_accel=None, who="Klipper",
            type_picks=None, at_peak=None, peak_hz=None, policy=None,
-           after_corner=None):
+           after_corner=None, ring_left=None):
     """Real choices instead of one answer: (options, recommend).
 
     Main rows first (group "recommended", tier "main"), at most three:
@@ -2052,7 +2244,15 @@ def choose(curves, klipper_pick, printer_accel=None, who="Klipper",
     * "type": each shaper type's own best fit, and its best fit that still
       reaches the printer's max_accel.
 
-    Ties go to the lower smoothing. Duplicates are merged."""
+    Ties go to the lower smoothing. Duplicates are merged.
+
+    ring_left: (0.44.0, finding 39) ring_left(result) -> what the fit leaves
+    after a corner over ALL the resonances of the sweep (MotionCal's own
+    estimate, on every firmware), or None. The two rules that move the
+    recommendation away from the list's choice (the stand-in for the main
+    peak, and "needlessly soft") may then move it only to a fit that leaves
+    no more by that estimate (as shown, one decimal); otherwise the
+    candidate stays. The owner's decision, 24 December 2026."""
     pol = dict(shaper_pick.default_policy())
     pol.update(policy or {})
     # the firmware's figure is a score, not a share of the vibration
@@ -2143,6 +2343,21 @@ def choose(curves, klipper_pick, printer_accel=None, who="Klipper",
     def fine(r):
         return peak(r) is None or peak(r) <= pol["peak_lot"] + 1e-9
 
+    def ring(r):
+        """What a fit leaves after a corner over all resonances, as shown."""
+        if ring_left is None:
+            return None
+        try:
+            v = ring_left(r)
+        except Exception:
+            return None
+        return None if v is None else round(float(v), 1)
+
+    def leaves_more(other, r):
+        """0.44.0: `other` leaves more over all resonances than `r`."""
+        a, b = ring(other), ring(r)
+        return a is not None and b is not None and a > b + 1e-9
+
     def stand_in(r, pool):
         """For a candidate that leaves a lot at the main peak: when a row of
         `pool` (the rows on offer) leaves PEAK_MUCH_LESS of that or less
@@ -2162,7 +2377,10 @@ def choose(curves, klipper_pick, printer_accel=None, who="Klipper",
         ok = [(i, c) for i, c in flat
               if c is not r and standing(c) != "over" and peak(c) is not None
               and fine(c) and smooth_of(c) <= smooth_of(r) + 1e-9]
-        return min(ok, key=lambda x: smooth_of(x[1])) if ok else None
+        b = min(ok, key=lambda x: smooth_of(x[1])) if ok else None
+        if b is not None and leaves_more(b[1], r):
+            return None         # 0.44.0 (finding 39): the candidate stays
+        return b
 
     def settle(seq, pool=None):
         """From candidates [(type index, r)] in list order: those on the line
@@ -2227,6 +2445,7 @@ def choose(curves, klipper_pick, printer_accel=None, who="Klipper",
     ctx.fams, ctx.flat = fams, flat
     ctx.peak, ctx.left, ctx.smoothing = peak, _left, smooth_of
     ctx.judge = peak if after_corner is None else corner
+    ctx.ring, ctx.leaves_more = ring, leaves_more
     ctx.where = lambda: ("at the main peak" if after_corner is None
                          else "after a corner")
     ctx.barred = lambda r: bool(getattr(r, "barred", False))
@@ -2246,7 +2465,10 @@ def choose(curves, klipper_pick, printer_accel=None, who="Klipper",
             row = result_row(r)
             for o in out:    # the same shaper within 1.5 Hz and 0.3 points: one row
                 if o["shaper"] == row["shaper"] and abs(o["freq"] - row["freq"]) < 1.5 \
-                        and abs(o["vibrations_pct"] - row["vibrations_pct"]) < 0.3:
+                        and abs(o["vibrations_pct"] - row["vibrations_pct"]) < 0.3 \
+                        and (target is None or o["max_accel"] >= target - 50.):
+                    # 0.44.0 (H.md also-noticed): never a label the row does
+                    # not meet (an acceleration it does not reach)
                     o["also"].append(label)
                     return o
             row.update(id="o%d" % len(out), group=group, label=label, also=[],
@@ -2387,8 +2609,8 @@ def choose(curves, klipper_pick, printer_accel=None, who="Klipper",
         pk = [(n, r) for n, r in cand if n == klipper_pick["shaper"]
               and abs(float(r.freq) - klipper_pick["freq"]) < 0.06]
         if pk:
-            add("klipper", ("Best score (%s's choice)" if score
-                            else "Lowest vibration (%s's choice)") % who, *pk[0])
+            add("klipper", (FW_LABEL_SCORE if score else FW_LABEL) % who,
+                *pk[0])
         ladder = sorted(ACCEL_LADDER)
         if printer_accel:
             mine = best_at(printer_accel)
@@ -2612,7 +2834,10 @@ def combine(kfit, sensors, *, scv=5., printer_accel=None, policy=None,
     score = pol.get("figure") == "score"
     use = [s for s in sensors
            if s.get("fit") and (s["fit"].get("main_peak") or {}).get("freq")
-           and s["fit"].get("at_peak")]
+           and s["fit"].get("at_peak")
+           # 0.44.0: not a recording without a recommendation of its own
+           # (resonance above the sweep, no usable signal)
+           and not (s["fit"].get("recommend") or {}).get("no_recommendation")]
     if len(use) < 2:
         return None
     chips = [str(s["chip"]) for s in use]
@@ -2627,6 +2852,9 @@ def combine(kfit, sensors, *, scv=5., printer_accel=None, policy=None,
     for q in rings:
         q["spots"], q["far"] = q.get("peaks") or [], q.get("out_of_reach") or []
     alone = []
+    # 0.44.0 (finding 51): each sensor's resonances before the small-peak
+    # rule, for each sensor's own figure beside the combined one
+    full = [[dict(p) for p in q["spots"]] for q in rings]
     if all(q["spots"] for q in rings):
         alone = seen_by_all(rings, shaper_pick.AGREE_BINS * max(
             [float(s["fit"]["freqs"][1]) - float(s["fit"]["freqs"][0])
@@ -2659,13 +2887,21 @@ def combine(kfit, sensors, *, scv=5., printer_accel=None, policy=None,
         j.peaks = [None if v is None else round(v, 1) for v in pk]
         j.peak = (None if any(v is None for v in j.peaks)
                   else max(j.peaks))
-        j.corners = j.corner = None
-        if by_corner:
+        j.corners = j.corner = j.ring = None
+        if all(q["spots"] for q in rings):
             cs = [left_after_corner(e, q["spots"]) for e, q in
                   zip(at_each(name, freq, damping), rings)]
-            j.corners = [None if v is None else round(v, 1) for v in cs]
-            j.corner = (None if any(v is None for v in cs)
-                        else max(j.corners))
+            rc = [None if v is None else round(v, 1) for v in cs]
+            # 0.44.0: the guard of finding 39 on every firmware
+            j.ring = None if any(v is None for v in rc) else max(rc)
+            if by_corner:
+                j.corners, j.corner = rc, j.ring
+        j.own_corners = None
+        if alone and by_corner:
+            oc = [left_after_corner(left_at_each(kfit, name, float(freq),
+                                                 damping, sp), sp)
+                  for sp in full]
+            j.own_corners = [None if v is None else round(v, 1) for v in oc]
         j.src, j.own = list(src), list(own)
         j.barred = bool(score and max(j.figs)
                         > shaper_pick.BOTH_SCORE_MAX + 1e-9)
@@ -2731,7 +2967,8 @@ def combine(kfit, sensors, *, scv=5., printer_accel=None, policy=None,
                        printer_accel, who, type_picks=picks,
                        at_peak=lambda r: r.peak, peak_hz=None, policy=pol,
                        after_corner=(lambda r: r.corner) if by_corner
-                       else None)
+                       else None,
+                       ring_left=lambda r: getattr(r, "ring", None))
     by = {(j.name, round(j.freq, 1)): j for j in judged}
 
     def more(row):
@@ -2740,13 +2977,14 @@ def combine(kfit, sensors, *, scv=5., printer_accel=None, policy=None,
             row["figs"], row["at_peaks"] = j.figs, j.peaks
             if j.corners is not None:
                 row["after_corners"] = j.corners
+            if j.own_corners is not None:
+                row["own_corners"] = j.own_corners
             if j.barred:
                 row["barred"] = True
             row["from"], row["own"] = list(j.src), list(j.own)
         return row
-    own_label = "%s (%s's choice)" % ("Best score" if score
-                                      else "Lowest vibration", who)
-    new_label = "%s's own pick from %s" % (who, " + ".join(fw.own) or "?")
+    own_label = (FW_LABEL_SCORE if score else FW_LABEL) % who
+    new_label = FW_LABEL_BOTH % (who, " + ".join(fw.own) or "?")
     for o in opts:
         more(o)
         if o["label"] == own_label:
@@ -2787,6 +3025,31 @@ def combine(kfit, sensors, *, scv=5., printer_accel=None, policy=None,
         return d
     rows = [more(plain(j)) for j in sorted(
         judged, key=lambda j: (order.get(j.name, 99), j.freq))]
+    # 0.44.0 (finding 45): what SHAPER_CALIBRATE would pick, judged on every
+    # recording with its own fixed damping: of the sensors' own stock picks,
+    # the one that does better on the recording where it does worse
+    sjs = []
+    for s in use:
+        st = s["fit"].get("stock")
+        if not st:
+            continue
+        try:
+            sjs.append(judge_on_all(st["shaper"], float(st["freq"]), None,
+                                    own=[str(s["chip"])]))
+        except CompatError:
+            raise
+        except Exception:
+            continue
+    if sjs:
+        j = min(sjs, key=lambda j: (decides(j), j.smoothing))
+        srow = dict(plain(j), figs=j.figs, at_peaks=j.peaks, own=list(j.own))
+        srow["from"] = []
+        if j.corners is not None:
+            srow["after_corners"] = j.corners
+        if j.own_corners is not None:
+            srow["own_corners"] = j.own_corners
+        add_stock_row(opts, rec, srow, False, printer_accel,
+                      (use[0]["fit"].get("stock") or {}).get("label"))
     cur = None
     if current and kfit.has(current.get("shaper")):
         try:
@@ -2796,6 +3059,8 @@ def combine(kfit, sensors, *, scv=5., printer_accel=None, policy=None,
                        figs=j.figs, at_peaks=j.peaks)
             if j.corners is not None:
                 cur["after_corners"] = j.corners
+            if j.own_corners is not None:
+                cur["own_corners"] = j.own_corners
         except Exception:
             cur = None
 
@@ -2863,6 +3128,7 @@ def combine(kfit, sensors, *, scv=5., printer_accel=None, policy=None,
         "fitted_by": kfit.flavour(), "figure": pol.get("figure") or "share"}
     if alone:
         out["seen_by_one"] = alone
+        out["seen_by_one_text"] = seen_by_one_text(alone)
     if by_corner:
         out["after_corner"] = {"sensors": [
             {"chip": q["chip"], "peaks": q["spots"], "out_of_reach": q["far"]}
@@ -2891,18 +3157,33 @@ def score_current(kfit, r, cur):
         cur["after_corner_pct"] = None if v is None else round(v, 1)
 
 
+# 0.44.0 (0.43.1 review, finding 52; the owner's decision of 24 December
+# 2026): a change of shaper is recommended only when it leaves at least
+# KEEP_GAIN_PTS percentage points less ringing, or at least KEEP_SMOOTH_PCT
+# percent less smoothing with no more ringing. Otherwise the setting in use
+# is as good, and the result says so. Every ringing figure the table shows
+# for the result counts (the firmware's share or MotionCal's figure after a
+# corner, and what is left at the main peak): a gain of KEEP_GAIN_PTS on any
+# of them is a reason to change.
+KEEP_GAIN_PTS = 0.5
+KEEP_SMOOTH_PCT = 10.0
+
+
 def keep_current(entry):
-    """recommend["keep"], when the setting the printer had is at least as
-    good as the recommended row: no more left by either figure of the table
-    and no more smoothing, all as shown. Information only."""
+    """recommend["keep"], when the setting the printer had is as good as the
+    recommended row by the rule above. The other rows stay usable."""
     row, cur = recommended_row(entry), entry.get("current")
     rr = entry.get("recommend") or {}
     if not rr.get("id") or not row or not cur \
+            or entry.get("untrusted") or rr.get("no_recommendation") \
             or cur.get("vibrations_pct") is None \
+            or cur.get("smoothing") is None \
             or not recommendable(cur["shaper"]):    # never said of a ZV
+        rr.pop("keep", None)
         return
     if str(cur["shaper"]).lower() == str(row["shaper"]).lower() \
             and abs(float(cur["freq"]) - float(row["freq"])) < 0.11:
+        rr.pop("keep", None)
         return                              # it is the recommended row
     if entry.get("figure") == "score":
         keys = [("after_corner_pct", "after a corner")] \
@@ -2910,22 +3191,37 @@ def keep_current(entry):
     else:
         keys = [("vibrations_pct", "of the vibration")]
     keys.append(("at_peak_pct", "at the main peak"))
-    said = []
+    pairs = []
     for k, words in keys:
         a, b = cur.get(k), row.get(k)
-        if a is None or b is None or round(a, 1) > round(b, 1) + 1e-9:
-            return
-        said.append("%.1f %% %s against %.1f %%" % (a, words, b))
-    a, b = round(cur["smoothing"], 3), round(row["smoothing"], 3)
-    if a > b + 1e-9:
+        if a is None or b is None:
+            continue
+        pairs.append((k, words, round(float(a), 1), round(float(b), 1)))
+    if not pairs:
+        rr.pop("keep", None)
         return
+    gain = max(a - b for _k, _w, a, b in pairs)
+    worse = any(b > a + 1e-9 for _k, _w, a, b in pairs)
+    sa, sb = round(float(cur["smoothing"]), 4), round(float(row["smoothing"]), 4)
+    smooth_gain = 100. * (sa - sb) / sa if sa > 0 else 0.
+    if gain >= KEEP_GAIN_PTS - 1e-9 or (
+            smooth_gain >= KEEP_SMOOTH_PCT - 1e-9 and not worse):
+        rr.pop("keep", None)
+        return                              # the change is worth making
+    k, words, a, b = pairs[0]
     rr["keep"] = {
         "shaper": cur["shaper"], "freq": round(float(cur["freq"]), 1),
-        "text": "%s, the setting the printer had when this was measured, is "
-                "at least as good here (it leaves %s, with %s smoothing), so "
-                "there is no need to change it." % (
-                    _row_name(cur), " and ".join(said),
-                    "the same" if a == b else "less")}
+        "rule": "gain", "figure": k, "ringing_pct": [a, b],
+        "smoothing": [sa, sb],
+        "text": "%s, the setting in use when this was measured, is as good: "
+                "%s would leave %s, and smooth %.3f mm against %.3f mm. A "
+                "change is worth it only for at least %g percentage point "
+                "less ringing, or at least %g %% less smoothing with no more "
+                "ringing. No need to change." % (
+                    _row_name(cur), _row_name(row), " and ".join(
+                        "%.1f %% %s against %.1f %%" % (bb, ww, aa)
+                        for _kk, ww, aa, bb in pairs), sb, sa,
+                    KEEP_GAIN_PTS, KEEP_SMOOTH_PCT)}
 
 
 def score_shaper(kfit, cd, name, freq, damping_ratio_=None, scv=5.,
@@ -2942,11 +3238,13 @@ def score_shaper(kfit, cd, name, freq, damping_ratio_=None, scv=5.,
     return out
 
 
-def response(kfit, name, freq, freqs, damping=0.1):
-    """Shaper's worst-case vibration ratio over Klipper's test dampings."""
+def response(kfit, name, freq, freqs, damping=None):
+    """Shaper's worst-case vibration ratio over Klipper's test dampings.
+    damping: the damping the shaper is built for, as it is saved (0.44.0,
+    H.md also-noticed; before, the firmware's default was always used)."""
     vals = np.zeros(len(freqs))
     for dr in kfit.cal_mod.TEST_DAMPING_RATIOS:
-        vals = np.maximum(vals, kfit.ratio(name, freq, dr, freqs))
+        vals = np.maximum(vals, kfit.ratio(name, freq, dr, freqs, damping))
     return vals
 
 
@@ -2963,4 +3261,10 @@ def snippet(axis, pick, damping, bound=False):
             lines.append("# damping: %.3f or less (the peak is too narrow to "
                          "measure well)" % damping)
         lines.append("damping_ratio_%s: %.3f" % (axis, damping))
+    else:
+        # 0.44.0 (H.md also-noticed): no damping was measured, so the shaper
+        # was fitted with the firmware's default; say so, or a damping saved
+        # by an earlier run would stay in use with the new type and frequency
+        lines.append("# no damping could be measured: the firmware's default")
+        lines.append("damping_ratio_%s: %.3f" % (axis, DEFAULT_DAMPING))
     return "\n".join(lines)

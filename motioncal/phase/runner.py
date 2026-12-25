@@ -33,6 +33,58 @@ class RunError(Exception):
     pass
 
 
+HARMONICS_MAX = 16          # the highest harmonic order a list may name
+HARMONICS_MOST = 8          # and how many it may name (the helper's slots)
+
+
+def _parse_list(text, option, example, integer=False):
+    """Numbers separated by commas typed into OPTION= (0.44.0): anything
+    else is a RunError naming the option, never an internal error."""
+    raw = str(text).strip()
+    if not raw:
+        raise RunError("%s is empty; give numbers separated by commas, such as "
+                       "%s=%s" % (option, option, example))
+    out = []
+    for part in raw.split(","):
+        s = part.strip()
+        try:
+            v = int(s) if integer else float(s)
+        except ValueError:
+            raise RunError("%s=%s: %r is not a %snumber; give numbers separated "
+                           "by commas, such as %s=%s"
+                           % (option, raw, s, "whole " if integer else "",
+                              option, example))
+        if not math.isfinite(v):
+            raise RunError("%s=%s: %r is not a usable number" % (option, raw, s))
+        out.append(v)
+    return out
+
+
+def parse_harmonics(text, most=HARMONICS_MOST):
+    """HARMONICS=1,2,4 -> [1, 2, 4]: whole numbers 1..16, at most 8."""
+    hs = _parse_list(text, "HARMONICS", "1,2,4", integer=True)
+    if any(not 1 <= h <= HARMONICS_MAX for h in hs):
+        raise RunError("HARMONICS=%s: each harmonic must be 1 to %d"
+                       % (text, HARMONICS_MAX))
+    hs = sorted(set(hs))
+    if len(hs) > most:
+        raise RunError("HARMONICS=%s: at most %d harmonics" % (text, most))
+    return hs
+
+
+def parse_speeds(text, most=None):
+    """SPEEDS=30,60,90 -> sorted motor speeds, every one above 0; with most,
+    no more than that many (the helper's table length)."""
+    vs = _parse_list(text, "SPEEDS", "30,60,90")
+    if any(v <= 0. for v in vs):
+        raise RunError("SPEEDS=%s: every speed must be above 0" % text)
+    vs = sorted(set(vs))
+    if most is not None and len(vs) > most:
+        raise RunError("SPEEDS=%s: %d speeds; a phase table holds at most %d, "
+                       "so give %d or fewer" % (text, len(vs), most, most))
+    return vs
+
+
 class PhaseRunner:
     def __init__(self, ml, control):
         self.ml = ml                     # klippy_extras MotionCal instance
@@ -87,7 +139,12 @@ class PhaseRunner:
         steppers = {s.get_name(): s for s in kin.get_steppers()}
         from .. import kinematics
         grads = kinematics.gradients_from(list(steppers.values()), center)
-        u = kinematics.motor_direction(grads, name)
+        try:
+            u = kinematics.motor_direction(grads, name)
+        except kinematics.KinematicsError as e:
+            # 0.44.0: a CoreXZ motor (it moves Z) is refused, not a shutdown
+            raise RunError("%s; phase correction is for motors that move "
+                           "X and Y only" % (e,))
         motor = self.control.engine.motors[name]
         period = motor.period()
         ref = motor.reference()
@@ -112,7 +169,9 @@ class PhaseRunner:
         extend_to: a motor speed the list should reach anyway (verification
         follows the table it checks)."""
         req = gcmd.get("SPEEDS", None)
-        speeds = sorted({float(v) for v in req.split(",")}) if req else default
+        if req is not None and not str(req).strip():
+            req = None
+        speeds = parse_speeds(req, self._max_speeds()) if req else default
         vmax, _ = self.ml._cfg_limits()
         asked = gcmd.get_float("MAX_SPEED", None, above=5.)
         max_th = vmax if asked is None else asked
@@ -158,6 +217,21 @@ class PhaseRunner:
                 note += ("; the printer's max_velocity of %g mm/s is the "
                          "ceiling" % vmax)
         return ok, skipped, note
+
+    def _max_speeds(self):
+        """How many speeds a user list may have: what one table series can
+        hold, less the two end points a table adds (0.44.0)."""
+        try:
+            mp = int(self.control.engine.native.max_pts)
+        except Exception:
+            return None
+        return max(1, mp - 2)
+
+    def _max_harmonics(self):
+        try:
+            return min(HARMONICS_MOST, int(self.control.engine.native.max_harm))
+        except Exception:
+            return HARMONICS_MOST
 
     def _pass_seconds(self, v, geo, accel):
         a = accel / geo["un"]
@@ -302,8 +376,9 @@ class PhaseRunner:
         engine = self.control.engine
         names = self.ml._motor_names(gcmd)
         harm_req = gcmd.get("HARMONICS", None)
-        harmonics = sorted({int(h) for h in harm_req.split(",")}) if harm_req \
-            else [1, 2, 4]
+        harmonics = (parse_harmonics(harm_req, self._max_harmonics())
+                     if harm_req is not None and str(harm_req).strip()
+                     else [1, 2, 4])
         _, amax = self.ml._cfg_limits()
         accel = min(gcmd.get_float("ACCEL", self.ml.survey_accel, above=100.),
                     amax)
@@ -469,16 +544,25 @@ class PhaseRunner:
                        # ... and points left out of the table because the
                        # value filled in from both neighbours was kept
                        "kept_neighbours": filled}
-                runs.save_npz(
-                    os.path.join(run_dir, runs.RAW, "phasecal_%s.npz" % name),
-                    {"t": np.concatenate(raw["t"]),
-                     "xyz": np.concatenate(raw["xyz"]),
-                     "mcu": np.concatenate(raw["mcu"]),
-                     "offsets": np.array(raw["offsets"], dtype=np.int64)},
-                    {"stepper": name, "u": list(geo["u"]),
-                     "step_dist": step_dist, "period_mm": geo["period"],
-                     "turn0": geo["turn0"], "passes": raw["passes"]})
                 return prof, res
+
+            def save_raw():
+                # 0.44.0: written after the table is stored; a full disk
+                # here costs the raw recording only, never the table
+                from .. import runs
+                try:
+                    runs.save_npz(
+                        os.path.join(run_dir, runs.RAW, "phasecal_%s.npz" % name),
+                        {"t": np.concatenate(raw["t"]),
+                         "xyz": np.concatenate(raw["xyz"]),
+                         "mcu": np.concatenate(raw["mcu"]),
+                         "offsets": np.array(raw["offsets"], dtype=np.int64)},
+                        {"stepper": name, "u": list(geo["u"]),
+                         "step_dist": step_dist, "period_mm": geo["period"],
+                         "turn0": geo["turn0"], "passes": raw["passes"]})
+                    return None
+                except (OSError, ValueError) as e:
+                    return "%s: %s" % (type(e).__name__, e)
             prof, res = self._off(work_out)
             if res["remeasured"]:
                 kept, left = cal.outcome(res["remeasured"])
@@ -511,11 +595,33 @@ class PhaseRunner:
                 self.ml._msg(gcmd, "%s: no point accepted; the previous profile "
                              "is kept" % name)
             else:
-                self.control.store.save(prof)
+                # checked before it is stored: a table the helper cannot
+                # hold is refused with the old one left in place
+                try:
+                    geo["motor"].check_profile(prof)
+                except eng.PhaseError as e:
+                    raise RunError("%s: the new table cannot be used (%s); the "
+                                   "previous one is kept" % (name, e))
+                try:
+                    self.control.store.save(prof)
+                except OSError as e:
+                    raise RunError("%s: the new table could not be stored (%s: "
+                                   "%s); the previous one is kept"
+                                   % (name, type(e).__name__, e))
                 engine.load(name, prof)
+                released = getattr(self.control, "released", None)
+                if released is not None:
+                    released(name, gcmd)    # Off no longer holds
                 engine.set_enabled([name], True)
                 self.ml._msg(gcmd, "%s: profile saved (%d table points) and "
                              "switched on" % (name, prof.point_count()))
+            lost = self._off(save_raw)
+            if lost:
+                w = ("%s: the raw recording of the calibration was not saved "
+                     "(%s); the table is stored. Free some space on the "
+                     "printer's storage" % (name, lost))
+                meta.setdefault("warnings", []).append(w)
+                self.ml._msg(gcmd, "warning: " + w)
             results[name] = res
         return results
 
@@ -559,6 +665,21 @@ class PhaseRunner:
             est = sum(self._pass_seconds(v, geo, accel) for v, _, _ in sched)
             self.ml._msg(gcmd, "%s: about %.0f min" % (name, est / 60.))
             was_on = motor.attached
+            # 0.44.0: a table that is held back (driver setup changed, angle
+            # unknown...) would make the ON passes equal the OFF passes and
+            # the verdict meaningless: refused with the reason instead
+            why = self._held_back(name, motor, was_on)
+            if why is not None:
+                text = ("%s: correction held back: %s; nothing to verify. "
+                        "Calibrate again after a driver setting change"
+                        % (name, why))
+                if len(names) == 1 or not any(
+                        engine.motors.get(n) is not None
+                        and engine.motors[n].profile is not None
+                        for n in names if n != name):
+                    raise RunError(text)
+                self.ml._msg(gcmd, text)
+                continue
             rows = []
             raw = {"t": [], "xyz": [], "mcu": [], "offsets": [], "passes": []}
             try:
@@ -568,6 +689,14 @@ class PhaseRunner:
                                          "%s verification %g mm/s, %s (%d/%d)"
                                          % (name, v, arm, i + 1, len(sched)))
                     engine.set_enabled([name], arm == "on")
+                    if arm == "on":
+                        motor.sync()
+                        if motor.mute_reason is not None:
+                            raise RunError(
+                                "%s: correction held back during the "
+                                "verification: %s; the result would mean "
+                                "nothing, so it was stopped"
+                                % (name, motor.mute_reason))
                     s, mcu = self._pass(geo, center, v, accel, chip)
                     raw["offsets"].append(sum(len(a) for a in raw["t"]))
                     raw["t"].append(s[:, 0].copy())
@@ -604,7 +733,7 @@ class PhaseRunner:
 
                     def save():
                         from .. import runs
-                        runs.save_npz(
+                        return runs.save_npz(
                             os.path.join(run_dir, runs.RAW,
                                          "phasever_%s.npz" % name),
                             {"t": np.concatenate(raw["t"]),
@@ -616,7 +745,14 @@ class PhaseRunner:
                              "step_dist": step_dist,
                              "period_mm": geo["period"], "turn0": geo["turn0"],
                              "passes": raw["passes"]})
-                    self._off(save)
+                    try:
+                        self._off(save)
+                    except (OSError, ValueError) as e:
+                        # 0.44.0: a full disk costs the raw data only
+                        w = ("%s: the raw recording of the verification was "
+                             "not saved (%s: %s)" % (name, type(e).__name__, e))
+                        meta.setdefault("warnings", []).append(w)
+                        self.ml._msg(gcmd, "warning: " + w)
             made = (motor.profile.meta or {}).get("chip")
             profile = motor.profile
 
@@ -669,6 +805,18 @@ class PhaseRunner:
                 self.ml._msg(gcmd, "%s: %s" % (name, res["advice"]))
             results[name] = res
         return results
+
+    def _held_back(self, name, motor, was_on):
+        """Why the table of this motor cannot be applied now (None: it can).
+        Switches it on for a moment to ask, then back as it was."""
+        engine = self.control.engine
+        try:
+            engine.set_enabled([name], True)
+            motor.sync()
+            return motor.mute_reason
+        finally:
+            if not was_on:
+                engine.set_enabled([name], False)
 
     def _broadband(self, geo, s, mcu, v, sign):
         st = geo["stepper"]

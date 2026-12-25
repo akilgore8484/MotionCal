@@ -111,7 +111,8 @@ async def main():
               r["next"] and side_by_side(r) and abs(r["st"]["w"] - ov["st"]["w"]) < 4
               and abs(r["cam"]["w"] - ov["cam"]["w"]) < 4, (r["st"], r["cam"], ov["st"], ov["cam"]))
         check("Experimental: still one Status card in the page (no id twice)",
-              r["n"] == {"st": 1, "stop": 0, "log": 1, "cam": 1, "card": 1}, r["n"])
+              # 0.44.0 (finding 35): the stop button is part of the card and only hidden while nothing runs
+              dict(r["n"], stop=0) == {"st": 1, "stop": 0, "log": 1, "cam": 1, "card": 1} and r["n"]["stop"] <= 1, r["n"])
         check("Experimental: same content as on the Overview, with the help icon",
               r["head"] == ov["head"] and r["text"] == ov["text"] and r["help"], (r["text"], ov["text"]))
         check("Experimental: 'Run an experimental test' is below the top row, at full width",
