@@ -305,7 +305,7 @@ def make_run(data, run_id, kind="even", axes="xy", speed=None, passes=3, tag=Non
     return res
 
 
-# 0.45.0: Alan's own drag map runs of 25 Dec 2026 (helper B keeps them as test data in tests/data/real_0441/): run id -> what it
+# 0.45.0: Alan's own drag map runs of 25 Dec 2026 (helper B keeps them as test data in tests/data/real_0441/ and real_0450/): run id -> what it
 # was. load_real() copies one into the mock's data folder and puts its stored readings through drag.py's analysis as it is
 # now, so the page shows real readings with the current analysis.
 REAL = {
@@ -313,9 +313,15 @@ REAL = {
     "20261225-161758": "Mercury One.1, X and Y at 100 mm/s, 50 % less current",
     "20261225-161656": "Mercury One.1, X and Y at 200 mm/s, 50 % less current: stopped in the first warm-up stroke",
     "20261225-162849": "SecKit (CoreXY, TMC2240), X and Y at 100 mm/s, 50 % less current, a hand pressing on the carriage near Y 125",
+    # 0.45.1: Alan's Voron 2.4 (CoreXY, TMC5160 in SpreadCycle, the printer's SGT stepper_x 0, stepper_y -1), all four stopped
+    # by 0.45.0 in the first slow warm-up stroke (40 mm/s) before the SGT search could raise SGT (tests/data/real_0450)
+    "20261225-201905": "Voron 2.4 (TMC5160), X at 100 mm/s, 50 % less current: stopped at 40 mm/s, stepper_y read 0 throughout",
+    "20261225-202121": "Voron 2.4, X at 100 mm/s, 25 % less current: stopped at 40 mm/s, stepper_y mostly at 0",
+    "20261225-202232": "Voron 2.4, X at 100 mm/s, current as usual: stopped at 40 mm/s, stepper_y low (median 8)",
+    "20261225-202939": "Voron 2.4, X at 100 mm/s, current as usual with run current 1.2 A: stopped at 40 mm/s, stepper_y low (median 16.5)",
 }
-REAL_DIRS = (os.environ.get("MOCK_REALDATA", ""),
-             os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tests", "data", "real_0441"))
+_TESTS_DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tests", "data")
+REAL_DIRS = (os.environ.get("MOCK_REALDATA", ""), os.path.join(_TESTS_DATA, "real_0441"), os.path.join(_TESTS_DATA, "real_0450"))
 
 
 def real_dir(src):
@@ -357,6 +363,63 @@ def load_real(data, src, run_id=None, analyse=True):
             return json.load(f)["experimental"]["drag"]
     except (OSError, ValueError, KeyError):
         return None
+
+
+# 0.45.1: what the plugin as it is now (drag.run) does on Alan's Voron, through helper B's replay of those runs
+# (tests/test_0451_B_rehome.py: a reading that rises by about 32 counts per SGT step and falls as 1/speed, from what each
+# motor read at 40 mm/s in that run). kind:
+#   ok        the slow strokes raise SGT, X and Y are homed again before the faster strokes, the axis is measured
+#   dead      stepper_y stays at zero even at the highest SGT tried: the test stops (unchecked)
+#   homefail  homing X and Y again fails: fault "rehome"
+#   stop      a Stop after the unchecked slow stroke, before the homing: fault "unchecked", position lost
+#   alive     every reading is alive from the start: no homing
+REPLAY_KINDS = ("ok", "dead", "homefail", "stop", "alive")
+
+
+def voron_replay(data, run_id, src="20261225-201905", kind="ok"):
+    """Write run `run_id` (meta.json, raw/drag.json, results.json) as drag.run writes it on helper B's replay of Alan's
+    Voron run `src`. Returns the results' experimental.drag, or None when B's replay is not there."""
+    import sys
+    tests = os.path.join(os.path.dirname(_TESTS_DATA))
+    if tests not in sys.path:
+        sys.path.insert(0, tests)
+    try:
+        import test_0451_B_rehome as B
+        import test_mech_drag as T
+    except ImportError:
+        return None
+    from motioncal import mech
+    cut, amps, A = B.RUNS[src]
+    sim = B.voron(A if kind not in ("dead", "alive") else
+                  {"stepper_x": 40., "stepper_y": -30.} if kind == "dead" else {"stepper_x": 60., "stepper_y": 60.},
+                  k=0.5 if kind == "dead" else B.K_SGT)
+    if kind == "homefail":
+        sim.home_fail = "No trigger on x after full movement"
+    if kind == "stop":
+        sim.stop_after = 2
+    d = os.path.join(data, "runs", run_id)
+    if os.path.isdir(d):
+        import shutil
+        shutil.rmtree(d)
+    os.makedirs(os.path.join(d, "raw"))
+    meta = {"run_id": run_id, "version": "0.45.1", "created": time.time(), "tests": ["drivers", "drag"],
+            "command": "MOTIONCAL_TEST_DRAG AXIS=X CURRENT_CUT=%g CONFIRM=1" % (0 if kind in ("dead", "alive") else cut),
+            "errors": [], "warnings": []}
+    err = None
+    try:
+        drag.run(sim, T.Gcmd(CONFIRM=1, CURRENT_CUT=0 if kind in ("dead", "alive") else cut, AXIS="X"), d,
+                 list(sim.th.pos), meta)
+    except (mech.MechError, T.Stopped) as e:
+        err = str(e)
+    if err:
+        meta["errors"].append(err)
+    meta["done"], meta["finished"] = ["drivers", "drag"], time.time()
+    exp = {"drag": drag.analyze(d, meta)}
+    res = {"run_id": run_id, "analysis_version": "0.45.1", "experimental": exp, "errors": [], "summary": drag.summary_lines(exp["drag"])}
+    for name, obj in (("meta.json", meta), ("results.json", res)):
+        with open(os.path.join(d, name), "w") as f:
+            json.dump(obj, f)
+    return exp["drag"]
 
 
 def handle(script, data, applied):

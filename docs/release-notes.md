@@ -5,6 +5,17 @@ MotionCal's README up to 0.40.2. For what MotionCal is and how to install it
 see [README.md](../README.md), [install.md](install.md) and
 [commands.md](commands.md).
 
+# MotionCal 0.45.1
+
+* **Rail drag map on printers whose load reading is low at slow speed**
+  (seen on a Voron 2.4 with TMC5160 drivers and sensorless-homing SGT
+  values): the test stopped on its first slow warm-up stroke every time. It
+  now raises SGT on the slow strokes until the reading is clear of zero,
+  homes X and Y again with the printer's own settings when a slow stroke
+  could not be fully checked, and then measures. The printer's SGT in
+  printer.cfg is never changed. If that homing fails, Klipper itself switches
+  the motors off, as after any failed G28; MotionCal moves nothing more.
+
 # MotionCal 0.45.0
 
 0.45.0 makes the rail drag map see much smaller changes, adds a check for

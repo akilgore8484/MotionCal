@@ -283,7 +283,7 @@ iframe.rep{width:100%;height:75vh;border:1px solid var(--line);border-radius:8px
 .mech-drag-intro{margin:0 0 8px;white-space:normal}.mech-drag-axes{margin:6px 0 10px}.mech-drag-axes td,.mech-drag-axes th{white-space:normal;text-align:left;vertical-align:top}.mech-drag-axes td:nth-child(-n+3){white-space:nowrap}.mech-drag-go{margin:6px 0 12px;align-items:center}
 .mech-drag-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}.mech-drag-axes [data-drag-cur]{color:var(--ink2)}.mech-drag-slow{color:var(--warn)}
 .mech-drag-axis{margin:14px 0 6px;padding-top:10px;border-top:1px solid var(--line)}.mech-drag-axis h3{margin:0 0 6px}.mech-drag-axis h3 .pill{vertical-align:middle;margin-left:6px}
-.mech-drag-text{margin:0 0 6px;white-space:normal}.mech-drag-diff{border-left:3px solid var(--s5);padding-left:8px}.mech-drag-warm{margin:6px 0 10px}.mech-drag-warm ul{margin:4px 0 6px;padding-left:20px}.mech-drag-how{margin:-8px 0 8px;white-space:normal}.mech-drag-check ul,.mech-drag-notes{margin:4px 0 8px;padding-left:20px;white-space:normal}
+.mech-drag-text{margin:0 0 6px;white-space:normal}.mech-drag-diff{border-left:3px solid var(--s5);padding-left:8px}.mech-drag-rehome{border-left:3px solid var(--s1);padding-left:8px}.mech-drag-warm{margin:6px 0 10px}.mech-drag-warm ul{margin:4px 0 6px;padding-left:20px}.mech-drag-how{margin:-8px 0 8px;white-space:normal}.mech-drag-check ul,.mech-drag-notes{margin:4px 0 8px;padding-left:20px;white-space:normal}
 .mech-drag-runs td,.mech-drag-runs th{text-align:left}.mech-drag-runs td:nth-child(2),.mech-drag-runs td:nth-child(3){white-space:normal}.mech-drag-motors td:last-child,.mech-drag-motors th:last-child{white-space:normal;text-align:left;min-width:180px}
 .mech-drag-motors{margin:6px 0}.mech-drag-motors summary{cursor:pointer;font-size:13px;color:var(--ink2)}.mech-drag-head{margin:14px 0 0}.mech-drag-head .b{margin-left:8px}
 .mech-zlash-intro{margin:0 0 8px;white-space:normal}.mech-zlash-go{margin:6px 0 12px;align-items:flex-start}.mech-zlash-go .b{flex:none}
@@ -729,7 +729,7 @@ let flashUntil=0;
    version is it loaded: by itself while nothing is open or typed in, otherwise with the button.
    Klipper names its version while it still starts, and MotionCal copies the page only once Klipper is
    ready: so nothing is asked before that, and one old answer is not reported yet. No answer says nothing. */
-const PAGE_VERSION="0.45.0";
+const PAGE_VERSION="0.45.1";
 let pageTouched=false,pageAsked=0,pageAsking=false,pageServer="",pageMiss=0,pageFor="";
 ["input","change"].forEach(n=>document.addEventListener(n,()=>{pageTouched=true},true));
 const pageUrl=()=>location.pathname+location.search;
@@ -4113,7 +4113,9 @@ mech_drag:{t:"Rail drag map",h:`<p><b>What it is for.</b> It shows how hard the 
 <li><b>SGT</b>, on the same drivers, only when the reading sits at the bottom or the top of its scale (next paragraph).</li></ul>
 <p>Nothing is written to printer.cfg. A TMC2209 or TMC2226 that was switched to StealthChop has not tuned itself in that mode yet, so the test first lets it stand, makes a short slow move, lets it stand again, and only then starts the warm-up. A motor that runs in StealthChop anyway is given the same standstill and short move again at the end, once its usual current is back.</p>
 <p>On TMC2130, TMC5160, TMC2160 and a TMC2240 in SpreadCycle, where the zero of the reading lies depends on the driver's SGT setting (the one sensorless homing uses). If the reading sits at the bottom or the top of its scale during the warm-up, the test shifts SGT for the measurement so that there is something to read, says so in the result, and puts SGT back. Two runs with a different SGT cannot be compared.</p>
-<p>With these drivers (StallGuard2) the reading also falls as the speed rises. So when SGT has to be shifted, the test first runs a few slower strokes and raises SGT step by step on the way up to the test speed, so that the reading stays clear of zero; the result lists those speeds. Every stroke is checked for a stall, the slow ones too. Then comes the warm-up at the test speed with the SGT found. If the reading still sits at zero at the test speed with the highest SGT tried, the test stops: at that speed and motor current the reading is too low to show a stall. Run it again at a lower speed or with a smaller current reduction. Do not change driver_SGT in printer.cfg for this test: sensorless homing uses it too.</p>
+<p>With these drivers (StallGuard2) the reading also falls as the speed rises. So when SGT has to be shifted, the test first runs a few slower strokes and raises SGT step by step on the way up to the test speed, so that the reading stays clear of zero; the result lists those speeds and the SGT each motor went through. Every stroke is checked for a stall, the slow ones too. A low reading that stays steady along the stroke, with almost no zeros, counts as checked: a stalled motor reads zero.</p>
+<p>With the printer's own SGT (often the value set for sensorless homing) the reading may sit at zero already on the first slow stroke. Then the test does not stop: it raises SGT and makes the slow stroke again. A stroke that read zero could not be checked for a stall, so once every motor reads clear of zero, <b>X and Y are homed again</b> before anything faster: the printer's own driver settings go back first (SGT, current and the rest, as homing needs them), Klipper homes X and Y with its own homing (G28 X Y, homing_override and macros included), then the measurement settings and the SGT found go back on. The slow strokes are no longer than the others; a motor that stalls on one cannot push the toolhead into the end of its other axis. The result says that X and Y were homed again and why, and <i>What the warm-up strokes read</i> marks the strokes that were not checked and where the homing came. If homing fails, nothing more moves and X and Y are marked as not homed.</p>
+<p>If a reading still sits at zero on the slow strokes with the highest SGT tried, the test stops there: the motor gives no usable reading at this current. Run it again with a smaller current reduction. If it sits at zero at the test speed with the highest SGT tried, the test stops too: run it again at a lower speed or with a smaller current reduction. Do not change driver_SGT in printer.cfg for this test: sensorless homing uses it too.</p>
 <p>The warm-up strokes are not part of the map, but what they read is kept with the run. When a test stopped, the report shows it under <i>What the warm-up strokes read</i>: per stroke the speed, the direction, each motor's usual reading, how many readings were at 0, and the SGT used.</p>
 <p><b>Speed and motor current.</b> The strokes run at 100 mm/s unless you give another speed (never above the printer's max_velocity). Unless you choose otherwise, the current stays as it is when a motor of the axes is read in StealthChop (TMC2209, TMC2226, and a TMC2240 in StealthChop), and the motors are measured at 25 % less current than they print with on the other drivers (TMC2130, TMC5160, TMC2160, and a TMC2240 in SpreadCycle). The line under the fields of the start dialog says which applies and why, and a reduction you choose there is remembered and used instead. The thought behind a reduction: rail friction is a fixed load, and with less current it is a larger share of what the motor can do, so it should stand out more in the reading. That is a rule of thumb, not a measured fact for your printer.</p>
 <p>What Trinamic's application note AN-002 says depends on how the driver is read. For drivers read in SpreadCycle (StallGuard2: TMC5160, TMC2160, TMC2130, and a TMC2240 in SpreadCycle) it says that the losses in the motor's resistance, which disturb the reading, grow with the square of the current while the torque only grows in proportion. That speaks for less current. For a TMC2209 or TMC2226, and a TMC2240 in StealthChop (StallGuard4), the same note says the reading gets steadier with <i>more</i> current. So on those drivers a run with “no reduction” is worth comparing, and it may well be the better one. The table in the start dialog shows how each motor is read.</p>
@@ -4135,7 +4137,7 @@ mech_drag:{t:"Rail drag map",h:`<p><b>What it is for.</b> It shows how hard the 
 <p><b>The difference between the motors</b> (CoreXY and other axes with two motors). Besides their average, MotionCal looks at the difference between the two motors' lines, place by place, in each direction and pass. Where one motor works harder one way and the other motor harder the other way, at the same place in every pass, the result says so in a line set apart, and the chart draws the difference as a thin violet line (“difference between the motors”; up means the first motor named works harder). Their average does not change there, so this is information on how the two share the load, not a fault and not a verdict. It names the motors and the place, not a cause. It has its own scatter and limit, needs 3 passes to be judged, and is not worked out when one of the two motors has no reading.</p>
 <p><b>How sure it is.</b> The reading was made to detect a stall, not to weigh friction. A clearly tight spot shows; a rail that is only a little dry may not. From 3 passes on, the limit of a run is four times the scatter between its passes, and never under 3 % (with 2 passes at least 8 %, with one 12 %); more than 10 % scatter gives no verdict. A place that stands out by less than 8 % is called <b>small</b>, from 8 % on <b>clear</b>. Small is worth a look, not a fault found: run the test again to see whether it comes back. The scatter is worked out after each stroke's own level is taken off, so a reading that drifts as the motors warm up does not raise the limit. When the limit is above 8 %, a run that finds nothing says “Nothing found” with its limit, not “Even”. These limits are MotionCal's own rules of thumb. Each point of the line is the median of a few readings over about 10 mm (the line under the chart says how many and how far apart), so anything narrower shows only as a narrow tight spot. The reading also changes with speed, motor current and temperature. So compare only runs made at the same speed and the same current, and do not compare the height of X with Y, or one printer with another.</p>
 <p><b>What to do next.</b> Switch the motors off (M84) and move the toolhead through the place by hand: a real tight spot can usually be felt. Then look there: rail alignment (two rails that are not parallel bind toward one end), lubrication, a belt that rubs a pulley flange or a printed part, the cable chain or the filament tube pulling, debris on the rail or in the belt path. After a change, run the test again the same way and compare the two charts.</p>
-<p><b>Safety.</b> The toolhead travels from one end of each axis to the other. Home first, clear the bed, stay at the printer. “Stop after this pass” on the Status card ends the test at the end of a stroke. After a possible stall, a stroke whose readings could not be checked, a wait for the moves that failed, a move back that failed, or a driver value that could not be put back, MotionCal moves nothing more, runs no further axis and says what is left to do. Where the position may be lost, every MotionCal test that moves is refused until the printer has homed (G28), also on a Klipper that cannot mark the axes as not homed; the Status card says so. From the console: <code>MOTIONCAL_TEST_DRAG AXIS=XY SPEED=100 PASSES=3 CONFIRM=1</code>; add <code>CURRENT_CUT=25</code> (or another percentage, 0 for none) to choose the reduction yourself instead of the default for the drivers.</p>`},
+<p><b>Safety.</b> The toolhead travels from one end of each axis to the other. Home first, clear the bed, stay at the printer. “Stop after this pass” on the Status card ends the test at the end of a stroke. After a possible stall, a stroke whose readings could not be checked, a wait for the moves that failed, a move back that failed, homing again during the warm-up that failed, or a driver value that could not be put back, MotionCal moves nothing more, runs no further axis and says what is left to do. Where the position may be lost, every MotionCal test that moves is refused until the printer has homed (G28), also on a Klipper that cannot mark the axes as not homed; the Status card says so. From the console: <code>MOTIONCAL_TEST_DRAG AXIS=XY SPEED=100 PASSES=3 CONFIRM=1</code>; add <code>CURRENT_CUT=25</code> (or another percentage, 0 for none) to choose the reduction yourself instead of the default for the drivers.</p>`},
 /* ---- help: rail drag map (end) ---- */
 /* ---- help: lost-steps check (begin) ---- */
 mech_steps:{t:"Lost-steps check",h:`<p><b>What it is for.</b> A print has a shifted layer, and you want to know whether the printer lost its position. This check answers that with a number.</p>
@@ -4204,6 +4206,11 @@ function dragStrokeText(info){const parts=[];let short=false;
     parts.push(`${A} from ${fmt(+p.lo,0)} to ${fmt(+p.hi,0)} mm`+(sh&&Array.isArray(sh.full)&&sh.by_mm!=null?` (${fmt(+sh.by_mm,0)} mm shorter than the travel allows, ${fmt(+sh.full[0],0)} to ${fmt(+sh.full[1],0)} mm)`:""))});
   if(!parts.length)return "";
   return `<p class="small mech-drag-intro" id="dragStroke"><b>The strokes:</b> ${esc(parts.join("; "))}.${short?" A stroke is kept shorter where a motor that stalled for a whole stroke while the other turned on could otherwise push the toolhead against the end of its other axis.":""}</p>`}
+/* 0.45.1: on StallGuard2 drivers (read in SpreadCycle, DRV_STATUS) the warm-up may begin with slower strokes that set SGT, and
+   X and Y may be homed again in the middle of the test: said before the start, so that a G28 then is no surprise */
+function dragSearchText(info){const ms=[];dragOk(info).forEach(a=>(info.axes[a].motors||[]).forEach(m=>{if(m&&m.ok&&m.reg==="DRV_STATUS"&&!ms.includes(m.stepper))ms.push(m.stepper)}));
+  if(!ms.length)return "";
+  return `<p class="small mech-drag-intro" id="dragSearch" style="white-space:normal"><b>SGT and homing during the warm-up</b> (${esc(ms.join(", "))}: StallGuard2). If SGT has to be shifted, the warm-up begins with a few slower strokes and raises SGT step by step. If a reading sits at zero on one of them, that stroke cannot be checked for a stall, so <b>X and Y are homed again</b> (G28, with the printer's own driver settings) before anything faster. The report says so.</p>`}
 function dragOk(info){return ["x","y"].filter(a=>info&&info.axes&&info.axes[a]&&info.axes[a].ok)}
 function dragAxesTable(info){const rows=[];["x","y"].forEach(a=>{const p=info.axes&&info.axes[a];if(!p)return;
     if(!(p.motors||[]).length){rows.push([a.toUpperCase(),"–","–",`<span class="muted">none: ${esc(p.why||"")}</span>`,"–"]);return}
@@ -4255,7 +4262,7 @@ async function dragStart(info){if(refuseOffline())return;const ok=dragOk(info);i
   /* the reduction: a choice the user made in this dialog before (cutChosen) is kept; otherwise the default for the axes */
   const ax0=opts.some(o=>o[0]===keep.axis)?keep.axis:opts[0][0],cuts=(info.current_cuts||[0,10,25,40,50]).map(Number);
   let chosen=!!keep.cutChosen&&keep.cut!=null&&cuts.includes(+keep.cut);const cut0=chosen?+keep.cut:dragCutDef(info,ax0);
-  const extra=`<p class="small mech-drag-intro" id="dragBefore"><b>Before you start:</b> home the printer, clear the bed, and make sure the toolhead can travel from end to end. The test moves each axis there and back at one steady speed (one warm-up, then the passes) and reads each motor's load from its driver on the way. About a minute per axis.</p>
+  const extra=`<p class="small mech-drag-intro" id="dragBefore"><b>Before you start:</b> home the printer, clear the bed, and make sure the toolhead can travel from end to end. The test moves each axis there and back at one steady speed (one warm-up, then the passes) and reads each motor's load from its driver on the way. About a minute per axis.</p>${dragSearchText(info)}
     <p class="small mech-drag-intro"><b>What it reads, and what it switches in a driver while it measures</b> (the motor current too, by what you choose below). Each of these is put back when the test ends, also when it fails or is stopped. Nothing is written to printer.cfg.</p>
     ${dragStrokeText(info)}${dragAxesTable(info)}
     <div class="mech-drag-form">
@@ -4311,7 +4318,11 @@ function dragAxisEl(ax,a,d){const A=ax.toUpperCase(),box=el("div","mech-drag-axi
   const df=a.differential&&typeof a.differential==="object"?a.differential:null,dfText=df&&typeof df.text==="string"?df.text:"";
   const dfLine=df&&(df.status==="ok"||df.status==="not_judged")&&df.line&&Array.isArray(df.line.fwd)&&Array.isArray(df.line.back)?df.line:null;
   const dfMs=df&&Array.isArray(df.motors)&&df.motors.length===2?df.motors.map(String):null;
-  box.innerHTML=`<h3>${A} axis ${dragPill(a)}</h3>`+(a.text||[]).map(t=>dfText&&t===dfText?`<p class="mech-drag-text mech-drag-diff" data-drag-diff>${esc(t)}</p>`:`<p class="mech-drag-text">${esc(t)}</p>`).join("");
+  /* 0.45.1 (interfaces-B): X and Y homed again during the warm-up (rehomed): the plugin's sentence, an information line set apart */
+  const rh=dragRehomed(a),rhText=rh.length?(a.text||[]).find(t=>/^X and Y were homed again\b/.test(String(t)))||"":"";
+  box.innerHTML=`<h3>${A} axis ${dragPill(a)}</h3>`+(a.text||[]).map(t=>dfText&&t===dfText?`<p class="mech-drag-text mech-drag-diff" data-drag-diff>${esc(t)}</p>`:
+    rhText&&t===rhText?`<p class="mech-drag-text mech-drag-rehome" data-drag-rehome>${esc(t)}${rh.length>1?` (${fmt(rh.length,0)} times in all${rh.every(r=>r.before)?`, before the strokes at ${esc(rh.map(r=>r.before).join(", "))}`:""})`:""}</p>`:`<p class="mech-drag-text">${esc(t)}</p>`).join("")+
+    (rh.length&&!rhText?`<p class="mech-drag-text mech-drag-rehome" data-drag-rehome>X and Y were homed again during the warm-up, with the printer's own settings${rh[0].before?`, before the strokes at ${esc(rh[0].before)}`:""}.</p>`:"");
   const has=a.status!=="no_data"&&a.bins&&a.bins.length&&a.load&&a.load.fwd;
   const dfName=(dir)=>`${df&&df.label?df.label:"difference between the motors"}${df&&df.status==="not_judged"?", not judged":""}, toward ${dir}${A}`;
   if(has){const vl=[];(a.findings||[]).forEach(f=>{const who=(typeof f.motor==="string"&&f.motor?` (${f.motor})`:typeof f.mainly==="string"&&f.mainly?` (on ${f.mainly})`:"")+(f.confirmed===false?", not confirmed":""),sz=dragSize(f),s=sz?sz+" ":"";
@@ -4335,8 +4346,20 @@ function dragAxisEl(ax,a,d){const A=ax.toUpperCase(),box=el("div","mech-drag-axi
     box.insertAdjacentHTML("beforeend",`<p class="small muted mech-drag-how">Up means the motors work harder. 0 % is the usual reading on this axis. ${a.speed!=null?fmt(a.speed,0)+" mm/s, ":""}${dragPassText(a)}${dragCurText(a)?", "+esc(dragCurText(a)):""}${a.scatter!=null?`, scatter between passes ${fmt(a.scatter,1)} %`:""}${dragLimit(a)!=null?`, limit for a finding ${dragLimit(a)} % (${dragLimitRule(d,a)}a rule of thumb)`:""}.${Object.keys(a.motors||{}).filter(n=>a.motors[n]&&a.motors[n].ok&&a.motors[n].load).length>1?" The thin lines are each motor on its own (dashed: toward −"+A+")"+(a.motor_lines_judged===false?"; they are drawn but not judged (that needs 3 passes or more).":"."):""}${dfLine&&(df.repeatable===true||df.status==="not_judged")?` The thin violet line is the difference between the motors${dfMs?", "+esc(dfMs[0])+" − "+esc(dfMs[1])+": up means "+esc(dfMs[0])+" works harder":""}${df.status==="not_judged"?"; it is drawn but not judged (that needs 3 passes or more)":""}.`:""}</p>`);
     /* 0.44.1: how fine the map is (resolution.caption, worked out by the analysis from the readings) */
     if(a.resolution&&typeof a.resolution.caption==="string"&&a.resolution.caption)box.insertAdjacentHTML("beforeend",`<p class="small muted mech-drag-res" data-drag-res>${esc(a.resolution.caption)}</p>`)}
-  /* 0.45.0 (interfaces-B 5): the slower strokes of the SGT search (StallGuard2 drivers), also on an axis that stopped in them */
-  if(Array.isArray(a.search_speeds)&&a.search_speeds.length)box.insertAdjacentHTML("beforeend",`<p class="small muted" data-drag-search style="white-space:normal">Before the warm-up at the test speed, SGT was set on slower strokes first (${esc(a.search_speeds.filter(v=>isFinite(+v)).map(v=>fmt(+v,0)).join(", "))} mm/s), each of them checked for a stall.</p>`);
+  /* 0.45.0 (interfaces-B 5): the slower strokes of the SGT search (StallGuard2 drivers), also on an axis that stopped in them.
+     0.45.1: an axis that stopped before the test speed lists the speeds it reached; with X and Y homed again a slow stroke was
+     not checked (the line under the text says why); the SGT each motor went through on them (warm-up strokes) */
+  const ws=Array.isArray(a.warmup_strokes)?a.warmup_strokes.filter(w=>w&&typeof w==="object"&&w.motors&&typeof w.motors==="object"):[];
+  if(Array.isArray(a.search_speeds)&&a.search_speeds.length){const sp=a.search_speeds.filter(v=>isFinite(+v)),L=v=>sp.length?fmt(+v,0):"";
+    const atTest=a.speed!=null&&ws.some(w=>isFinite(+w.speed)&&Math.abs(+w.speed-(+a.speed))<0.5);
+    const ran=sp.filter(v=>ws.some(w=>isFinite(+w.speed)&&Math.abs(+w.speed-(+v))<0.5));
+    let t;
+    if(a.fault&&a.fault.kind==="rehome"&&ws.length&&!atTest)t=`Before the warm-up at the test speed, SGT was set on slower strokes first (${esc(sp.map(L).join(", "))} mm/s). The test stopped when X and Y were to be homed again${ran.length?`, after the strokes at ${esc(ran.map(L).join(" and "))} mm/s`:""}.`;
+    else if(a.fault&&ws.length&&!atTest)t=`Before the warm-up at the test speed, SGT was to be set on slower strokes first (${esc(sp.map(L).join(", "))} mm/s). The test stopped ${ran.length?`on the strokes at ${esc(ran.map(L).join(" and "))} mm/s`:"before the first of them"}, before the test speed.`;
+    else if(rh.length)t=`Before the warm-up at the test speed, SGT was set on slower strokes first (${esc(sp.map(L).join(", "))} mm/s). Every stroke after the homing was checked for a stall.`;
+    else t=`Before the warm-up at the test speed, SGT was set on slower strokes first (${esc(sp.map(L).join(", "))} mm/s), each of them checked for a stall.`;
+    box.insertAdjacentHTML("beforeend",`<p class="small muted" data-drag-search style="white-space:normal">${t}</p>`);
+    const ra=dragRaises(a,ws);if(ra.length)box.insertAdjacentHTML("beforeend",`<ul class="small muted" data-drag-raises style="white-space:normal;margin-top:0">${ra.map(x=>`<li>${x}</li>`).join("")}</ul>`)}
   /* 0.44.1: an axis whose run ended in a fault (a driver value not put back, ...) gets no "Nothing to do": the red line at the top
      of the report says what is left to do */
   const quiet=a.fault&&typeof a.fault==="object"&&(a.verdict==="even"||a.verdict==="nothing_found");
@@ -4354,10 +4377,27 @@ function dragAxisEl(ax,a,d){const A=ax.toUpperCase(),box=el("div","mech-drag-axi
     else if(df&&df.status==="ok"&&df.repeatable===false&&dfLine)det.insertAdjacentHTML("beforeend",`<p class="small muted" data-drag-diff-none style="white-space:normal">The difference between the motors (violet) shows no place that repeats in every pass.</p>`);
     box.appendChild(det)}
   /* 0.45.0 (interfaces-B 5): what the warm-up strokes read, for an axis that stopped or has no map (warmup_strokes; older results
-     have none): one line per stroke and the driver's own numbers along it */
-  const ws=Array.isArray(a.warmup_strokes)?a.warmup_strokes.filter(w=>w&&typeof w==="object"&&w.motors&&typeof w.motors==="object"):[];
-  if(ws.length&&(a.fault||a.status==="no_data"||a.verdict==="stall"||a.verdict==="none"||!has))box.appendChild(dragWarmEl(ax,ws));
+     have none): one line per stroke and the driver's own numbers along it. 0.45.1: also, closed, for a map whose slow strokes
+     homed X and Y again */
+  {const stopped=a.fault||a.status==="no_data"||a.verdict==="stall"||a.verdict==="none"||!has;
+    const su=Array.isArray(a.slow_unchecked)?a.slow_unchecked:[];
+    if(ws.length&&(stopped||rh.length||su.length))box.appendChild(dragWarmEl(ax,ws,stopped,rh,a))}
   return box}
+/* 0.45.1 (interfaces-B): the homings of X and Y during the warm-up of an axis, [] for none or an older result */
+function dragRehomed(a){return a&&Array.isArray(a.rehomed)?a.rehomed.filter(r=>r&&typeof r==="object"):[]}
+/* 0.45.1: the SGT each motor went through on the warm-up strokes, for the motors whose SGT changed: "stepper_y: SGT −1 (the
+   printer's own) → 3 → 5 → 7 on the strokes at 40 mm/s, 7 from then on"; a long list keeps its first two and last values */
+function dragRaises(a,ws){const out=[];const names=[...new Set(ws.flatMap(w=>Object.keys(w.sgt||{})))].sort();
+  names.forEach(n=>{const seq=[];ws.forEach(w=>{const v=w.sgt&&w.sgt[n];if(v==null||!isFinite(+v))return;
+      if(!seq.length||seq[seq.length-1].v!==+v)seq.push({v:+v,sp:[+w.speed]});else if(!seq[seq.length-1].sp.includes(+w.speed))seq[seq.length-1].sp.push(+w.speed)});
+    if(seq.length<2)return;
+    const m=(a.motors||{})[n]||{},own=m.sgt_was!=null&&+m.sgt_was===seq[0].v?" (the printer's own)":"";
+    const sg=v=>String(v).replace("-","−"),vals=seq.map(x=>sg(x.v));
+    const shown=vals.length>6?[vals[0]+own,vals[1],"…",vals[vals.length-1]]:[vals[0]+own].concat(vals.slice(1));
+    const raisedAt=[...new Set(seq.slice(1).map((x,i)=>seq[i].sp[seq[i].sp.length-1]))].filter(isFinite).map(v=>fmt(v,0));
+    const strokes=ws.filter(w=>w.sgt&&w.sgt[n]!=null).length;
+    out.push(`${esc(n)}: SGT ${esc(shown.join(" → "))}${raisedAt.length?`, changed after the strokes at ${esc(raisedAt.join(" and "))} mm/s`:""} (${fmt(strokes,0)} warm-up strokes)`)});
+  return out}
 /* the passes of a result: "3 passes", or "2 of 3 passes usable" when fewer were usable on every motor (pass_counts, 0.45.0) */
 function dragPassText(a){const pc=a&&a.pass_counts&&typeof a.pass_counts==="object"?a.pass_counts:null,n=+a.passes||0;
   if(pc&&isFinite(+pc.requested)&&isFinite(+pc.usable)&&+pc.usable<+pc.requested)return `${fmt(+pc.usable,0)} of ${fmt(+pc.requested,0)} passes usable`+(isFinite(+pc.completed)&&+pc.completed!==+pc.usable?` (${fmt(+pc.completed,0)} completed)`:"");
@@ -4365,17 +4405,40 @@ function dragPassText(a){const pc=a&&a.pass_counts&&typeof a.pass_counts==="obje
 /* the rule behind the limit (limits.floor, 0.45.0): "4 × the scatter, never under 3 %, " */
 function dragLimitRule(d,a){const f=d&&d.limits&&d.limits.floor,n=+(a&&a.passes)||0;if(f==null||!isFinite(+f))return "";
   return n>=3?`4 × the scatter, never under ${fmt(+f,0)} %, `:n===2?"at least 8 % with 2 passes, ":n===1?"12 % with one pass, ":""}
-function dragWarmEl(ax,ws){const A=ax.toUpperCase(),det=el("details","mech-drag-warm");det.dataset.dragWarm=ax;det.open=true;
+function dragWarmEl(ax,ws,open=true,rh=[],a=null){const A=ax.toUpperCase(),det=el("details","mech-drag-warm");det.dataset.dragWarm=ax;det.open=!!open;
   const dirW=d=>d==="fwd"?"toward +"+A:d==="back"?"toward −"+A:"";
-  const lines=ws.map(w=>{const ms=Object.keys(w.motors).sort().map(n=>{const m=w.motors[n]||{},sg=w.sgt&&w.sgt[n]!=null?`, SGT ${esc(w.sgt[n])}`:"";
+  /* 0.45.1: which strokes were not checked (rehomed[].why: speed, motors, SGT then) and the first stroke after each homing
+     (rehomed[].before, "63 mm/s") */
+  const unchecked=new Set(),homeAt=new Set(),ends={};let k=0;
+  /* (since B's addition for D: slow_unchecked[].warmup_n names the strokes, rehome_attempts[] the outcome of each homing:
+     done before the strokes at `before`, failed with Klipper's error, or not_reached when the run ended first) */
+  const su=a&&Array.isArray(a.slow_unchecked)?a.slow_unchecked.filter(x=>x&&isFinite(+x.warmup_n)):null,ra=a&&Array.isArray(a.rehome_attempts)?a.rehome_attempts.filter(x=>x&&typeof x==="object"):null;
+  if(su&&ra){const idx=n=>ws.findIndex((w,i)=>(w.n!=null?+w.n:i)===n);
+    su.forEach(x=>{const i=idx(+x.warmup_n);if(i>=0)unchecked.add(i)});
+    let from=0;ra.forEach(r=>{const after=[...unchecked].filter(i=>i>=from);const last=after.length?Math.max(...after):from-1;
+      if(r.outcome==="done"){for(let i=last+1;i<ws.length;i++){if(r.before&&fmt(+ws[i].speed,0)+" mm/s"===String(r.before)){homeAt.add(i);from=i;break}}}
+      else ends[r.outcome==="failed"?"failed":"not_reached"]=r})}
+  else rh.forEach(r=>{(Array.isArray(r.why)?r.why:[]).forEach(y=>{for(let i=k;i<ws.length;i++){const w=ws[i];
+        if(isFinite(+y.speed)&&Math.abs(+w.speed-(+y.speed))<0.5&&(y.motors||[]).every(n=>!y.sgt||y.sgt[n]==null||(w.sgt&&w.sgt[n]===y.sgt[n]))){unchecked.add(i);k=i+1;break}}});
+    for(let i=k;i<ws.length;i++){if(r.before&&fmt(+ws[i].speed,0)+" mm/s"===String(r.before)){homeAt.add(i);k=i;break}}});
+  const lines=ws.map((w,i)=>{const ms=Object.keys(w.motors).sort().map(n=>{const m=w.motors[n]||{},sg=w.sgt&&w.sgt[n]!=null?`, SGT ${esc(w.sgt[n])}`:"";
       if(!isFinite(+m.readings)||!+m.readings)return `${esc(n)}: no reading${m.failed?` (${fmt(+m.failed,0)} failed)`:""}${sg}`;
-      return `${esc(n)} median ${fmt(+m.median,0)} (${fmt(+m.lowest,0)} to ${fmt(+m.highest,0)}), ${fmt(+m.zeros||0,0)} of ${fmt(+m.readings,0)} at 0${m.failed?`, ${fmt(+m.failed,0)} failed`:""}${sg}`});
+      /* (a median between two readings keeps its half, 16.5, as the plugin's sentence beside it does not round it up) */
+      return `${esc(n)} median ${fmt(+m.median,Math.round(+m.median)===+m.median?0:1)} (${fmt(+m.lowest,0)} to ${fmt(+m.highest,0)}), ${fmt(+m.zeros||0,0)} of ${fmt(+m.readings,0)} at 0${m.failed?`, ${fmt(+m.failed,0)} failed`:""}${sg}`});
     const lab=w.label?String(w.label):"warm-up"+(w.speed!=null&&isFinite(+w.speed)?` at ${fmt(+w.speed,0)} mm/s`:"");
-    return `<li>${esc(lab)}${dirW(w.dir)?", "+dirW(w.dir):""}: ${ms.join("; ")}</li>`});
+    return (homeAt.has(i)?`<li data-drag-warm-home="done"><b>X and Y homed again here</b>, with the printer's own settings; then the SGT found went back on.</li>`:"")+
+      `<li${unchecked.has(i)?" data-drag-warm-unchecked":""}>${esc(lab)}${dirW(w.dir)?", "+dirW(w.dir):""}: ${ms.join("; ")}${unchecked.has(i)?` <span class="warn">(at or near zero: not checked for a stall${i<ws.length-1?"; SGT raised and the stroke made again":""})</span>`:""}</li>`});
+  if(ends.failed)lines.push(`<li data-drag-warm-home="failed" class="bad"><b>Homing X and Y again failed here</b>${ends.failed.error?` (${esc(String(ends.failed.error).replace(/\.$/,""))})`:""}; MotionCal moved nothing more.</li>`);
+  else if(ends.not_reached)lines.push(`<li data-drag-warm-home="not_reached" class="warn"><b>The test ended here, before X and Y were homed again</b>: the strokes marked above were not checked for a stall.</li>`);
   det.innerHTML=`<summary>What the warm-up strokes read</summary><ul class="small" data-drag-warm-lines style="white-space:normal">${lines.join("")}</ul>`;
-  const ser=[];ws.forEach((w,i)=>Object.keys(w.motors).sort().forEach((n,j)=>{const tr=Array.isArray(w.motors[n].trace)?w.motors[n].trace.filter(p=>Array.isArray(p)&&isFinite(+p[0])&&isFinite(+p[1])):[];
-    if(tr.length>1)ser.push({name:`${n}, ${w.label||"warm-up"}${dirW(w.dir)?", "+dirW(w.dir):""}`,x:tr.map(p=>+p[0]),y:tr.map(p=>+p[1]),color:["--s1","--s2","--s3","--s4"][j%4],dash:w.dir==="back",nomark:true})}));
+  /* 0.45.1: with the slow strokes made again after each SGT raise there can be a dozen strokes; the chart then draws the first
+     and the last two (the list above has every one), each named with its SGT */
+  const pick=ws.length>4?[0,ws.length-2,ws.length-1]:ws.map((w,i)=>i),many=ws.length>4;
+  const ser=[];pick.forEach(i=>{const w=ws[i];Object.keys(w.motors).sort().forEach((n,j)=>{const tr=Array.isArray(w.motors[n].trace)?w.motors[n].trace.filter(p=>Array.isArray(p)&&isFinite(+p[0])&&isFinite(+p[1])):[];
+    const sg=many&&w.sgt&&w.sgt[n]!=null?`, SGT ${String(w.sgt[n]).replace("-","−")}`:"";
+    if(tr.length>1)ser.push({name:`${n}, ${many?"stroke "+(i+1)+", ":""}${w.label||"warm-up"}${dirW(w.dir)?", "+dirW(w.dir):""}${sg}`,x:tr.map(p=>+p[0]),y:tr.map(p=>+p[1]),color:["--s1","--s2","--s3","--s4"][j%4],dash:w.dir==="back",nomark:true})})});
   if(ser.length)det.appendChild(lineChart(ser,{xlabel:A+" position (mm)",ylabel:"driver's reading (lower = harder)",fit:true,height:200}));
+  if(ser.length&&many)det.insertAdjacentHTML("beforeend",`<p class="small muted" data-drag-warm-some style="white-space:normal">The chart shows the first stroke and the last two of the ${fmt(ws.length,0)}; the list above has every one.</p>`);
   det.insertAdjacentHTML("beforeend",`<p class="small muted" style="white-space:normal">The warm-up is not part of the map. These are the driver's own numbers: they go down when the motor works harder, and a reading that stays at 0 is where the driver sees a stall, or where the reading is too low at this speed and current to tell.</p>`);
   return det}
 /* the motor current of a result in words: "motor current 25 % lower (stepper_x 0.80 → 0.60 A, …)"; "" for a result that does not say */
@@ -4412,9 +4475,18 @@ function dragShort(d,ax){const a=d.axes&&d.axes[ax];if(!a)return d.skipped&&d.sk
   if(a.verdict==="no_verdict")return "no verdict";
   return "no map"}
 const dragCap=t=>t.charAt(0).toUpperCase()+t.slice(1);
-function dragSub(d){const fl=dragFault(d),anyStall=Object.values(d.axes||{}).some(a=>a&&a.verdict==="stall");
+/* 0.45.1: an axis stopped on its slow strokes because a motor's reading stayed at or near zero although SGT was raised to the
+   top of what the search tries: [{n, sgt, own}] from its warm-up strokes (the last one mostly at 0, SGT higher than on the first) */
+function dragDeadTop(d,f){if(!f||f.kind!=="unchecked")return [];const a=(d.axes||{})[f.axis||Object.keys(d.axes||{}).sort()[0]];
+  const ws=a&&Array.isArray(a.warmup_strokes)?a.warmup_strokes.filter(w=>w&&w.motors&&w.sgt):[];if(ws.length<2)return [];
+  const last=ws[ws.length-1];if(a.speed!=null&&Math.abs(+last.speed-(+a.speed))<0.5)return [];
+  return Object.keys(last.motors).sort().filter(n=>{const m=last.motors[n]||{},s0=ws[0].sgt[n],s1=last.sgt[n];
+      return isFinite(+m.readings)&&+m.readings>0&&+m.zeros>=+m.readings/2&&s0!=null&&s1!=null&&+s1>+s0})
+    .map(n=>({n,sgt:+last.sgt[n],own:a.motors&&a.motors[n]&&a.motors[n].sgt_was!=null?+a.motors[n].sgt_was:+ws[0].sgt[n]}))}
+function dragSub(d){const fl=dragFault(d),anyStall=Object.values(d.axes||{}).some(a=>a&&a.verdict==="stall"),dead=dragDeadTop(d,fl);
   const pre=!fl?"":fl.kind==="restore"?"A driver value was not put back: restart Klipper · ":fl.kind==="stall"?(anyStall?"":"Stopped: possible stall, home (G28) first · "):
-    fl.kind==="unchecked"?"Stopped: a stroke could not be checked, home (G28) first · ":fl.kind==="shutdown"?"Klipper shut down during the test · ":
+    fl.kind==="unchecked"&&dead.length?`Stopped: ${dead.map(x=>x.n).join(" and ")} read zero even at the highest SGT tried, home (G28) first · `:
+    fl.kind==="unchecked"?"Stopped: a stroke could not be checked, home (G28) first · ":fl.kind==="rehome"?"Stopped: homing X and Y again failed, home (G28) first · ":fl.kind==="shutdown"?"Klipper shut down during the test · ":
     fl.kind==="wait"?"Stopped: waiting for the moves failed, home (G28) first · ":fl.kind==="return"?(fl.lost===false?"The move back after the test failed · ":"The move back after the test failed, home (G28) first · "):
     fl.kind==="nudge"?"Stopped: the short tuning move failed · ":"Stopped · ";
   return [pre.replace(/ · $/,"")].concat(["x","y"].map(ax=>{const t=dragShort(d,ax);return t?ax.toUpperCase()+": "+t:""})).filter(Boolean).join(" · ")}
@@ -4425,11 +4497,15 @@ function dragFault(d){if(!d||typeof d!=="object")return null;if(d.fault&&typeof 
   for(const ax of Object.keys(d.axes||{}).sort()){const f=d.axes[ax]&&d.axes[ax].fault;if(f&&typeof f==="object")return Object.assign({axis:ax},f)}return null}
 function dragFaultHtml(d){const f=dragFault(d);if(!f)return "";const A=esc(String(f.axis||"").toUpperCase()),on=A?" on "+A:"",dur=f.during?` (${esc(f.during)})`:"";
   /* 0.45.0: a sentence that already says to home (where Klipper cannot clear its homed state) is shown as it is */
-  const un=(f.kind==="return"||f.kind==="nudge")&&f.lost===false?"":d.unhomed||f.unhomed,home=!un?"":/G28/.test(String(un))?` ${esc(String(un).replace(/[.\s]*$/,""))}.`:` ${esc(String(un).replace(/\.$/,""))}: home the printer (G28) before you move or print.`,still=f.moved_after===false&&f.kind!=="return"&&f.kind!=="nudge"?" MotionCal moved nothing after that: the toolhead was left where the test stopped.":"";
+  const un=(f.kind==="return"||f.kind==="nudge")&&f.lost===false?"":d.unhomed||f.unhomed,home=!un?"":f.kind==="rehome"?` ${esc(String(un).replace(/[.:\s]*$/,""))}: home the printer (G28) and check that homing works before you move or print.`:/G28/.test(String(un))?` ${esc(String(un).replace(/[.\s]*$/,""))}.`:` ${esc(String(un).replace(/\.$/,""))}: home the printer (G28) before you move or print.`,still=f.kind==="rehome"?" MotionCal moved nothing more. After a failed homing Klipper switches the motors off, so the toolhead may have been moved.":f.moved_after===false&&f.kind!=="return"&&f.kind!=="nudge"?" MotionCal moved nothing after that: the toolhead was left where the test stopped.":"";
   const failed=(Array.isArray(f.failed)?f.failed:[]).map(x=>esc(String(x).replace(/\.$/,""))),nb=failed.length?` Not put back: ${failed.join("; ")}. Restart Klipper (FIRMWARE_RESTART) to get the drivers back to their printer.cfg values before you move or print.`:"";
   let head;
   if(f.kind==="stall")head=`<b>Possible stall${on}</b>${f.motor?": the load reading of "+esc(f.motor)+(f.low?" fell to near zero (under 15 % of its usual reading)":" fell to zero")+(f.whole?" for the whole stroke":f.at!=null&&isFinite(+f.at)?" at about "+A+" = "+fmt(+f.at,0)+" mm":""):""}${dur}, so the motor may have lost steps and the test was stopped.`+(f.seen_speed!=null&&f.speed!=null&&isFinite(+f.seen_speed)&&isFinite(+f.speed)?` The reading fell away as the speed rose to ${fmt(+f.speed,0)} mm/s, so it may only have been too low to show a stall (below: what to change).`:"");
+  else if(f.kind==="unchecked"&&dragDeadTop(d,f).length){const dd=dragDeadTop(d,f),sg=v=>String(v).replace("-","−");
+    head=`<b>The test was stopped${on}</b>: the load reading of ${esc(dd.map(x=>x.n).join(" and "))} stayed at or near zero on the slow strokes${dur}, even at the highest SGT tried (${esc(dd.map(x=>`${x.n} ${sg(x.sgt)}, the printer's own ${sg(x.own)}`).join("; "))}), so those strokes could not be checked for a stall. A smaller current reduction gives a higher reading.`}
   else if(f.kind==="unchecked")head=`<b>The test was stopped${on}</b>: a stroke ran whose readings could not be checked${dur}, so a stall there cannot be ruled out.`;
+  /* 0.45.1 (interfaces-B): homing X and Y again during the warm-up failed */
+  else if(f.kind==="rehome")head=`<b>Homing X and Y again failed${on?" during the drag map of "+A:""}</b>${f.error?` (${esc(String(f.error).replace(/\.$/,""))})`:""}, so the printer's position is not known.`;
   else if(f.kind==="restore")head=`<b>Not everything was put back</b> after the drag map${A?" of "+A:""}.`;
   else if(f.kind==="shutdown")head=`<b>Klipper shut down during the drag map${A?" of "+A:""}</b>.`;
   /* 0.45.0 (interfaces-B 6): a wait for the moves that failed, and a move back (or the short move after the test) that failed */
@@ -4455,7 +4531,7 @@ function dragDraw(host,list){const pick=(dragShow&&list.find(e=>e.run.id===dragS
   const lb=$("dragLatest");if(lb)lb.onclick=()=>{dragShow=null;renderMech()};
   const rest=list.filter(e=>e!==pick);
   old.innerHTML=rest.length?`<h3>${latest?"Earlier results":"Other results"}</h3><div class="mech-drag-runs">`+tbl(["Run","X","Y","Speed","Current","Passes",""],rest.map(e=>{const a=e.d.axes.x||e.d.axes.y||{};
-      const fl=dragFault(e.d),fw=fl?(fl.kind==="stall"?"stopped: possible stall":fl.kind==="restore"?"not everything put back":fl.kind==="shutdown"?"Klipper shut down":fl.kind==="return"?"move back failed":fl.kind==="nudge"?"tuning move failed":"stopped"):"";
+      const fl=dragFault(e.d),fw=fl?(fl.kind==="stall"?"stopped: possible stall":fl.kind==="restore"?"not everything put back":fl.kind==="shutdown"?"Klipper shut down":fl.kind==="return"?"move back failed":fl.kind==="nudge"?"tuning move failed":fl.kind==="rehome"?"homing again failed":"stopped"):"";
       return [esc(e.run.id)+(e.run.tag?` <span class="muted">· tag ${esc(e.run.tag)}</span>`:"")+(fw?` <span class="bad small" data-drag-run-fault>· ${fw}</span>`:""),dragLine(e.d,"x"),dragLine(e.d,"y"),a.speed!=null?fmt(a.speed,0)+" mm/s":"–",dragCutCell(e.d),e.d.passes_asked!=null?esc(e.d.passes_asked):a.passes?esc(a.passes):"–",
         `<button class="b" type="button" data-drag-show="${esc(e.run.id)}">Show</button>`]}))+`</div>`:"";
   old.querySelectorAll("[data-drag-show]").forEach(b=>b.onclick=()=>{dragShow=b.dataset.dragShow;renderMech().then(()=>window.scrollTo(0,0))})}

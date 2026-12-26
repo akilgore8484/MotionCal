@@ -1,0 +1,666 @@
+{
+ "run_id": "20261225-201905",
+ "analyzed": 1798251558.0681164,
+ "analysis_version": "0.45.0",
+ "accel": {},
+ "axes": {},
+ "shaper": {
+  "tests": [],
+  "error": null,
+  "agreement": {}
+ },
+ "belts": {},
+ "vibrations": {},
+ "motors": {},
+ "errors": [],
+ "belts_sensors": null,
+ "sweep_maps": {},
+ "experimental": {
+  "drag": {
+   "label": "",
+   "speed_asked": null,
+   "current_cut": 50.0,
+   "passes_asked": 3,
+   "axes": {
+    "x": {
+     "axis": "x",
+     "status": "no_data",
+     "verdict": "none",
+     "headline": "no map",
+     "text": [
+      "The test broke off during a stroke (the load reading of stepper_x and stepper_y was at or near zero (or missing) for the whole stroke at 40 mm/s (stepper_x read a median of 17 (from 4 to 34), 0 of 271 readings at 0; stepper_y read 0 in all 271 readings): either the reading at this speed and motor current is too low to show a stall, or the motor stalled from the start, and the two cannot be told apart. Run the test again at a lower speed or with a smaller current reduction (CURRENT_CUT)). If a motor skipped, the printer's position is off: home the printer again before you print. The motor current was 50 % lower than usual for this test: run it again with a smaller reduction.",
+      "No drag map for X: stepper_x: no measured stroke was made: the test stopped in the warm-up; in its last warm-up stroke (40 mm/s) stepper_x read a median of 17 (from 4 to 34), 0 of 271 readings at 0; stepper_y: no measured stroke was made: the test stopped in the warm-up; in its last warm-up stroke (40 mm/s) stepper_y read 0 in all 271 readings.",
+      "After it: X and Y are no longer marked as homed.",
+      "MotionCal moved nothing after that: the toolhead was left where the test stopped."
+     ],
+     "findings": [],
+     "check": [],
+     "scatter": null,
+     "threshold": null,
+     "bins": [],
+     "load": {},
+     "motors": {
+      "stepper_x": {
+       "driver": "tmc5160",
+       "source": "SpreadCycle",
+       "reading": "sg_result (SpreadCycle)",
+       "switch": "",
+       "samples": 0,
+       "failed": 0,
+       "ok": false,
+       "why": "no measured stroke was made: the test stopped in the warm-up; in its last warm-up stroke (40 mm/s) stepper_x read a median of 17 (from 4 to 34), 0 of 271 readings at 0",
+       "median_raw": null,
+       "min_raw": null,
+       "max_raw": null,
+       "sgt": null,
+       "sgt_was": null,
+       "current": {
+        "run": 0.898,
+        "cut": 50.0,
+        "test": 0.455
+       }
+      },
+      "stepper_y": {
+       "driver": "tmc5160",
+       "source": "SpreadCycle",
+       "reading": "sg_result (SpreadCycle)",
+       "switch": "",
+       "samples": 0,
+       "failed": 0,
+       "ok": false,
+       "why": "no measured stroke was made: the test stopped in the warm-up; in its last warm-up stroke (40 mm/s) stepper_y read 0 in all 271 readings",
+       "median_raw": null,
+       "min_raw": null,
+       "max_raw": null,
+       "sgt": null,
+       "sgt_was": null,
+       "current": {
+        "run": 0.898,
+        "cut": 50.0,
+        "test": 0.455
+       }
+      }
+     },
+     "speed": 100.0,
+     "range": [
+      10.0,
+      290.0
+     ],
+     "passes": 0,
+     "notes": [],
+     "label": "",
+     "current_cut": 50.0,
+     "fault": {
+      "kind": "unchecked",
+      "during": "warm-up at 40 mm/s",
+      "failed": [],
+      "moved_after": false,
+      "unhomed": "X and Y are no longer marked as homed"
+     },
+     "other": 152.5,
+     "warmup": true,
+     "shortened": null,
+     "warmup_strokes": [
+      {
+       "n": 0,
+       "warmup": true,
+       "dir": "fwd",
+       "speed": 40.0,
+       "label": "warm-up at 40 mm/s",
+       "sgt": {
+        "stepper_x": 0,
+        "stepper_y": -1
+       },
+       "motors": {
+        "stepper_x": {
+         "readings": 271,
+         "median": 17.0,
+         "lowest": 4.0,
+         "highest": 34.0,
+         "zeros": 0,
+         "failed": 0,
+         "trace": [
+          [
+           11.3,
+           31
+          ],
+          [
+           15.4,
+           19
+          ],
+          [
+           20.6,
+           20
+          ],
+          [
+           24.7,
+           20
+          ],
+          [
+           29.9,
+           20
+          ],
+          [
+           34.0,
+           20
+          ],
+          [
+           39.1,
+           13
+          ],
+          [
+           43.2,
+           26
+          ],
+          [
+           48.4,
+           15
+          ],
+          [
+           52.5,
+           14
+          ],
+          [
+           57.6,
+           23
+          ],
+          [
+           61.8,
+           13
+          ],
+          [
+           66.9,
+           12
+          ],
+          [
+           71.0,
+           14
+          ],
+          [
+           76.1,
+           20
+          ],
+          [
+           80.2,
+           24
+          ],
+          [
+           85.4,
+           15
+          ],
+          [
+           89.5,
+           28
+          ],
+          [
+           94.6,
+           24
+          ],
+          [
+           98.8,
+           14
+          ],
+          [
+           103.9,
+           27
+          ],
+          [
+           108.0,
+           14
+          ],
+          [
+           113.1,
+           26
+          ],
+          [
+           117.2,
+           11
+          ],
+          [
+           122.4,
+           14
+          ],
+          [
+           126.4,
+           13
+          ],
+          [
+           131.5,
+           33
+          ],
+          [
+           135.6,
+           13
+          ],
+          [
+           140.7,
+           21
+          ],
+          [
+           144.8,
+           7
+          ],
+          [
+           150.0,
+           20
+          ],
+          [
+           155.1,
+           11
+          ],
+          [
+           159.3,
+           14
+          ],
+          [
+           164.4,
+           14
+          ],
+          [
+           168.5,
+           10
+          ],
+          [
+           173.6,
+           28
+          ],
+          [
+           177.7,
+           9
+          ],
+          [
+           182.8,
+           20
+          ],
+          [
+           186.9,
+           22
+          ],
+          [
+           192.1,
+           17
+          ],
+          [
+           196.2,
+           17
+          ],
+          [
+           201.3,
+           18
+          ],
+          [
+           205.4,
+           19
+          ],
+          [
+           210.5,
+           19
+          ],
+          [
+           214.6,
+           16
+          ],
+          [
+           219.7,
+           16
+          ],
+          [
+           223.8,
+           18
+          ],
+          [
+           228.9,
+           16
+          ],
+          [
+           233.1,
+           19
+          ],
+          [
+           238.1,
+           14
+          ],
+          [
+           242.2,
+           12
+          ],
+          [
+           247.3,
+           23
+          ],
+          [
+           251.3,
+           24
+          ],
+          [
+           256.4,
+           11
+          ],
+          [
+           260.5,
+           18
+          ],
+          [
+           265.7,
+           12
+          ],
+          [
+           269.7,
+           20
+          ],
+          [
+           274.9,
+           13
+          ],
+          [
+           279.0,
+           19
+          ],
+          [
+           284.1,
+           13
+          ]
+         ]
+        },
+        "stepper_y": {
+         "readings": 271,
+         "median": 0.0,
+         "lowest": 0.0,
+         "highest": 0.0,
+         "zeros": 271,
+         "failed": 0,
+         "trace": [
+          [
+           11.4,
+           0
+          ],
+          [
+           15.4,
+           0
+          ],
+          [
+           20.6,
+           0
+          ],
+          [
+           24.7,
+           0
+          ],
+          [
+           29.9,
+           0
+          ],
+          [
+           34.0,
+           0
+          ],
+          [
+           39.1,
+           0
+          ],
+          [
+           43.3,
+           0
+          ],
+          [
+           48.4,
+           0
+          ],
+          [
+           52.5,
+           0
+          ],
+          [
+           57.7,
+           0
+          ],
+          [
+           61.8,
+           0
+          ],
+          [
+           66.9,
+           0
+          ],
+          [
+           71.0,
+           0
+          ],
+          [
+           76.1,
+           0
+          ],
+          [
+           80.3,
+           0
+          ],
+          [
+           85.4,
+           0
+          ],
+          [
+           89.5,
+           0
+          ],
+          [
+           94.7,
+           0
+          ],
+          [
+           98.8,
+           0
+          ],
+          [
+           103.9,
+           0
+          ],
+          [
+           108.0,
+           0
+          ],
+          [
+           113.1,
+           0
+          ],
+          [
+           117.2,
+           0
+          ],
+          [
+           122.4,
+           0
+          ],
+          [
+           126.5,
+           0
+          ],
+          [
+           131.6,
+           0
+          ],
+          [
+           135.7,
+           0
+          ],
+          [
+           140.8,
+           0
+          ],
+          [
+           144.9,
+           0
+          ],
+          [
+           150.0,
+           0
+          ],
+          [
+           155.1,
+           0
+          ],
+          [
+           159.3,
+           0
+          ],
+          [
+           164.4,
+           0
+          ],
+          [
+           168.5,
+           0
+          ],
+          [
+           173.6,
+           0
+          ],
+          [
+           177.7,
+           0
+          ],
+          [
+           182.9,
+           0
+          ],
+          [
+           187.0,
+           0
+          ],
+          [
+           192.1,
+           0
+          ],
+          [
+           196.2,
+           0
+          ],
+          [
+           201.3,
+           0
+          ],
+          [
+           205.4,
+           0
+          ],
+          [
+           210.5,
+           0
+          ],
+          [
+           214.6,
+           0
+          ],
+          [
+           219.7,
+           0
+          ],
+          [
+           223.8,
+           0
+          ],
+          [
+           229.0,
+           0
+          ],
+          [
+           233.1,
+           0
+          ],
+          [
+           238.2,
+           0
+          ],
+          [
+           242.2,
+           0
+          ],
+          [
+           247.3,
+           0
+          ],
+          [
+           251.4,
+           0
+          ],
+          [
+           256.4,
+           0
+          ],
+          [
+           260.6,
+           0
+          ],
+          [
+           265.7,
+           0
+          ],
+          [
+           269.8,
+           0
+          ],
+          [
+           274.9,
+           0
+          ],
+          [
+           279.0,
+           0
+          ],
+          [
+           284.1,
+           0
+          ]
+         ]
+        }
+       }
+      }
+     ],
+     "search_speeds": [
+      40.0,
+      63.2
+     ]
+    }
+   },
+   "skipped": {},
+   "notes": [],
+   "restored": true,
+   "limits": {
+    "rise": 8.0,
+    "noise": 4.0,
+    "scatter": 10.0,
+    "directions": 12.0,
+    "min_median": 10,
+    "pinned": 0.3,
+    "wide": 0.4,
+    "floor": 3.0,
+    "diff_floor": 1.5
+   },
+   "fault": {
+    "kind": "unchecked",
+    "during": "warm-up at 40 mm/s",
+    "failed": [],
+    "moved_after": false,
+    "axis": "x"
+   },
+   "unhomed": "X and Y are no longer marked as homed",
+   "scale": "load = (median reading - reading) / median reading x 100, per motor, with the median over the whole axis; the lines are the average of the motors that turn"
+  },
+  "temps": {
+   "beacon_coil": 24.2,
+   "raspberry_pi": 38.6,
+   "heater_bed": 23.6,
+   "extruder": 25.0
+  }
+ },
+ "previous": {},
+ "tips": [],
+ "summary": [
+  "Driver stepper_x (tmc5160): run_current 0.90 A, toff=4 hstrt=7 hend=9 tbl=1 tpfd=3 mres=4",
+  "Driver stepper_y (tmc5160): run_current 0.90 A, toff=4 hstrt=7 hend=9 tbl=1 tpfd=3 mres=4",
+  "Driver stepper_z (tmc2209): run_current 0.89 A, toff=1 hstrt=3 hend=3 tbl=1 mres=3",
+  "Driver stepper_z1 (tmc2209): run_current 0.89 A, toff=1 hstrt=3 hend=3 tbl=1 mres=3",
+  "Driver stepper_z2 (tmc2209): run_current 0.89 A, toff=1 hstrt=3 hend=3 tbl=1 mres=3",
+  "Driver stepper_z3 (tmc2209): run_current 0.89 A, toff=1 hstrt=3 hend=3 tbl=1 mres=3",
+  "Rail drag X: no map"
+ ]
+}

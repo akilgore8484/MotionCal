@@ -246,8 +246,11 @@ class NoUsableReadingStops(Base):
             drag.AUTO_SGT = True
 
     def test_stallguard2_at_the_bottom_gets_advice_not_a_search(self):
+        # 0.45.1: at the bottom on a slow stroke of the SGT search: SGT is raised,
+        # X and Y are homed again, and the map is made (test_0451_B_rehome); at the
+        # test speed (no slow strokes) it still stops with advice
         sim = homing(T.Sim(kind="tmc5160", corexy=False, base=10., noise=4., tcoolthrs=40))
-        text = self.check(sim)
+        text = self.check(sim, SPEED=45)
         # 0.45.0 (D6): never driver_SGT in printer.cfg (sensorless homing uses it)
         self.assertNotIn("driver_SGT", text)
         self.assertIn("at a lower speed or with a smaller current reduction", text)
@@ -612,7 +615,9 @@ class ReviewR1(Base):
 
     def test_r1_1_the_stroke_after_an_sgt_change(self):
         # 60 -> SGT raised after warm-up stroke 1; the next stroke has no level at the
-        # new SGT yet: zero all stroke there must stop, not be taken as "no reading"
+        # new SGT yet: zero all stroke there is not taken as "no reading". 0.45.1: on
+        # a slow stroke SGT is raised again, and X and Y are homed again (with the
+        # printer's own settings) before anything faster
         clean = Base()
         clean.setUp()
         clean.first_strokes(kind="tmc5160", corexy=False, base=60., tcoolthrs=40)
@@ -620,12 +625,15 @@ class ReviewR1(Base):
              if abs(mv["b"][0] - mv["a"][0]) > 200.][1]     # (0.45.0: the 2nd slow stroke)
         sim = homing(T.Sim(kind="tmc5160", corexy=False, base=60., tcoolthrs=40))
         sim.drivers["stepper_x"].load = lambda ax, pos, d, t: 1.0 if len(sim.th.moves) - 1 == k else 0.0
-        with self.assertRaises(mech.MechError) as cm:
-            self.run_drag(sim, AXIS="X")
-        self.assertIn("cannot be told apart", str(cm.exception))
-        self.assertEqual(len(sim.th.moves), k + 1)
-        self.assertEqual(sim.cleared, ["xy"])
+        self.run_drag(sim, AXIS="X")
+        self.assertEqual(len(sim.homings), 1)
+        # homed with the printer's own SGT, after the stroke that read zero and before
+        # the next speed; everything put back at the end
+        self.assertEqual(sim.homings[0][1]["stepper_x"]["sgt"], 0)
+        later = [mv["v"] for mv in sim.th.moves[k + 1:] if abs(mv["b"][0] - mv["a"][0]) > 200.]
+        self.assertTrue(later)
         self.assertEqual(sim.drivers["stepper_x"].fields.values["sgt"], 0)     # put back
+        self.assertTrue(self.meta["drag"]["axes"]["x"]["rehomed"])
 
     def test_r1_2_every_motor_that_turns_must_be_read(self):
         sim = homing(T.Sim())

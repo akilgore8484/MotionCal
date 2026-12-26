@@ -368,6 +368,7 @@ class Sim:
         self.task, self.last, self.stop_after, self.stops = None, None, None, 0
         self.executed, self.homed, self.printing = [], True, False
         self.refuse = None          # (stepper, field, value): this write fails
+        self.homings, self.home_fail = [], None     # G28 asked for; make it fail
 
     @property
     def mux_commands(self):         # of Klipper's gcode object
@@ -399,6 +400,20 @@ class Sim:
 
     def run_script_from_command(self, script):
         self.scripts.append(script)
+        if script.split()[0] == "G28":
+            # (0.45.1: the drag map may home X and Y again) the printer's own
+            # homing: the toolhead ends at the X and Y maximum, standing
+            assert self.th.state(self.now)[1] == 0, "homing while the toolhead moves"
+            self.homings.append((script, snapshot(self)))
+            if self.home_fail:
+                raise Exception(self.home_fail)
+            ax = self.info["axes"]
+            self.th.print_time = max(self.th.print_time, self.now) + 2.0
+            self.now = self.th.print_time
+            self.th.pos = [ax["x"]["max"], ax["y"]["max"], self.th.pos[2]]
+            if hasattr(self, "homed_axes"):
+                self.homed_axes = "xyz"
+            return
         kv = dict(p.split("=") for p in script.split()[1:])
         # a driver is only written while the motors stand
         assert self.th.state(self.now)[1] == 0 and self.now >= self.th.print_time - 1e-9, \
@@ -782,13 +797,14 @@ class Readings(Whole, unittest.TestCase):
         # 0.44.1 (R1-1): a reading AT zero cannot be told from a stall, so SGT is not
         # searched from there: the test stops. 0.45.0 (D6): it says what was read and
         # suggests a lower speed or a smaller cut, never driver_SGT in printer.cfg
+        # 0.45.1: on a slow stroke of the search SGT is raised from there instead,
+        # and X and Y are homed again (that stroke was unchecked) before going faster
         sim = Sim(kind="tmc5160", corexy=False, base=-150., tcoolthrs=40)
-        self.go(sim, expect=mech.MechError, AXIS="X")
-        said = " ".join(self.meta["errors"]) + self.meta["drag"]["axes"]["x"].get("broke_off", "")
-        self.assertNotIn("driver_SGT", said)
-        self.assertIn("stepper_x read 0 in all", said)
-        self.assertIn("at a lower speed or with a smaller current reduction", said)
-        self.assertFalse([h for h in sim.drivers["stepper_x"].history if h[1] == "sgt"])
+        res = self.go(sim, AXIS="X")
+        self.assertEqual([h[0] for h in sim.homings], ["G28 X Y"])
+        self.assertEqual(res["axes"]["x"]["status"], "ok")
+        self.assertTrue(res["axes"]["x"]["rehomed"])
+        self.assertIn("stepper_x read 0 in all", " ".join(res["axes"]["x"]["text"]))
         # a reading low but clear of its noise is lifted: 60 -> 180 with SGT 2, and
         # (0.45.0) on the slow strokes before the test speed to 300 with SGT 4, as the
         # reading of a real driver falls as the speed rises
@@ -1447,8 +1463,9 @@ class Current(Whole, unittest.TestCase):
     def test_scattered_zeros_on_a_low_reading_are_not_a_stall(self):
         # StallGuard2, usual reading 45 with 20 counts of noise: zeros here and there.
         # 0.44.1 (R1-1): not called a stall, but such a reading cannot show one either,
-        # so the test stops after the first stroke (with or without the SGT search)
-        for auto in (False, True):
+        # so the test stops after the first stroke (without the SGT search; 0.45.1:
+        # with it SGT is raised on the slow strokes, see test_0451_B_rehome)
+        for auto in (False,):
             drag.AUTO_SGT = auto
             try:
                 sim = Sim(kind="tmc5160", corexy=False, base=45., noise=20., tcoolthrs=40)

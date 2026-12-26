@@ -696,6 +696,13 @@ def analyze_axis(axis, rec):
                     str(fault.get("during") or "The short tuning move failed").rstrip(".")
                     [:1].upper() + str(fault.get("during") or "the short tuning move "
                                        "failed").rstrip(".")[1:]))
+        elif fault.get("kind") == "rehome":
+            out["text"].insert(0, (
+                "Homing X and Y again during the warm-up failed (%s). MotionCal moved "
+                "nothing more, and the printer's position is not known. Home the printer "
+                "(G28) and check that homing works before you move or print; after a failed "
+                "homing Klipper switches the motors off, so the toolhead may have been moved."
+                % str(fault.get("error") or "").rstrip(".")))
         elif fault.get("kind") == "wait":
             out["text"].append(
                 "Waiting for the moves to finish failed (%s), so what the printer did "
@@ -709,7 +716,7 @@ def analyze_axis(axis, rec):
             out["text"].append("Not put back: %s. Restart Klipper (FIRMWARE_RESTART) "
                                "to get the driver back to its printer.cfg values."
                                % str(f_).rstrip("."))
-    if rec.get("broke_off") and fault.get("kind") != "stall":
+    if rec.get("broke_off") and fault.get("kind") not in ("stall", "rehome"):
         bo = str(rec["broke_off"]).rstrip(".")
         # (0.45.0, R2-9: a run stored by 0.44.1 carries advice that is gone)
         k = bo.find(". For a StallGuard2 driver a higher SGT lifts the reading")
@@ -2196,6 +2203,16 @@ def analyze(run_dir, meta):
         a["warmup"] = plan.get("warmup")
         a["shortened"] = plan.get("shortened")
         a["warmup_strokes"] = warmup_summary(rec["warmup_strokes"])
+        a["slow_unchecked"] = list(plan.get("slow_unchecked") or [])
+        a["rehome_attempts"] = list(plan.get("rehome_attempts") or [])
+        if plan.get("rehomed"):
+            # 0.45.1: X and Y homed again during the warm-up
+            a["rehomed"] = list(plan["rehomed"])
+            a["text"].append(
+                "X and Y were homed again during the warm-up, with the printer's own "
+                "settings, because %s on a slow stroke before SGT was raised, so that stroke "
+                "could not be checked for a stall. Every stroke after it was checked." % (
+                    _rehome_words(plan["rehomed"][0].get("why") or [])))
         if plan.get("search_speeds"):
             a["search_speeds"] = list(plan["search_speeds"])
         for m in plan.get("motors") or []:
@@ -2646,6 +2663,49 @@ def _credible(level, noise):
     near zero touch it by chance; that is an unusable reading, not a stall."""
     return level is not None and level >= LIMITS["min_median"] and \
         level >= STALL_SIGMAS * float(noise or 0.0)
+
+
+ALIVE_ZEROS = 0.01      # 0.45.1: share of a stroke's readings that may be zero
+                        # (single ones) in a reading that is "alive"
+
+
+def _rehome_words(items):
+    """'the reading of stepper_y was at or near zero at 40 mm/s (stepper_y read
+    0 in all 271 readings)' for the slow strokes that made X and Y be homed
+    again (0.45.1)."""
+    first = items[0] if items else {}
+    ms = []
+    for it in items:
+        for n in it.get("motors") or []:
+            if n not in ms:
+                ms.append(n)
+    return "the reading of %s was at or near zero at %.0f mm/s (%s)" % (
+        " and ".join(ms) or "a motor", float(first.get("speed") or 0.0), first.get("read") or "")
+
+
+def alive(raw, v):
+    """0.45.1: a low but steady reading at constant speed: at least 8
+    readings, their median at least LIMITS["min_median"] counts, at most
+    ALIVE_ZEROS of them (and never STALL_READINGS in a row) at zero. Such a
+    stroke counts as checked even where the reading is too low against its
+    own noise for _credible: a motor that stalls reads zero (StallGuard2's
+    stall end), for the whole stroke when it stalls from the start, or from
+    the stall on, so neither is ever alive. -> (alive, median) ."""
+    if raw is None or v is None or not len(raw) or len(v) != len(raw):
+        return False, None
+    vm = max(float(x) for x in v)
+    if vm <= 0:
+        return False, None
+    r = [float(x) for x, vv in zip(raw, v) if float(vv) >= 0.995 * vm]
+    if len(r) < 8:
+        return False, None
+    med = _median(r)
+    zeros = [x <= 0 for x in r]
+    if med < LIMITS["min_median"] or sum(zeros) > max(1, int(ALIVE_ZEROS * len(r))):
+        return False, med
+    if any(b - a + 1 >= STALL_READINGS for a, b in _groups(zeros)):
+        return False, med
+    return True, med
 
 
 def stroke_stall(raw, v, pos=None, seen=None):
@@ -3225,7 +3285,17 @@ def run(ml, gcmd, run_dir, center, meta):
     A return move or tuning move that fails ends the run there too (M3): no
     next axis, the error is raised once the readings are saved. Where the
     position may be lost X and Y are marked as not homed (_mark_unhomed), so
-    Klipper and MotionCal refuse the next move until the printer is homed."""
+    Klipper and MotionCal refuse the next move until the printer is homed.
+    0.45.1: on the slow strokes of the SGT search a StallGuard2 reading at
+    or near zero does not stop the test: SGT is raised and the stroke made
+    again. That stroke was not checked for a stall, so before anything
+    faster X and Y are homed again (G28 X Y, the printer's own homing) with
+    every driver value back at the printer's own; then the measurement
+    values and the SGT found go back on. The slow strokes keep the full
+    (stall-capped, _stall_cap) length: an unseen stall there cannot reach
+    another axis's end, the homing removes the doubt, and the SGT found over
+    the whole travel is the one the measurement needs. A low but steady
+    reading (alive) counts as checked."""
     axes = _axes_asked(gcmd)
     speed, passes, cut = _options(ml, gcmd)
     cut_why = None
@@ -3300,7 +3370,8 @@ def run(ml, gcmd, run_dir, center, meta):
         err = None              # what ended the strokes early, if anything
         # "unchecked": a stroke asked for whose readings were not yet checked;
         # "wait": a wait for the moves that failed (what ran is not known)
-        state = {"unchecked": None, "wait": None, "nudge": None}
+        state = {"unchecked": None, "wait": None, "nudge": None,
+                 "rehome": [], "rehome_err": None}   # (0.45.1)
         seen = {m["stepper"]: None for m in motors}     # see stroke_stall
         seen_v = {m["stepper"]: None for m in motors}   # the speed `seen` was read at
         from .. import exp_stealth
@@ -3338,45 +3409,66 @@ def run(ml, gcmd, run_dir, center, meta):
                 raise
             settle("the move to the start of the stroke")
             state["unchecked"] = None
-            for m in motors:
-                for field, value in m["changes"]:
-                    orig = m["original"].get(field)
-                    if orig is None:
+            def apply_settings(again=False):
+                # the driver values for the measurement; again: after homing
+                # X and Y again with the printer's own (0.45.1), then also the
+                # SGT the search had found
+                for m in motors:
+                    for field, value in m["changes"]:
+                        orig = m["original"].get(field)
+                        if orig is None:
+                            continue
+                        changed.append((m["stepper"], field, orig))
+                        down()
+                        _set_field(ml, m["stepper"], field, value)
+                # The current, after the fields and before anything turns in the
+                # measuring state: a StealthChop driver tunes itself for the
+                # current it has, and the SGT search below must see the reading
+                # as it will be measured (see the module text).
+                for m in motors:
+                    c = m.get("current") or {}
+                    n = m["stepper"]
+                    if not cut or not c.get("can"):
                         continue
-                    changed.append((m["stepper"], field, orig))
+                    f = objs[n].fields
+                    snap = {k: int(f.get_field(k)) for k in CUR_FIELDS
+                            if f.lookup_register(k, None) is not None}
+                    changed.append((n, CURRENT, {"back": c["back"], "now": c["now"],
+                                                 "fields": snap, "req": c.get("req")}))
                     down()
-                    _set_field(ml, m["stepper"], field, value)
-            # The current, after the fields and before anything turns in the
-            # measuring state: a StealthChop driver tunes itself for the
-            # current it has, and the SGT search below must see the reading
-            # as it will be measured (see the module text).
-            for m in motors:
-                c = m.get("current") or {}
-                n = m["stepper"]
-                if not cut or not c.get("can"):
-                    continue
-                f = objs[n].fields
-                snap = {k: int(f.get_field(k)) for k in CUR_FIELDS
-                        if f.lookup_register(k, None) is not None}
-                changed.append((n, CURRENT, {"back": c["back"], "now": c["now"],
-                                             "fields": snap, "req": c.get("req")}))
-                down()
-                _set_current(ml, n, c["target"])
-                used = _run_current(ml, objs[n])
-                cut_done.append(n)
-                for pm in plan_meta["motors"]:
-                    if pm["stepper"] == n:
-                        pm["current"] = dict(c, used=None if used is None else round(used, 3))
-                ml._msg(gcmd, "%s: run current %.2f A, %s for the measurement "
-                        "(%.0f %% less)" % (n, c["now"], "%.2f A" % used if used is not None
-                                             else "about %.2f A" % c["target"], cut))
-                if m["source"] == "StealthChop" and f.lookup_register("irun", None) \
-                        is not None and int(f.get_field("irun")) < STEALTH_IRUN_MIN:
-                    plan_meta["notes"].append(
-                        "%s: at this current the driver's setting is %d of 31; "
-                        "the datasheets put the least for StealthChop's own "
-                        "regulation at %d. A smaller reduction gives a steadier "
-                        "reading" % (n, int(f.get_field("irun")), STEALTH_IRUN_MIN))
+                    _set_current(ml, n, c["target"])
+                    used = _run_current(ml, objs[n])
+                    if n not in cut_done:
+                        cut_done.append(n)
+                    for pm in plan_meta["motors"]:
+                        if pm["stepper"] == n:
+                            pm["current"] = dict(c, used=None if used is None else round(used, 3))
+                    if not again:
+                        ml._msg(gcmd, "%s: run current %.2f A, %s for the measurement "
+                                "(%.0f %% less)" % (n, c["now"], "%.2f A" % used
+                                                     if used is not None
+                                                     else "about %.2f A" % c["target"], cut))
+                    if not again and m["source"] == "StealthChop" and \
+                            f.lookup_register("irun", None) \
+                            is not None and int(f.get_field("irun")) < STEALTH_IRUN_MIN:
+                        plan_meta["notes"].append(
+                            "%s: at this current the driver's setting is %d of 31; "
+                            "the datasheets put the least for StealthChop's own "
+                            "regulation at %d. A smaller reduction gives a steadier "
+                            "reading" % (n, int(f.get_field("irun")), STEALTH_IRUN_MIN))
+                if again:
+                    for m in shift:
+                        n = m["stepper"]
+                        was = int(m["fields"]["sgt"])
+                        if sgt[n] != was:
+                            changed.append((n, "sgt", was))
+                            down()
+                            _set_field(ml, n, "sgt", sgt[n])
+
+            shift = [m for m in motors if AUTO_SGT and m["reg"] == "DRV_STATUS"
+                     and (m.get("fields") or {}).get("sgt") is not None]
+            sgt = {m["stepper"]: int(m["fields"]["sgt"]) for m in shift}
+            apply_settings()
             if changed:
                 settle("the standstill after the driver changes", hold)
             ml._set_limits(vmax, p["accel"])
@@ -3384,18 +3476,18 @@ def run(ml, gcmd, run_dir, center, meta):
             fresh = [m["stepper"] for m in motors if m["source"] == "StealthChop"
                      and (any(c[0] in ("en_spreadcycle", "tpwmthrs") for c in m["changes"])
                           or m["stepper"] in cut_done)]
-            if fresh:
+            def tune(at_pt):
                 # a few slow steps bring the driver to run current, and the
                 # standstill right after them is what it tunes its offset in
-                near = list(a_pt)
-                near[i] += NUDGE_MM
+                near = list(at_pt)
+                near[i] += NUDGE_MM if at_pt[i] + NUDGE_MM <= p["hi"] else -NUDGE_MM
                 before = _commanded(th)
                 state["unchecked"] = "the short tuning move"
                 try:
                     down()
                     ml._move(near, NUDGE_SPEED)
                     down()
-                    ml._move(a_pt, NUDGE_SPEED)
+                    ml._move(at_pt, NUDGE_SPEED)
                 except _Shutdown:
                     raise
                 except Exception as e:
@@ -3407,9 +3499,11 @@ def run(ml, gcmd, run_dir, center, meta):
                     raise
                 settle("the short tuning move", hold)
                 state["unchecked"] = None
+            if fresh:
+                tune(a_pt)
                 plan_meta["stealth_tuned_first"] = fresh
 
-            def stroke(s, forward, into, text, v_stroke):
+            def stroke(s, forward, into, text, v_stroke, slow=False):
                 # 0.44.1 (RDM-07): every stroke is read and checked for a
                 # stall before the next one is queued. A stroke is one move:
                 # once queued it runs to its end (see the notes on queuing
@@ -3474,6 +3568,20 @@ def run(ml, gcmd, run_dir, center, meta):
                                         % (n, why))
                 had = dict(seen)
                 _note_levels(into, s, seen)
+                live = {}
+                if slow:
+                    # 0.45.1: on the slow strokes of the SGT search a low but
+                    # steady reading counts as checked (alive): it is never what
+                    # a stalled motor gives
+                    for m in motors:
+                        n = m["stepper"]
+                        if seen.get(n) is None:
+                            idx = [k for k, x in enumerate(into[n]["stroke"]) if x == s]
+                            ok_, med_ = alive([into[n]["raw"][k] for k in idx],
+                                              [into[n]["v"][k] for k in idx])
+                            if ok_:
+                                seen[n] = med_
+                                live[n] = med_
                 for n in seen:
                     if seen[n] is not None and seen[n] != had.get(n):
                         seen_v[n] = v_stroke
@@ -3491,6 +3599,23 @@ def run(ml, gcmd, run_dir, center, meta):
                                    if x == s] for k in ("raw", "v")} for n in blind}
                     for n in blind:
                         sub[n]["failed"] = got[n]["failed"]
+                    shift_n = set(m["stepper"] for m in shift)
+                    if slow and all(n in shift_n for n in blind):
+                        # 0.45.1: a slow stroke of the SGT search on which a
+                        # StallGuard2 reading sat at or near zero: SGT is raised
+                        # and the stroke made again. The stroke could not be
+                        # checked for a stall, so X and Y are homed again before
+                        # anything faster (rehome)
+                        item = {"speed": round(float(v_stroke), 1), "motors": list(blind),
+                                "read": "; ".join(_read_words(n, sub[n]) for n in blind),
+                                "sgt": {n: sgt[n] for n in blind},
+                                "warmup_n": len(warm)}      # (its index in warmup)
+                        state["rehome"].append(item)
+                        plan_meta.setdefault("slow_unchecked", []).append(dict(item))
+                        state["last_blind"] = list(blind)
+                        state["unchecked"] = None
+                        done[0] += 1
+                        return
                     raise MechError(
                         "the load reading of %s was at or near zero (or missing) for the "
                         "whole stroke at %.0f mm/s (%s): either the reading at this speed "
@@ -3502,15 +3627,16 @@ def run(ml, gcmd, run_dir, center, meta):
                              "current reduction (CURRENT_CUT)" if sg2 or cut else
                              "Run the test again at another speed")))
                 state["unchecked"] = None
+                state["last_blind"] = []
                 done[0] += 1
 
-            def warm_stroke(forward, v_stroke, text):
+            def warm_stroke(forward, v_stroke, text, slow=False):
                 # one warm-up stroke, kept with its speed and SGT (D7), also
                 # when its check stops the test
                 tmp = {m["stepper"]: {"stroke": [], "pos": [], "v": [], "raw": [],
                                       "failed": 0, "stealth_seen": 0} for m in motors}
                 try:
-                    stroke(0, forward, tmp, text, v_stroke)
+                    stroke(0, forward, tmp, text, v_stroke, slow)
                 finally:
                     warm.append({"n": len(warm), "dir": "fwd" if forward else "back",
                                  "speed": round(float(v_stroke), 1), "label": text,
@@ -3526,9 +3652,6 @@ def run(ml, gcmd, run_dir, center, meta):
             # times at most). 0.45.0 (D6): for those drivers the search starts
             # on slow strokes (search_speeds) and climbs to the test speed.
             # Every warm-up stroke is read for the stall check (0.44.1).
-            shift = [m for m in motors if AUTO_SGT and m["reg"] == "DRV_STATUS"
-                     and (m.get("fields") or {}).get("sgt") is not None]
-            sgt = {m["stepper"]: int(m["fields"]["sgt"]) for m in shift}
             tries = [0]
 
             sgt_at = {}
@@ -3559,17 +3682,93 @@ def run(ml, gcmd, run_dir, center, meta):
             if ladder:
                 plan_meta["search_speeds"] = list(ladder)
             w = 0
+            state["last_blind"] = []
+
+            def rehome(where):
+                # 0.45.1: X and Y homed again with the printer's own settings,
+                # because a slow stroke could not be checked for a stall
+                settle("the standstill before homing X and Y again")
+                bad = []
+                for name, field, orig in reversed(changed):
+                    down()
+                    try:
+                        if field == CURRENT:
+                            _restore_current(ml, name, objs[name], orig)
+                        else:
+                            _set_field(ml, name, field, orig)
+                    except Exception as e2:
+                        logging.exception("MotionCal: restoring %s of %s failed", field, name)
+                        bad.append("%s: %s (%s)" % (name, "the run current"
+                                                    if field == CURRENT else field, e2))
+                if bad:
+                    raise MechError("before homing X and Y again, not everything could be put "
+                                    "back to the printer's own settings: %s" % "; ".join(bad))
+                del changed[:]
+                ml._set_limits(vmax, amax)
+                down()
+                state["unchecked"] = "homing X and Y again"
+                try:
+                    ml.gcode.run_script_from_command("G28 X Y")
+                    th.wait_moves()
+                except Exception as e:
+                    state["rehome_err"] = "%s" % (e,)
+                    plan_meta.setdefault("rehome_attempts", []).append(
+                        {"before": where, "outcome": "failed", "error": "%s" % (e,)})
+                    raise MechError("homing X and Y again failed (%s)" % e)
+                down()
+                state["unchecked"] = None
+                apply_settings(again=True)
+                settle("the standstill after the driver changes", hold)
+                ml._set_limits(vmax, p["accel"])
+                start = a_pt if w % 2 == 0 else b_pt
+                before = _commanded(th)
+                state["unchecked"] = "the move to the start of the stroke"
+                try:
+                    down()
+                    ml._move(start, ml.travel_speed)
+                except Exception:
+                    if _same(_commanded(th), before):
+                        state["unchecked"] = None
+                    raise
+                settle("the move to the start of the stroke")
+                state["unchecked"] = None
+                if fresh:
+                    tune(start)
+                info = {"why": list(state["rehome"]), "before": where}
+                plan_meta.setdefault("rehomed", []).append(info)
+                plan_meta.setdefault("rehome_attempts", []).append(
+                    {"before": where, "outcome": "done"})
+                ml._msg(gcmd, "drag map %s: X and Y were homed again (with the printer's own "
+                        "settings), because %s on a slow stroke before SGT was raised, so "
+                        "that stroke could not be checked for a stall" % (
+                            A, _rehome_words(state["rehome"])))
+                state["rehome"] = []
             for j, v_k in enumerate(ladder):
                 nxt = ladder[j + 1] if j + 1 < len(ladder) else p["speed"]
                 # the reading falls as the speed rises: kept higher here
                 low = min(SG_HIGH / 2.0, SG_LOW * nxt / v_k)
                 while True:
-                    tmp = warm_stroke(w % 2 == 0, v_k, "warm-up at %.0f mm/s" % v_k)
+                    tmp = warm_stroke(w % 2 == 0, v_k, "warm-up at %.0f mm/s" % v_k, slow=True)
                     w += 1
                     if fresh:
                         settle("the standstill after a warm-up stroke", hold)
+                    blind = state["last_blind"]
                     if not shift_sgt(tmp, low, v_k, up_only=True):
+                        if blind:
+                            # 0.45.1: SGT can rise no further and the reading is
+                            # still at or near zero: stop (that stroke unchecked)
+                            state["unchecked"] = "warm-up at %.0f mm/s" % v_k
+                            raise MechError(
+                                "the load reading of %s stayed at or near zero (or too "
+                                "unsteady to show a stall) on the slow strokes at %.0f mm/s, "
+                                "even at the highest SGT tried (%s): %s. Run the test again "
+                                "with a smaller current reduction (CURRENT_CUT)" % (
+                                    " and ".join(blind), v_k,
+                                    ", ".join("%s %d" % (n, sgt[n]) for n in blind),
+                                    state["rehome"][-1]["read"] if state["rehome"] else ""))
                         break
+                if state["rehome"]:
+                    rehome("%.0f mm/s" % nxt)
             at_speed = 0
             while True:
                 tmp = warm_stroke(w % 2 == 0, p["speed"], "warm-up")
@@ -3600,6 +3799,18 @@ def run(ml, gcmd, run_dir, center, meta):
         stall = err if isinstance(err, _Stall) else None
         shut = isinstance(err, _Shutdown) or _is_shutdown(ml)
         unchecked = None if (stall or shut) else state["unchecked"]
+        doubt = False
+        if state["rehome"] and not state.get("rehome_err"):
+            # (D: the result says that the homing never came)
+            plan_meta.setdefault("rehome_attempts", []).append(
+                {"before": None, "outcome": "not_reached"})
+        if not (stall or shut or unchecked) and state["rehome"]:
+            doubt = True
+            # 0.45.1: ended (also by a Stop) after a slow stroke that could not
+            # be checked and before X and Y were homed again: the position is
+            # in doubt as after any unchecked stroke
+            unchecked = ("a slow stroke at %.0f mm/s whose reading sat at or near zero, "
+                         "before X and Y were homed again" % state["rehome"][-1]["speed"])
         if err is not None:
             ended = "stopped" if stopped else "failed"
             if ended == "failed":
@@ -3708,6 +3919,8 @@ def run(ml, gcmd, run_dir, center, meta):
             back_err = None
         unhomed = None
         lost_why = ("a possible stall in the rail drag map" if stall is not None else
+                    "homing X and Y again in the rail drag map failed" if (
+                        unchecked and state.get("rehome_err")) else
                     "a stroke of the rail drag map that could not be checked" if unchecked else
                     "a failed wait in the rail drag map" if waited else
                     "a failed move back in the rail drag map")
@@ -3719,6 +3932,8 @@ def run(ml, gcmd, run_dir, center, meta):
             fault = dict(stall.event, kind="stall")
         elif shut:
             fault = {"kind": "shutdown"}
+        elif unchecked and state.get("rehome_err"):
+            fault = {"kind": "rehome", "during": unchecked, "error": state["rehome_err"]}
         elif unchecked:
             fault = {"kind": "unchecked", "during": unchecked}
         elif waited:
@@ -3766,8 +3981,15 @@ def run(ml, gcmd, run_dir, center, meta):
                          "print." % (str(stall).rstrip("."), left,
                                      unhomed[0].upper() + unhomed[1:], put),
                          stall.event)
+        if unchecked and err is not None and state.get("rehome_err"):
+            raise MechError(
+                "the drag map of %s stopped: homing X and Y again failed (%s). %s %s.%s Home "
+                "the printer (G28) before you move or print." % (
+                    A, state["rehome_err"], left, unhomed[0].upper() + unhomed[1:], put)) from err
         if unchecked and err is not None:
-            if not isinstance(err, Exception):
+            if not isinstance(err, Exception) or (doubt and stopped):
+                # (a Stop stays a Stop; X and Y are marked as not homed all the
+                # same and the result says why)
                 raise err
             raise MechError(
                 "the drag map of %s stopped during a stroke (%s: %s) before its "

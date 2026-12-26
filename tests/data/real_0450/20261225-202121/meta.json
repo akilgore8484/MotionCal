@@ -1,0 +1,1922 @@
+{
+ "run_id": "20261225-202121",
+ "version": "0.45.0",
+ "created": 1798251681.9891415,
+ "software_version": "v0.14.0-18-gf80637c2-dirty",
+ "klipper_path": "/home/pi/klipper",
+ "tests": [
+  "drivers",
+  "drag"
+ ],
+ "discovery": {
+  "kinematics": "corexy",
+  "limits": {
+   "max_velocity": 400.0,
+   "max_accel": 10000.0,
+   "minimum_cruise_ratio": 0.5,
+   "square_corner_velocity": 8.0,
+   "max_z_velocity": 15.0
+  },
+  "axes": {
+   "x": {
+    "min": 0.0,
+    "max": 300.0
+   },
+   "y": {
+    "min": 0.0,
+    "max": 305.0
+   },
+   "z": {
+    "min": -5.0,
+    "max": 260.0
+   }
+  },
+  "steppers": {
+   "stepper_x": {
+    "rotation_distance": 40.06,
+    "full_steps_per_rotation": 400,
+    "microsteps": 16,
+    "gear_ratio": 1.0,
+    "position_min": 0.0,
+    "position_max": 300.0,
+    "electrical_period_mm": 0.4006,
+    "driver": {
+     "section": "tmc5160 stepper_x",
+     "type": "tmc5160",
+     "caps": {
+      "section": "tmc5160",
+      "chips": [
+       "TMC5160",
+       "TMC2160"
+      ],
+      "interface": "spi",
+      "current_ref": "sense_resistor",
+      "stealthchop": true,
+      "interpolate": "any",
+      "coolstep": true,
+      "fullstep_switch": true,
+      "sine_table": true,
+      "tpfd": true,
+      "phase_correction": "reported",
+      "notes": [],
+      "features": [
+       "shaper",
+       "belts",
+       "vibrations",
+       "driver_current",
+       "driver_chopper",
+       "phase_correction",
+       "sine_table_offset",
+       "fullstep_threshold",
+       "tpfd"
+      ]
+     },
+     "run_current": 0.9,
+     "hold_current": null,
+     "sense_resistor": null,
+     "rref": null,
+     "interpolate": true,
+     "stealthchop_threshold": 0.0,
+     "fields": {},
+     "coolstep_threshold": null
+    }
+   },
+   "stepper_y": {
+    "rotation_distance": 40.04,
+    "full_steps_per_rotation": 400,
+    "microsteps": 16,
+    "gear_ratio": 1.0,
+    "position_min": 0.0,
+    "position_max": 305.0,
+    "electrical_period_mm": 0.4004,
+    "driver": {
+     "section": "tmc5160 stepper_y",
+     "type": "tmc5160",
+     "caps": {
+      "section": "tmc5160",
+      "chips": [
+       "TMC5160",
+       "TMC2160"
+      ],
+      "interface": "spi",
+      "current_ref": "sense_resistor",
+      "stealthchop": true,
+      "interpolate": "any",
+      "coolstep": true,
+      "fullstep_switch": true,
+      "sine_table": true,
+      "tpfd": true,
+      "phase_correction": "reported",
+      "notes": [],
+      "features": [
+       "shaper",
+       "belts",
+       "vibrations",
+       "driver_current",
+       "driver_chopper",
+       "phase_correction",
+       "sine_table_offset",
+       "fullstep_threshold",
+       "tpfd"
+      ]
+     },
+     "run_current": 0.9,
+     "hold_current": null,
+     "sense_resistor": null,
+     "rref": null,
+     "interpolate": true,
+     "stealthchop_threshold": 0.0,
+     "fields": {},
+     "coolstep_threshold": null
+    }
+   },
+   "stepper_z": {
+    "rotation_distance": 40.0,
+    "full_steps_per_rotation": 200,
+    "microsteps": 32,
+    "gear_ratio": 5.0,
+    "position_min": -5.0,
+    "position_max": 260.0,
+    "electrical_period_mm": 0.16,
+    "driver": {
+     "section": "tmc2209 stepper_z",
+     "type": "tmc2209",
+     "caps": {
+      "section": "tmc2209",
+      "chips": [
+       "TMC2209",
+       "TMC2226"
+      ],
+      "interface": "uart",
+      "current_ref": "sense_resistor",
+      "stealthchop": true,
+      "interpolate": "any",
+      "coolstep": true,
+      "fullstep_switch": false,
+      "sine_table": false,
+      "tpfd": false,
+      "phase_correction": "reported",
+      "notes": [
+       "Step filter (multistep_filt) with dual-edge stepping acts above about 750 full steps/s; recorded in the fingerprint."
+      ],
+      "features": [
+       "shaper",
+       "belts",
+       "vibrations",
+       "driver_current",
+       "driver_chopper",
+       "phase_correction"
+      ]
+     },
+     "run_current": 0.9,
+     "hold_current": null,
+     "sense_resistor": 0.11,
+     "rref": null,
+     "interpolate": true,
+     "stealthchop_threshold": 999999.0,
+     "fields": {},
+     "coolstep_threshold": null
+    }
+   },
+   "stepper_z1": {
+    "rotation_distance": 40.0,
+    "full_steps_per_rotation": 200,
+    "microsteps": 32,
+    "gear_ratio": 5.0,
+    "position_min": 0.0,
+    "position_max": null,
+    "electrical_period_mm": 0.16,
+    "driver": {
+     "section": "tmc2209 stepper_z1",
+     "type": "tmc2209",
+     "caps": {
+      "section": "tmc2209",
+      "chips": [
+       "TMC2209",
+       "TMC2226"
+      ],
+      "interface": "uart",
+      "current_ref": "sense_resistor",
+      "stealthchop": true,
+      "interpolate": "any",
+      "coolstep": true,
+      "fullstep_switch": false,
+      "sine_table": false,
+      "tpfd": false,
+      "phase_correction": "reported",
+      "notes": [
+       "Step filter (multistep_filt) with dual-edge stepping acts above about 750 full steps/s; recorded in the fingerprint."
+      ],
+      "features": [
+       "shaper",
+       "belts",
+       "vibrations",
+       "driver_current",
+       "driver_chopper",
+       "phase_correction"
+      ]
+     },
+     "run_current": 0.9,
+     "hold_current": null,
+     "sense_resistor": 0.11,
+     "rref": null,
+     "interpolate": true,
+     "stealthchop_threshold": 999999.0,
+     "fields": {},
+     "coolstep_threshold": null
+    }
+   },
+   "stepper_z2": {
+    "rotation_distance": 40.0,
+    "full_steps_per_rotation": 200,
+    "microsteps": 32,
+    "gear_ratio": 5.0,
+    "position_min": 0.0,
+    "position_max": null,
+    "electrical_period_mm": 0.16,
+    "driver": {
+     "section": "tmc2209 stepper_z2",
+     "type": "tmc2209",
+     "caps": {
+      "section": "tmc2209",
+      "chips": [
+       "TMC2209",
+       "TMC2226"
+      ],
+      "interface": "uart",
+      "current_ref": "sense_resistor",
+      "stealthchop": true,
+      "interpolate": "any",
+      "coolstep": true,
+      "fullstep_switch": false,
+      "sine_table": false,
+      "tpfd": false,
+      "phase_correction": "reported",
+      "notes": [
+       "Step filter (multistep_filt) with dual-edge stepping acts above about 750 full steps/s; recorded in the fingerprint."
+      ],
+      "features": [
+       "shaper",
+       "belts",
+       "vibrations",
+       "driver_current",
+       "driver_chopper",
+       "phase_correction"
+      ]
+     },
+     "run_current": 0.9,
+     "hold_current": null,
+     "sense_resistor": 0.11,
+     "rref": null,
+     "interpolate": true,
+     "stealthchop_threshold": 999999.0,
+     "fields": {},
+     "coolstep_threshold": null
+    }
+   },
+   "stepper_z3": {
+    "rotation_distance": 40.0,
+    "full_steps_per_rotation": 200,
+    "microsteps": 32,
+    "gear_ratio": 5.0,
+    "position_min": 0.0,
+    "position_max": null,
+    "electrical_period_mm": 0.16,
+    "driver": {
+     "section": "tmc2209 stepper_z3",
+     "type": "tmc2209",
+     "caps": {
+      "section": "tmc2209",
+      "chips": [
+       "TMC2209",
+       "TMC2226"
+      ],
+      "interface": "uart",
+      "current_ref": "sense_resistor",
+      "stealthchop": true,
+      "interpolate": "any",
+      "coolstep": true,
+      "fullstep_switch": false,
+      "sine_table": false,
+      "tpfd": false,
+      "phase_correction": "reported",
+      "notes": [
+       "Step filter (multistep_filt) with dual-edge stepping acts above about 750 full steps/s; recorded in the fingerprint."
+      ],
+      "features": [
+       "shaper",
+       "belts",
+       "vibrations",
+       "driver_current",
+       "driver_chopper",
+       "phase_correction"
+      ]
+     },
+     "run_current": 0.9,
+     "hold_current": null,
+     "sense_resistor": 0.11,
+     "rref": null,
+     "interpolate": true,
+     "stealthchop_threshold": 999999.0,
+     "fields": {},
+     "coolstep_threshold": null
+    }
+   }
+  },
+  "accelerometers": [
+   {
+    "name": "adxl345",
+    "type": "adxl345",
+    "axes_map": "-x,-z,-y"
+   },
+   {
+    "name": "beacon",
+    "type": "beacon",
+    "axes_map": "x,y,z"
+   }
+  ],
+  "input_shaper": {
+   "damping_ratio_x": 0.061,
+   "damping_ratio_y": 0.077,
+   "shaper_freq_x": 72.8,
+   "shaper_freq_y": 47.2,
+   "shaper_type_x": "mzv",
+   "shaper_type_y": "mzv"
+  },
+  "resonance_tester": {
+   "accel_chip": "adxl345",
+   "probe_points": "149.5,137.50,20",
+   "max_smoothing": null
+  },
+  "leveling": [
+   "bed_mesh",
+   "bed_mesh default",
+   "quad_gantry_level",
+   "safe_z_home"
+  ],
+  "fans": [
+   "controller_fan controller_fan",
+   "fan",
+   "heater_fan hotend_fan"
+  ],
+  "heaters": [
+   "extruder",
+   "heater_bed"
+  ],
+  "conflicts": [
+   {
+    "section": "autotune_tmc stepper_x",
+    "blocks": "driver"
+   },
+   {
+    "section": "autotune_tmc stepper_y",
+    "blocks": "driver"
+   },
+   {
+    "section": "autotune_tmc stepper_z",
+    "blocks": "driver"
+   },
+   {
+    "section": "autotune_tmc stepper_z1",
+    "blocks": "driver"
+   },
+   {
+    "section": "autotune_tmc stepper_z2",
+    "blocks": "driver"
+   },
+   {
+    "section": "autotune_tmc stepper_z3",
+    "blocks": "driver"
+   },
+   {
+    "section": "autotune_tmc extruder",
+    "blocks": "driver"
+   }
+  ],
+  "motors": {},
+  "extruders": {
+   "extruder": {
+    "kind": "extruder",
+    "rotation_distance": 35.2,
+    "full_steps_per_rotation": 200,
+    "microsteps": 16,
+    "gear_ratio": 8.088235294117649,
+    "mm_per_rev": 4.351999999999999,
+    "electrical_period_mm": 0.08703999999999999,
+    "filament_diameter": 1.75,
+    "nozzle_diameter": 0.4,
+    "max_extrude_only_velocity": null,
+    "max_extrude_only_accel": null,
+    "driver": {
+     "section": "tmc2209 extruder",
+     "type": "tmc2209",
+     "caps": {
+      "section": "tmc2209",
+      "chips": [
+       "TMC2209",
+       "TMC2226"
+      ],
+      "interface": "uart",
+      "current_ref": "sense_resistor",
+      "stealthchop": true,
+      "interpolate": "any",
+      "coolstep": true,
+      "fullstep_switch": false,
+      "sine_table": false,
+      "tpfd": false,
+      "phase_correction": "reported",
+      "notes": [
+       "Step filter (multistep_filt) with dual-edge stepping acts above about 750 full steps/s; recorded in the fingerprint."
+      ],
+      "features": [
+       "shaper",
+       "belts",
+       "vibrations",
+       "driver_current",
+       "driver_chopper",
+       "phase_correction"
+      ]
+     },
+     "run_current": 0.7,
+     "hold_current": null,
+     "sense_resistor": 0.1,
+     "rref": null,
+     "interpolate": false,
+     "stealthchop_threshold": 0.0,
+     "fields": {
+      "driver_hend": "3",
+      "driver_hstrt": "0",
+      "driver_tbl": "1",
+      "driver_toff": "3"
+     }
+    }
+   }
+  },
+  "extruders_not_covered": [],
+  "extruder_motors": {},
+  "missing": [
+   "motor model for stepper_x ([motioncal_driver stepper_x] motor:)",
+   "motor model for stepper_y ([motioncal_driver stepper_y] motor:)"
+  ],
+  "warnings": []
+ },
+ "changes": {
+  "first_run": false,
+  "changed": [],
+  "diffs": [],
+  "stale": [],
+  "disable_phase_correction": false
+ },
+ "settings": {
+  "accel_per_hz": 100.0,
+  "hz_per_sec": 1.0,
+  "fmin": 30.0,
+  "fmax": 130.0,
+  "sweeping_accel": 400.0,
+  "sweeping_period": 0.0,
+  "survey_accel": 4000.0,
+  "survey_cruise_time": 0.6,
+  "phase_min_um": 0.1
+ },
+ "command": "MOTIONCAL_TEST_DRAG AXIS=XY PASSES=3 CURRENT_CUT=25 CONFIRM=1",
+ "warnings": [],
+ "done": [
+  "drivers"
+ ],
+ "errors": [
+  "MotionCalError: the drag map of X stopped during a stroke (warm-up at 40 mm/s: the load reading of stepper_y was at or near zero (or missing) for the whole stroke at 40 mm/s (stepper_y read a median of 0 (from 0 to 9), 205 of 271 readings at 0): either the reading at this speed and motor current is too low to show a stall, or the motor stalled from the start, and the two cannot be told apart. Run the test again at a lower speed or with a smaller current reduction (CURRENT_CUT)) before its readings were checked for a stall. Nothing else was moved: the toolhead was left where the test stopped. X and Y are no longer marked as homed. Home the printer (G28) before you move or print."
+ ],
+ "temps": {
+  "beacon_coil": 24.2,
+  "raspberry_pi": 36.4,
+  "heater_bed": 23.5,
+  "extruder": 24.9
+ },
+ "drivers": {
+  "stepper_x": {
+   "section": "tmc5160 stepper_x",
+   "status": {
+    "mcu_phase_offset": 57,
+    "phase_offset_position": 285.60969687496817,
+    "run_current": 0.8976941558032342,
+    "hold_current": 0.8976941558032342,
+    "drv_status": {
+     "sg_result": 42,
+     "cs_actual": 31,
+     "stst": 1
+    },
+    "temperature": null
+   },
+   "registers": {
+    "GLOBALSCALER": {
+     "raw": 75,
+     "fields": {
+      "globalscaler": 75
+     }
+    },
+    "IHOLD_IRUN": {
+     "raw": 794399,
+     "fields": {
+      "ihold": 31,
+      "irun": 31,
+      "iholddelay": 12
+     }
+    },
+    "CHOPCONF": {
+     "raw": 875594996,
+     "fields": {
+      "toff": 4,
+      "hstrt": 7,
+      "hend": 9,
+      "fd3": 0,
+      "disfdcc": 0,
+      "chm": 0,
+      "tbl": 1,
+      "vhighfs": 0,
+      "vhighchm": 0,
+      "tpfd": 3,
+      "mres": 4,
+      "intpol": 1,
+      "dedge": 1,
+      "diss2g": 0,
+      "diss2vs": 0
+     }
+    },
+    "MSLUT0": {
+     "raw": 2863314260,
+     "fields": {
+      "mslut0": 2863314260
+     }
+    },
+    "MSLUT1": {
+     "raw": 1251300522,
+     "fields": {
+      "mslut1": 1251300522
+     }
+    },
+    "MSLUT2": {
+     "raw": 608774441,
+     "fields": {
+      "mslut2": 608774441
+     }
+    },
+    "MSLUT3": {
+     "raw": 269500962,
+     "fields": {
+      "mslut3": 269500962
+     }
+    },
+    "MSLUT4": {
+     "raw": 4227858431,
+     "fields": {
+      "mslut4": 4227858431
+     }
+    },
+    "MSLUT5": {
+     "raw": 3048961917,
+     "fields": {
+      "mslut5": 3048961917
+     }
+    },
+    "MSLUT6": {
+     "raw": 1227445590,
+     "fields": {
+      "mslut6": 1227445590
+     }
+    },
+    "MSLUT7": {
+     "raw": 4211234,
+     "fields": {
+      "mslut7": 4211234
+     }
+    },
+    "MSLUTSEL": {
+     "raw": 4294934614,
+     "fields": {
+      "x3": 255,
+      "x2": 255,
+      "x1": 128,
+      "w3": 1,
+      "w2": 1,
+      "w1": 1,
+      "w0": 2
+     }
+    },
+    "MSLUTSTART": {
+     "raw": 16187392,
+     "fields": {
+      "start_sin": 0,
+      "start_sin90": 247
+     }
+    },
+    "TPWMTHRS": {
+     "raw": 1048575,
+     "fields": {
+      "tpwmthrs": 1048575
+     }
+    },
+    "GCONF": {
+     "raw": 10,
+     "fields": {
+      "recalibrate": 0,
+      "faststandstill": 1,
+      "en_pwm_mode": 0,
+      "multistep_filt": 1,
+      "shaft": 0,
+      "diag0_error": 0,
+      "diag0_otpw": 0,
+      "diag0_stall": 0,
+      "diag1_stall": 0,
+      "diag1_index": 0,
+      "diag1_onstate": 0,
+      "diag1_steps_skipped": 0,
+      "diag0_int_pushpull": 0,
+      "diag1_poscomp_pushpull": 0,
+      "small_hysteresis": 0,
+      "stop_enable": 0,
+      "direct_mode": 0,
+      "test_mode": 0
+     }
+    },
+    "TCOOLTHRS": {
+     "raw": 156,
+     "fields": {
+      "tcoolthrs": 156
+     }
+    },
+    "THIGH": {
+     "raw": 7,
+     "fields": {
+      "thigh": 7
+     }
+    },
+    "COOLCONF": {
+     "raw": 50272,
+     "fields": {
+      "semin": 0,
+      "seup": 3,
+      "semax": 4,
+      "sedn": 2,
+      "seimin": 1,
+      "sgt": 0,
+      "sfilt": 0
+     }
+    },
+    "DRV_CONF": {
+     "raw": 1024,
+     "fields": {
+      "bbmtime": 0,
+      "bbmclks": 4,
+      "otselect": 0,
+      "drvstrength": 0,
+      "filt_isense": 0
+     }
+    },
+    "PWMCONF": {
+     "raw": 1326187796,
+     "fields": {
+      "pwm_ofs": 20,
+      "pwm_grad": 5,
+      "pwm_freq": 0,
+      "pwm_autoscale": 1,
+      "pwm_autograd": 1,
+      "freewheel": 0,
+      "pwm_reg": 15,
+      "pwm_lim": 4
+     }
+    },
+    "TPOWERDOWN": {
+     "raw": 10,
+     "fields": {
+      "tpowerdown": 10
+     }
+    }
+   },
+   "live": {
+    "DRV_STATUS": {
+     "raw": 2149515312,
+     "fields": {
+      "sg_result": 48,
+      "s2vsa": 0,
+      "s2vsb": 0,
+      "stealth": 0,
+      "fsactive": 0,
+      "cs_actual": 31,
+      "stallguard": 0,
+      "ot": 0,
+      "otpw": 0,
+      "s2ga": 0,
+      "s2gb": 0,
+      "ola": 0,
+      "olb": 0,
+      "stst": 1
+     }
+    },
+    "MSCNT": {
+     "raw": 264,
+     "fields": {
+      "mscnt": 264
+     }
+    },
+    "CHOPCONF": {
+     "raw": 875594996,
+     "fields": {
+      "toff": 4,
+      "hstrt": 7,
+      "hend": 9,
+      "fd3": 0,
+      "disfdcc": 0,
+      "chm": 0,
+      "tbl": 1,
+      "vhighfs": 0,
+      "vhighchm": 0,
+      "tpfd": 3,
+      "mres": 4,
+      "intpol": 1,
+      "dedge": 1,
+      "diss2g": 0,
+      "diss2vs": 0
+     }
+    },
+    "IOIN": {
+     "raw": 805306562,
+     "fields": {
+      "refl_step": 0,
+      "refr_dir": 1,
+      "encb_dcen_cfg4": 0,
+      "enca_dcin_cfg5": 0,
+      "drv_enn": 0,
+      "enc_n_dco_cfg6": 0,
+      "sd_mode": 1,
+      "swcomp_in": 1,
+      "version": 48
+     }
+    },
+    "PWM_SCALE": {
+     "raw": 29,
+     "fields": {
+      "pwm_scale_sum": 29,
+      "pwm_scale_auto": 0
+     }
+    },
+    "GSTAT": {
+     "raw": 0,
+     "fields": {
+      "reset": 0,
+      "drv_err": 0,
+      "uv_cp": 0
+     }
+    }
+   },
+   "phase_offset": 57,
+   "phases": 64
+  },
+  "stepper_y": {
+   "section": "tmc5160 stepper_y",
+   "status": {
+    "mcu_phase_offset": 29,
+    "phase_offset_position": 13.676162499601727,
+    "run_current": 0.8976941558032342,
+    "hold_current": 0.8976941558032342,
+    "drv_status": {
+     "sg_result": 67,
+     "cs_actual": 31,
+     "stallguard": 1,
+     "stst": 1
+    },
+    "temperature": null
+   },
+   "registers": {
+    "GLOBALSCALER": {
+     "raw": 75,
+     "fields": {
+      "globalscaler": 75
+     }
+    },
+    "IHOLD_IRUN": {
+     "raw": 794399,
+     "fields": {
+      "ihold": 31,
+      "irun": 31,
+      "iholddelay": 12
+     }
+    },
+    "CHOPCONF": {
+     "raw": 875594996,
+     "fields": {
+      "toff": 4,
+      "hstrt": 7,
+      "hend": 9,
+      "fd3": 0,
+      "disfdcc": 0,
+      "chm": 0,
+      "tbl": 1,
+      "vhighfs": 0,
+      "vhighchm": 0,
+      "tpfd": 3,
+      "mres": 4,
+      "intpol": 1,
+      "dedge": 1,
+      "diss2g": 0,
+      "diss2vs": 0
+     }
+    },
+    "MSLUT0": {
+     "raw": 2863314260,
+     "fields": {
+      "mslut0": 2863314260
+     }
+    },
+    "MSLUT1": {
+     "raw": 1251300522,
+     "fields": {
+      "mslut1": 1251300522
+     }
+    },
+    "MSLUT2": {
+     "raw": 608774441,
+     "fields": {
+      "mslut2": 608774441
+     }
+    },
+    "MSLUT3": {
+     "raw": 269500962,
+     "fields": {
+      "mslut3": 269500962
+     }
+    },
+    "MSLUT4": {
+     "raw": 4227858431,
+     "fields": {
+      "mslut4": 4227858431
+     }
+    },
+    "MSLUT5": {
+     "raw": 3048961917,
+     "fields": {
+      "mslut5": 3048961917
+     }
+    },
+    "MSLUT6": {
+     "raw": 1227445590,
+     "fields": {
+      "mslut6": 1227445590
+     }
+    },
+    "MSLUT7": {
+     "raw": 4211234,
+     "fields": {
+      "mslut7": 4211234
+     }
+    },
+    "MSLUTSEL": {
+     "raw": 4294934614,
+     "fields": {
+      "x3": 255,
+      "x2": 255,
+      "x1": 128,
+      "w3": 1,
+      "w2": 1,
+      "w1": 1,
+      "w0": 2
+     }
+    },
+    "MSLUTSTART": {
+     "raw": 16187392,
+     "fields": {
+      "start_sin": 0,
+      "start_sin90": 247
+     }
+    },
+    "TPWMTHRS": {
+     "raw": 1048575,
+     "fields": {
+      "tpwmthrs": 1048575
+     }
+    },
+    "GCONF": {
+     "raw": 10,
+     "fields": {
+      "recalibrate": 0,
+      "faststandstill": 1,
+      "en_pwm_mode": 0,
+      "multistep_filt": 1,
+      "shaft": 0,
+      "diag0_error": 0,
+      "diag0_otpw": 0,
+      "diag0_stall": 0,
+      "diag1_stall": 0,
+      "diag1_index": 0,
+      "diag1_onstate": 0,
+      "diag1_steps_skipped": 0,
+      "diag0_int_pushpull": 0,
+      "diag1_poscomp_pushpull": 0,
+      "small_hysteresis": 0,
+      "stop_enable": 0,
+      "direct_mode": 0,
+      "test_mode": 0
+     }
+    },
+    "TCOOLTHRS": {
+     "raw": 156,
+     "fields": {
+      "tcoolthrs": 156
+     }
+    },
+    "THIGH": {
+     "raw": 7,
+     "fields": {
+      "thigh": 7
+     }
+    },
+    "COOLCONF": {
+     "raw": 8373344,
+     "fields": {
+      "semin": 0,
+      "seup": 3,
+      "semax": 4,
+      "sedn": 2,
+      "seimin": 1,
+      "sgt": -1,
+      "sfilt": 0
+     }
+    },
+    "DRV_CONF": {
+     "raw": 1024,
+     "fields": {
+      "bbmtime": 0,
+      "bbmclks": 4,
+      "otselect": 0,
+      "drvstrength": 0,
+      "filt_isense": 0
+     }
+    },
+    "PWMCONF": {
+     "raw": 1326187796,
+     "fields": {
+      "pwm_ofs": 20,
+      "pwm_grad": 5,
+      "pwm_freq": 0,
+      "pwm_autoscale": 1,
+      "pwm_autograd": 1,
+      "freewheel": 0,
+      "pwm_reg": 15,
+      "pwm_lim": 4
+     }
+    },
+    "TPOWERDOWN": {
+     "raw": 10,
+     "fields": {
+      "tpowerdown": 10
+     }
+    }
+   },
+   "live": {
+    "DRV_STATUS": {
+     "raw": 2166292547,
+     "fields": {
+      "sg_result": 67,
+      "s2vsa": 0,
+      "s2vsb": 0,
+      "stealth": 0,
+      "fsactive": 0,
+      "cs_actual": 31,
+      "stallguard": 1,
+      "ot": 0,
+      "otpw": 0,
+      "s2ga": 0,
+      "s2gb": 0,
+      "ola": 0,
+      "olb": 0,
+      "stst": 1
+     }
+    },
+    "MSCNT": {
+     "raw": 568,
+     "fields": {
+      "mscnt": 568
+     }
+    },
+    "CHOPCONF": {
+     "raw": 875594996,
+     "fields": {
+      "toff": 4,
+      "hstrt": 7,
+      "hend": 9,
+      "fd3": 0,
+      "disfdcc": 0,
+      "chm": 0,
+      "tbl": 1,
+      "vhighfs": 0,
+      "vhighchm": 0,
+      "tpfd": 3,
+      "mres": 4,
+      "intpol": 1,
+      "dedge": 1,
+      "diss2g": 0,
+      "diss2vs": 0
+     }
+    },
+    "IOIN": {
+     "raw": 805306433,
+     "fields": {
+      "refl_step": 1,
+      "refr_dir": 0,
+      "encb_dcen_cfg4": 0,
+      "enca_dcin_cfg5": 0,
+      "drv_enn": 0,
+      "enc_n_dco_cfg6": 0,
+      "sd_mode": 1,
+      "swcomp_in": 0,
+      "version": 48
+     }
+    },
+    "PWM_SCALE": {
+     "raw": 29,
+     "fields": {
+      "pwm_scale_sum": 29,
+      "pwm_scale_auto": 0
+     }
+    },
+    "GSTAT": {
+     "raw": 0,
+     "fields": {
+      "reset": 0,
+      "drv_err": 0,
+      "uv_cp": 0
+     }
+    }
+   },
+   "phase_offset": 29,
+   "phases": 64
+  },
+  "stepper_z": {
+   "section": "tmc2209 stepper_z",
+   "status": {
+    "mcu_phase_offset": 33,
+    "phase_offset_position": 20.03512440335059,
+    "run_current": 0.887283028315812,
+    "hold_current": 0.887283028315812,
+    "drv_status": {
+     "cs_actual": 28,
+     "stealth": 1,
+     "stst": 1
+    },
+    "temperature": null
+   },
+   "registers": {
+    "GCONF": {
+     "raw": 448,
+     "fields": {
+      "i_scale_analog": 0,
+      "internal_rsense": 0,
+      "en_spreadcycle": 0,
+      "shaft": 0,
+      "index_otpw": 0,
+      "index_step": 0,
+      "pdn_disable": 1,
+      "mstep_reg_select": 1,
+      "multistep_filt": 1,
+      "test_mode": 0
+     }
+    },
+    "SLAVECONF": {
+     "raw": 512,
+     "fields": {
+      "senddelay": 2
+     }
+    },
+    "CHOPCONF": {
+     "raw": 855802289,
+     "fields": {
+      "toff": 1,
+      "hstrt": 3,
+      "hend": 3,
+      "tbl": 1,
+      "vsense": 1,
+      "mres": 3,
+      "intpol": 1,
+      "dedge": 1,
+      "diss2g": 0,
+      "diss2vs": 0
+     }
+    },
+    "IHOLD_IRUN": {
+     "raw": 793628,
+     "fields": {
+      "ihold": 28,
+      "irun": 28,
+      "iholddelay": 12
+     }
+    },
+    "TPWMTHRS": {
+     "raw": 0,
+     "fields": {
+      "tpwmthrs": 0
+     }
+    },
+    "TCOOLTHRS": {
+     "raw": 63,
+     "fields": {
+      "tcoolthrs": 63
+     }
+    },
+    "COOLCONF": {
+     "raw": 50274,
+     "fields": {
+      "semin": 2,
+      "seup": 3,
+      "semax": 4,
+      "sedn": 2,
+      "seimin": 1
+     }
+    },
+    "PWMCONF": {
+     "raw": 1326321175,
+     "fields": {
+      "pwm_ofs": 23,
+      "pwm_grad": 14,
+      "pwm_freq": 2,
+      "pwm_autoscale": 1,
+      "pwm_autograd": 1,
+      "freewheel": 0,
+      "pwm_reg": 15,
+      "pwm_lim": 4
+     }
+    },
+    "TPOWERDOWN": {
+     "raw": 20,
+     "fields": {
+      "tpowerdown": 20
+     }
+    },
+    "SGTHRS": {
+     "raw": 40,
+     "fields": {
+      "sgthrs": 40
+     }
+    }
+   },
+   "live": {
+    "DRV_STATUS": {
+     "raw": 3223060480,
+     "fields": {
+      "otpw": 0,
+      "ot": 0,
+      "s2ga": 0,
+      "s2gb": 0,
+      "s2vsa": 0,
+      "s2vsb": 0,
+      "ola": 0,
+      "olb": 0,
+      "t120": 0,
+      "t143": 0,
+      "t150": 0,
+      "t157": 0,
+      "cs_actual": 28,
+      "stealth": 1,
+      "stst": 1
+     }
+    },
+    "MSCNT": {
+     "raw": 100,
+     "fields": {
+      "mscnt": 100
+     }
+    },
+    "CHOPCONF": {
+     "raw": 855802289,
+     "fields": {
+      "toff": 1,
+      "hstrt": 3,
+      "hend": 3,
+      "tbl": 1,
+      "vsense": 1,
+      "mres": 3,
+      "intpol": 1,
+      "dedge": 1,
+      "diss2g": 0,
+      "diss2vs": 0
+     }
+    },
+    "IOIN": {
+     "raw": 553648704,
+     "fields": {
+      "enn": 0,
+      "ms1": 0,
+      "ms2": 0,
+      "diag": 0,
+      "pdn_uart": 1,
+      "step": 0,
+      "spread_en": 0,
+      "dir": 1,
+      "version": 33
+     }
+    },
+    "PWM_SCALE": {
+     "raw": 31,
+     "fields": {
+      "pwm_scale_sum": 31,
+      "pwm_scale_auto": 0
+     }
+    },
+    "GSTAT": {
+     "raw": 0,
+     "fields": {
+      "reset": 0,
+      "drv_err": 0,
+      "uv_cp": 0
+     }
+    }
+   },
+   "phase_offset": 33,
+   "phases": 128
+  },
+  "stepper_z1": {
+   "section": "tmc2209 stepper_z1",
+   "status": {
+    "mcu_phase_offset": 111,
+    "phase_offset_position": 18.05637440335059,
+    "run_current": 0.887283028315812,
+    "hold_current": 0.887283028315812,
+    "drv_status": {
+     "cs_actual": 28,
+     "stealth": 1,
+     "stst": 1
+    },
+    "temperature": null
+   },
+   "registers": {
+    "GCONF": {
+     "raw": 448,
+     "fields": {
+      "i_scale_analog": 0,
+      "internal_rsense": 0,
+      "en_spreadcycle": 0,
+      "shaft": 0,
+      "index_otpw": 0,
+      "index_step": 0,
+      "pdn_disable": 1,
+      "mstep_reg_select": 1,
+      "multistep_filt": 1,
+      "test_mode": 0
+     }
+    },
+    "SLAVECONF": {
+     "raw": 512,
+     "fields": {
+      "senddelay": 2
+     }
+    },
+    "CHOPCONF": {
+     "raw": 855802289,
+     "fields": {
+      "toff": 1,
+      "hstrt": 3,
+      "hend": 3,
+      "tbl": 1,
+      "vsense": 1,
+      "mres": 3,
+      "intpol": 1,
+      "dedge": 1,
+      "diss2g": 0,
+      "diss2vs": 0
+     }
+    },
+    "IHOLD_IRUN": {
+     "raw": 793628,
+     "fields": {
+      "ihold": 28,
+      "irun": 28,
+      "iholddelay": 12
+     }
+    },
+    "TPWMTHRS": {
+     "raw": 0,
+     "fields": {
+      "tpwmthrs": 0
+     }
+    },
+    "TCOOLTHRS": {
+     "raw": 63,
+     "fields": {
+      "tcoolthrs": 63
+     }
+    },
+    "COOLCONF": {
+     "raw": 50274,
+     "fields": {
+      "semin": 2,
+      "seup": 3,
+      "semax": 4,
+      "sedn": 2,
+      "seimin": 1
+     }
+    },
+    "PWMCONF": {
+     "raw": 1326321175,
+     "fields": {
+      "pwm_ofs": 23,
+      "pwm_grad": 14,
+      "pwm_freq": 2,
+      "pwm_autoscale": 1,
+      "pwm_autograd": 1,
+      "freewheel": 0,
+      "pwm_reg": 15,
+      "pwm_lim": 4
+     }
+    },
+    "TPOWERDOWN": {
+     "raw": 20,
+     "fields": {
+      "tpowerdown": 20
+     }
+    },
+    "SGTHRS": {
+     "raw": 40,
+     "fields": {
+      "sgthrs": 40
+     }
+    }
+   },
+   "live": {
+    "DRV_STATUS": {
+     "raw": 3223060480,
+     "fields": {
+      "otpw": 0,
+      "ot": 0,
+      "s2ga": 0,
+      "s2gb": 0,
+      "s2vsa": 0,
+      "s2vsb": 0,
+      "ola": 0,
+      "olb": 0,
+      "t120": 0,
+      "t143": 0,
+      "t150": 0,
+      "t157": 0,
+      "cs_actual": 28,
+      "stealth": 1,
+      "stst": 1
+     }
+    },
+    "MSCNT": {
+     "raw": 492,
+     "fields": {
+      "mscnt": 492
+     }
+    },
+    "CHOPCONF": {
+     "raw": 855802289,
+     "fields": {
+      "toff": 1,
+      "hstrt": 3,
+      "hend": 3,
+      "tbl": 1,
+      "vsense": 1,
+      "mres": 3,
+      "intpol": 1,
+      "dedge": 1,
+      "diss2g": 0,
+      "diss2vs": 0
+     }
+    },
+    "IOIN": {
+     "raw": 553648320,
+     "fields": {
+      "enn": 0,
+      "ms1": 0,
+      "ms2": 0,
+      "diag": 0,
+      "pdn_uart": 1,
+      "step": 1,
+      "spread_en": 0,
+      "dir": 0,
+      "version": 33
+     }
+    },
+    "PWM_SCALE": {
+     "raw": 29,
+     "fields": {
+      "pwm_scale_sum": 29,
+      "pwm_scale_auto": 0
+     }
+    },
+    "GSTAT": {
+     "raw": 0,
+     "fields": {
+      "reset": 0,
+      "drv_err": 0,
+      "uv_cp": 0
+     }
+    }
+   },
+   "phase_offset": 111,
+   "phases": 128
+  },
+  "stepper_z2": {
+   "section": "tmc2209 stepper_z2",
+   "status": {
+    "mcu_phase_offset": 93,
+    "phase_offset_position": 16.56387440335059,
+    "run_current": 0.887283028315812,
+    "hold_current": 0.887283028315812,
+    "drv_status": {
+     "cs_actual": 28,
+     "stealth": 1,
+     "stst": 1
+    },
+    "temperature": null
+   },
+   "registers": {
+    "GCONF": {
+     "raw": 448,
+     "fields": {
+      "i_scale_analog": 0,
+      "internal_rsense": 0,
+      "en_spreadcycle": 0,
+      "shaft": 0,
+      "index_otpw": 0,
+      "index_step": 0,
+      "pdn_disable": 1,
+      "mstep_reg_select": 1,
+      "multistep_filt": 1,
+      "test_mode": 0
+     }
+    },
+    "SLAVECONF": {
+     "raw": 512,
+     "fields": {
+      "senddelay": 2
+     }
+    },
+    "CHOPCONF": {
+     "raw": 855802289,
+     "fields": {
+      "toff": 1,
+      "hstrt": 3,
+      "hend": 3,
+      "tbl": 1,
+      "vsense": 1,
+      "mres": 3,
+      "intpol": 1,
+      "dedge": 1,
+      "diss2g": 0,
+      "diss2vs": 0
+     }
+    },
+    "IHOLD_IRUN": {
+     "raw": 793628,
+     "fields": {
+      "ihold": 28,
+      "irun": 28,
+      "iholddelay": 12
+     }
+    },
+    "TPWMTHRS": {
+     "raw": 0,
+     "fields": {
+      "tpwmthrs": 0
+     }
+    },
+    "TCOOLTHRS": {
+     "raw": 63,
+     "fields": {
+      "tcoolthrs": 63
+     }
+    },
+    "COOLCONF": {
+     "raw": 50274,
+     "fields": {
+      "semin": 2,
+      "seup": 3,
+      "semax": 4,
+      "sedn": 2,
+      "seimin": 1
+     }
+    },
+    "PWMCONF": {
+     "raw": 1326321175,
+     "fields": {
+      "pwm_ofs": 23,
+      "pwm_grad": 14,
+      "pwm_freq": 2,
+      "pwm_autoscale": 1,
+      "pwm_autograd": 1,
+      "freewheel": 0,
+      "pwm_reg": 15,
+      "pwm_lim": 4
+     }
+    },
+    "TPOWERDOWN": {
+     "raw": 20,
+     "fields": {
+      "tpowerdown": 20
+     }
+    },
+    "SGTHRS": {
+     "raw": 40,
+     "fields": {
+      "sgthrs": 40
+     }
+    }
+   },
+   "live": {
+    "DRV_STATUS": {
+     "raw": 3223060480,
+     "fields": {
+      "otpw": 0,
+      "ot": 0,
+      "s2ga": 0,
+      "s2gb": 0,
+      "s2vsa": 0,
+      "s2vsb": 0,
+      "ola": 0,
+      "olb": 0,
+      "t120": 0,
+      "t143": 0,
+      "t150": 0,
+      "t157": 0,
+      "cs_actual": 28,
+      "stealth": 1,
+      "stst": 1
+     }
+    },
+    "MSCNT": {
+     "raw": 476,
+     "fields": {
+      "mscnt": 476
+     }
+    },
+    "CHOPCONF": {
+     "raw": 855802289,
+     "fields": {
+      "toff": 1,
+      "hstrt": 3,
+      "hend": 3,
+      "tbl": 1,
+      "vsense": 1,
+      "mres": 3,
+      "intpol": 1,
+      "dedge": 1,
+      "diss2g": 0,
+      "diss2vs": 0
+     }
+    },
+    "IOIN": {
+     "raw": 553648832,
+     "fields": {
+      "enn": 0,
+      "ms1": 0,
+      "ms2": 0,
+      "diag": 0,
+      "pdn_uart": 1,
+      "step": 1,
+      "spread_en": 0,
+      "dir": 1,
+      "version": 33
+     }
+    },
+    "PWM_SCALE": {
+     "raw": 27,
+     "fields": {
+      "pwm_scale_sum": 27,
+      "pwm_scale_auto": 0
+     }
+    },
+    "GSTAT": {
+     "raw": 0,
+     "fields": {
+      "reset": 0,
+      "drv_err": 0,
+      "uv_cp": 0
+     }
+    }
+   },
+   "phase_offset": 93,
+   "phases": 128
+  },
+  "stepper_z3": {
+   "section": "tmc2209 stepper_z3",
+   "status": {
+    "mcu_phase_offset": 107,
+    "phase_offset_position": 20.128874403350586,
+    "run_current": 0.887283028315812,
+    "hold_current": 0.887283028315812,
+    "drv_status": {
+     "cs_actual": 28,
+     "stealth": 1,
+     "stst": 1
+    },
+    "temperature": null
+   },
+   "registers": {
+    "GCONF": {
+     "raw": 448,
+     "fields": {
+      "i_scale_analog": 0,
+      "internal_rsense": 0,
+      "en_spreadcycle": 0,
+      "shaft": 0,
+      "index_otpw": 0,
+      "index_step": 0,
+      "pdn_disable": 1,
+      "mstep_reg_select": 1,
+      "multistep_filt": 1,
+      "test_mode": 0
+     }
+    },
+    "SLAVECONF": {
+     "raw": 512,
+     "fields": {
+      "senddelay": 2
+     }
+    },
+    "CHOPCONF": {
+     "raw": 855802289,
+     "fields": {
+      "toff": 1,
+      "hstrt": 3,
+      "hend": 3,
+      "tbl": 1,
+      "vsense": 1,
+      "mres": 3,
+      "intpol": 1,
+      "dedge": 1,
+      "diss2g": 0,
+      "diss2vs": 0
+     }
+    },
+    "IHOLD_IRUN": {
+     "raw": 793628,
+     "fields": {
+      "ihold": 28,
+      "irun": 28,
+      "iholddelay": 12
+     }
+    },
+    "TPWMTHRS": {
+     "raw": 0,
+     "fields": {
+      "tpwmthrs": 0
+     }
+    },
+    "TCOOLTHRS": {
+     "raw": 63,
+     "fields": {
+      "tcoolthrs": 63
+     }
+    },
+    "COOLCONF": {
+     "raw": 50274,
+     "fields": {
+      "semin": 2,
+      "seup": 3,
+      "semax": 4,
+      "sedn": 2,
+      "seimin": 1
+     }
+    },
+    "PWMCONF": {
+     "raw": 1326321175,
+     "fields": {
+      "pwm_ofs": 23,
+      "pwm_grad": 14,
+      "pwm_freq": 2,
+      "pwm_autoscale": 1,
+      "pwm_autograd": 1,
+      "freewheel": 0,
+      "pwm_reg": 15,
+      "pwm_lim": 4
+     }
+    },
+    "TPOWERDOWN": {
+     "raw": 20,
+     "fields": {
+      "tpowerdown": 20
+     }
+    },
+    "SGTHRS": {
+     "raw": 40,
+     "fields": {
+      "sgthrs": 40
+     }
+    }
+   },
+   "live": {
+    "DRV_STATUS": {
+     "raw": 3223060480,
+     "fields": {
+      "otpw": 0,
+      "ot": 0,
+      "s2ga": 0,
+      "s2gb": 0,
+      "s2vsa": 0,
+      "s2vsb": 0,
+      "ola": 0,
+      "olb": 0,
+      "t120": 0,
+      "t143": 0,
+      "t150": 0,
+      "t157": 0,
+      "cs_actual": 28,
+      "stealth": 1,
+      "stst": 1
+     }
+    },
+    "MSCNT": {
+     "raw": 476,
+     "fields": {
+      "mscnt": 476
+     }
+    },
+    "CHOPCONF": {
+     "raw": 855802289,
+     "fields": {
+      "toff": 1,
+      "hstrt": 3,
+      "hend": 3,
+      "tbl": 1,
+      "vsense": 1,
+      "mres": 3,
+      "intpol": 1,
+      "dedge": 1,
+      "diss2g": 0,
+      "diss2vs": 0
+     }
+    },
+    "IOIN": {
+     "raw": 553648320,
+     "fields": {
+      "enn": 0,
+      "ms1": 0,
+      "ms2": 0,
+      "diag": 0,
+      "pdn_uart": 1,
+      "step": 1,
+      "spread_en": 0,
+      "dir": 0,
+      "version": 33
+     }
+    },
+    "PWM_SCALE": {
+     "raw": 28,
+     "fields": {
+      "pwm_scale_sum": 28,
+      "pwm_scale_auto": 0
+     }
+    },
+    "GSTAT": {
+     "raw": 0,
+     "fields": {
+      "reset": 0,
+      "drv_err": 0,
+      "uv_cp": 0
+     }
+    }
+   },
+   "phase_offset": 107,
+   "phases": 128
+  }
+ },
+ "center": [
+  149.5,
+  137.5,
+  20.0
+ ],
+ "phase_state": {
+  "drag": {
+   "stepper_x": "on",
+   "stepper_y": "on"
+  }
+ },
+ "drag": {
+  "label": "",
+  "axes": {
+   "x": {
+    "axis": "x",
+    "ok": true,
+    "why": "",
+    "motors": [
+     {
+      "stepper": "stepper_x",
+      "section": "tmc5160 stepper_x",
+      "rev_mm": 40.06,
+      "turns_per_s": 2.5,
+      "autotune": true,
+      "original": {},
+      "current": {
+       "can": true,
+       "ok": true,
+       "why": "",
+       "now": 0.898,
+       "cfg": 0.9,
+       "cut": 25.0,
+       "target": 0.673,
+       "floor": 0.405,
+       "back": 0.9,
+       "req": null,
+       "used": 0.67
+      },
+      "ok": true,
+      "why": "",
+      "driver": "tmc5160",
+      "mode_now": "SpreadCycle",
+      "source": "SpreadCycle",
+      "reg": "DRV_STATUS",
+      "field": "sg_result",
+      "top": 1023,
+      "changes": [],
+      "switch": "",
+      "coolstep_off": false,
+      "notes": [
+       "TMC Autotune is set up for this motor. The test reads the driver as Autotune has left it and puts back what it changes; a run made after Autotune's values changed is not comparable with one made before"
+      ],
+      "reading": "sg_result (SpreadCycle)"
+     },
+     {
+      "stepper": "stepper_y",
+      "section": "tmc5160 stepper_y",
+      "rev_mm": 40.04,
+      "turns_per_s": 2.5,
+      "autotune": true,
+      "original": {},
+      "current": {
+       "can": true,
+       "ok": true,
+       "why": "",
+       "now": 0.898,
+       "cfg": 0.9,
+       "cut": 25.0,
+       "target": 0.673,
+       "floor": 0.405,
+       "back": 0.9,
+       "req": null,
+       "used": 0.67
+      },
+      "ok": true,
+      "why": "",
+      "driver": "tmc5160",
+      "mode_now": "SpreadCycle",
+      "source": "SpreadCycle",
+      "reg": "DRV_STATUS",
+      "field": "sg_result",
+      "top": 1023,
+      "changes": [],
+      "switch": "",
+      "coolstep_off": false,
+      "notes": [
+       "TMC Autotune is set up for this motor. The test reads the driver as Autotune has left it and puts back what it changes; a run made after Autotune's values changed is not comparable with one made before"
+      ],
+      "reading": "sg_result (SpreadCycle)"
+     }
+    ],
+    "notes": [],
+    "speed": 100.0,
+    "speed_asked": null,
+    "lo": 10.0,
+    "hi": 290.0,
+    "other": 152.5,
+    "current_cut": 25.0,
+    "accel": 1000.0,
+    "cruise_mm": 260.0,
+    "seconds_per_stroke": 2.9,
+    "warmup": true,
+    "search_speeds": [
+     40.0,
+     63.2
+    ],
+    "broke_off": "the load reading of stepper_y was at or near zero (or missing) for the whole stroke at 40 mm/s (stepper_y read a median of 0 (from 0 to 9), 205 of 271 readings at 0): either the reading at this speed and motor current is too low to show a stall, or the motor stalled from the start, and the two cannot be told apart. Run the test again at a lower speed or with a smaller current reduction (CURRENT_CUT)",
+    "ended": "failed",
+    "unhomed": "X and Y are no longer marked as homed",
+    "fault": {
+     "kind": "unchecked",
+     "during": "warm-up at 40 mm/s",
+     "failed": [],
+     "moved_after": false
+    }
+   }
+  },
+  "skipped": {},
+  "passes": 3,
+  "speed_asked": null,
+  "notes": [],
+  "restored": true,
+  "current_cut": 25.0,
+  "unhomed": "X and Y are no longer marked as homed",
+  "fault": {
+   "kind": "unchecked",
+   "during": "warm-up at 40 mm/s",
+   "failed": [],
+   "moved_after": false,
+   "axis": "x"
+  }
+ },
+ "main_loop": {
+  "worst_s": 0.001,
+  "worst_moving_s": 0.001,
+  "over_100ms": 0,
+  "longest": []
+ },
+ "finished": 1798251694.7264678
+}

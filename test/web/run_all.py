@@ -110,6 +110,9 @@ UNITS = (
        # alignment evidence and peak stability (mock3)
        U("mock4", [T("d0450_view", args=("{data}", "drag"))], clean=M4),
        U("mock3", [T("d0450_view@belts", "d0450_view", args=("{data}", "belts"))]),
+       # 0.45.1: the drag map's slow SGT search: Alan's four Voron runs stopped at 40 mm/s, the slow strokes that raised SGT,
+       # X and Y homed again before the faster strokes (mock4)
+       U("mock4", [T("d0451_view", args=("{data}",))], clean=M4),
        # 0.41.0: the line about lost samples on the shaper and belt cards; writes its own run into the copy
        U("mock3", [T("capture_view", args=("{data}",))]),
        U("mock3", [T("run_files")]),
