@@ -808,7 +808,7 @@ def sec_belts(res):
                      "it is not a tension reading.</p>" % (
                          esc(lev["stronger"]), lev["ratio"], lev["from_hz"],
                          lev["to_hz"]))
-        if dr and plain:
+        if dr and plain and dr.get("similarity") is not None:
             p.append("<p class='muted'>Similarity is Pearson correlation of the "
                      "summed X+Y+Z spectra, as in Wobblescope. Along each "
                      "sweep's own diagonal only: %.0f %%.%s</p>" % (

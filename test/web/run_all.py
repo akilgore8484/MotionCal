@@ -106,6 +106,10 @@ UNITS = (
        U("mock3", [T("belts_view", args=("", "{data}"))]),
        # 0.44.1: the dashboard's part of the point release (belt rating words, trends, recovery list, ...)
        U("mock3", [T("d0441_view", args=("{data}",))]),
+       # 0.45.0: Alan's own drag map runs with the analysis as it is now, the position-lost state (mock4); the belt rating's
+       # alignment evidence and peak stability (mock3)
+       U("mock4", [T("d0450_view", args=("{data}", "drag"))], clean=M4),
+       U("mock3", [T("d0450_view@belts", "d0450_view", args=("{data}", "belts"))]),
        # 0.41.0: the line about lost samples on the shaper and belt cards; writes its own run into the copy
        U("mock3", [T("capture_view", args=("{data}",))]),
        U("mock3", [T("run_files")]),

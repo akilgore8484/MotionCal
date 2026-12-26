@@ -170,6 +170,11 @@ class MotionCalError(Exception):
     pass
 
 
+class FaultError(MotionCalError):
+    """0.45.0: a fault after which MotionCal moves nothing more (a setting
+    that changes motion could not be put back). Never caught to go on."""
+
+
 class MotionCal:
     LOOP_WARN = 0.25        # s; a main-loop hold this long goes in the report
     def __init__(self, config):
@@ -242,6 +247,11 @@ class MotionCal:
         self.changes = None
         self.settings = None
         self.printer.register_event_handler("klippy:ready", self._handle_ready)
+        # 0.45.0 (M4): "the position may be lost" (see position_lost_set):
+        # kept until Klipper reports those axes homed again, or a restart
+        self._lost = None
+        self.printer.register_event_handler("homing:home_rails_end",
+                                            self._homed_rails)
         from motioncal.phase import control as phase_control
         self.phase = phase_control.PhaseControl(config, self.data_dir)
         from motioncal import webapi
@@ -1916,7 +1926,16 @@ class MotionCal:
         return c[1]
 
     def get_status(self, eventtime):
-        return self.web.get_status(eventtime)
+        st = self.web.get_status(eventtime)
+        if isinstance(st, dict):
+            # 0.45.0 (M4): null, or what the Status card shows while MotionCal
+            # refuses to move (interfaces-A.md)
+            try:
+                st["position_lost"] = self.position_lost_status()
+            except Exception:
+                logging.exception("MotionCal: position_lost status failed")
+                st["position_lost"] = None
+        return st
 
     def _stop_point(self):
         """Safe point to stop between passes (dashboard Stop button). Also
@@ -2002,6 +2021,13 @@ class MotionCal:
             pass                # pausing not allowed here: nothing to do
         return now - start
 
+    def _is_shutdown(self):
+        fn = getattr(getattr(self, "printer", None), "is_shutdown", None)
+        try:
+            return bool(fn()) if callable(fn) else False
+        except Exception:
+            return False
+
     def _need_info(self, gcmd):
         if self.info is None:
             raise gcmd.error("MotionCal: discovery failed: %s"
@@ -2083,6 +2109,180 @@ class MotionCal:
                 "printing", "paused"):
             raise gcmd.error("MotionCal: refused while a print is active")
 
+    # -- "the position may be lost" (0.45.0, M4) ----------------------------------
+    # After a fault that may have cost steps (a suspected stall in the rail drag
+    # map, a sensorless homing test that broke off, ...) the axes are marked as
+    # not homed where Klipper allows it (exp_homing._unhome). Some Klipper
+    # builds cannot clear the homed state, and then nothing in Klipper stops
+    # the next move. So MotionCal keeps its own note: while it is set, every
+    # MotionCal command that moves refuses. It is removed axis by axis when
+    # Klipper reports a finished homing of that axis (homing:home_rails_end:
+    # sent by stock Klipper and Kalico after the homing moves of a G28,
+    # also from homing_override and safe_z_home, which call G28; Kalico main
+    # sends it after a failed homing too, with homing_successful False), and
+    # by a restart of Klipper (a new MotionCal object).
+    def position_lost_set(self, axes, why=None, cleared=False):
+        """Note that the position of `axes` ("x", "xy", "xyz") may be lost.
+        why: a short reason in words ("a possible stall in the rail drag
+        map"). cleared: True when Klipper's own homed state of those axes was
+        cleared too (Klipper then refuses moves by itself). Returns the
+        state, or None for no axes."""
+        axes = "".join(a for a in "xyz" if a in str(axes or "").lower())
+        if not axes:
+            return None
+        old = getattr(self, "_lost", None) or {}
+        whys = list(old.get("whys") or [])
+        why = str(why).strip().rstrip(". ") if why else ""
+        if why and why not in whys:
+            whys.append(why)
+        both = "".join(a for a in "xyz" if a in axes or a in old.get("axes", ""))
+        self._lost = {"axes": both, "whys": whys,
+                      "since": old.get("since") or round(time.time(), 1),
+                      "cleared": bool(cleared) and bool(old.get("cleared", True))}
+        logging.warning("MotionCal: position of %s may be lost (%s); MotionCal "
+                        "moves nothing until they are homed",
+                        both.upper(), "; ".join(whys) or "no reason given")
+        return dict(self._lost)
+
+    def position_lost(self):
+        """The state set by position_lost_set (a copy), or None. Where
+        Klipper's homed state had been cleared and shows those axes homed
+        again (a homing that sent no event, SET_KINEMATIC_POSITION), the
+        position is taken as known again."""
+        lost = getattr(self, "_lost", None)
+        if not lost:
+            return None
+        if lost.get("cleared"):
+            try:
+                homed = self._toolhead().get_status(self._now()).get(
+                    "homed_axes", "")
+                if all(a in homed for a in lost["axes"]):
+                    self._position_found("Klipper shows %s homed again"
+                                         % " and ".join(lost["axes"].upper()))
+                    return None
+            except Exception:
+                logging.exception("MotionCal: reading the homed axes failed")
+        return dict(lost)
+
+    def position_lost_text(self, lost=None):
+        """The sentence for a refusal and for the Status card."""
+        lost = lost or self.position_lost()
+        if not lost:
+            return None
+        names = " and ".join(lost["axes"].upper())
+        text = "the position of %s may be lost" % names
+        if lost.get("whys"):
+            text += " (%s)" % "; ".join(lost["whys"])
+        if self._homed_shown(lost):
+            text += (", although Klipper still shows %s as homed"
+                     % ("it" if len(lost["axes"]) == 1 else "them"))
+        return text + ". Home the printer (G28) first"
+
+    def _homed_shown(self, lost):
+        """True when Klipper shows every lost axis as homed right now (R1-3:
+        worked out when asked: after a failed G28 Klipper switches the
+        motors off and shows nothing homed, whatever it showed before)."""
+        if lost.get("cleared"):
+            return False
+        try:
+            homed = self._toolhead().get_status(self._now()).get(
+                "homed_axes", "")
+        except Exception:
+            return False
+        return all(a in homed for a in lost["axes"])
+
+    def position_lost_status(self):
+        """For get_status: None, or the state with the sentence."""
+        lost = self.position_lost()
+        if not lost:
+            return None
+        return {"axes": lost["axes"].upper(), "whys": list(lost["whys"]),
+                "since": lost["since"], "homed_shown": self._homed_shown(lost),
+                "text": "MotionCal: " + self.position_lost_text(lost)}
+
+    def _refuse_if_lost(self, gcmd=None):
+        """A command error (gcmd given) or a MotionCalError while the position
+        may be lost."""
+        lost = self.position_lost()
+        if not lost:
+            return
+        text = "refused: " + self.position_lost_text(lost)
+        if gcmd is not None:
+            raise self._as_error(gcmd, FaultError(text))
+        raise FaultError(text)
+
+    @staticmethod
+    def _as_error(gcmd, e):
+        """The command error for a MotionCal error. One for a FaultError is
+        marked (motioncal_fault): the Everything sequence does not go on to
+        its next part after it, as it does after other command errors."""
+        err = gcmd.error("MotionCal: %s" % e)
+        if isinstance(e, FaultError):
+            try:
+                err.motioncal_fault = True
+            except Exception:
+                pass
+        return err
+
+    def _position_found(self, how):
+        self._lost = None
+        logging.info("MotionCal: position known again (%s)", how)
+        try:
+            self.web.note("Position known again (%s): MotionCal tests can "
+                          "move again" % how)
+        except Exception:
+            logging.exception("MotionCal: note not kept")
+
+    def _homed_rails(self, homing_state, rails):
+        """homing:home_rails_end. Never raises: an error here would fail the
+        G28 that sent it."""
+        try:
+            lost = getattr(self, "_lost", None)
+            if not lost:
+                return
+            if getattr(homing_state, "homing_successful", True) is False:
+                return                  # Kalico main: sent after a failure too
+            done = self._rail_axes(homing_state, rails)
+            left = "".join(a for a in lost["axes"] if a not in done)
+            if left == lost["axes"]:
+                return
+            if left:
+                self._lost = dict(lost, axes=left)
+                logging.info("MotionCal: %s homed; %s still to home",
+                             done.upper(), left.upper())
+            else:
+                self._position_found("%s homed" % " and ".join(
+                    a for a in lost["axes"].upper()))
+        except Exception:
+            logging.exception("MotionCal: homing event not handled")
+
+    def _rail_axes(self, homing_state, rails):
+        """The axes ("xy") a home_rails call has just homed: from each rail's
+        name (stepper_x -> x), else its place in the kinematics' rails, else
+        the axes the G28 asked for."""
+        out = set()
+        try:
+            kin_rails = list(getattr(self._toolhead().get_kinematics(),
+                                     "rails", None) or [])[:3]
+        except Exception:
+            kin_rails = []
+        for r in rails or []:
+            try:
+                name = str(r.get_name()).split()[-1].lower()
+            except Exception:
+                name = ""
+            if name.startswith("stepper_") and name[8:] in ("x", "y", "z"):
+                out.add(name[8:])
+            elif any(r is k for k in kin_rails):
+                out.add("xyz"[[r is k for k in kin_rails].index(True)])
+            else:
+                try:
+                    out.update("xyz"[int(i)] for i in homing_state.get_axes()
+                               if 0 <= int(i) < 3)
+                except Exception:
+                    pass
+        return "".join(a for a in "xyz" if a in out)
+
     def _guard(self, gcmd, moves=True):
         self._need_info(gcmd)
         kin = str(self.info.get("kinematics") or "").lower()
@@ -2097,6 +2297,8 @@ class MotionCal:
             raise gcmd.error("MotionCal: refused while a print is active")
         if not moves:
             return True
+        # 0.45.0 (M4): no MotionCal motion while the position may be lost
+        self._refuse_if_lost(gcmd)
         if getattr(self.web, "seq", None) is None:
             # 0.44.1 (S1 5): every test that moves refuses while another
             # runs, and when it waited behind one (Klipper holds a console
@@ -2435,6 +2637,9 @@ class MotionCal:
                 meta["drivers"] = self._driver_snapshot()
                 meta["done"].append("drivers")
             if moving:
+                # 0.45.0 (M4): also inside the Everything sequence, whose
+                # parts pass _guard once, at its start
+                self._refuse_if_lost()
                 center = self._center(gcmd)
                 meta["center"] = center
                 if shaper is not None and hasattr(shaper, "disable_shaping"):
@@ -2448,9 +2653,11 @@ class MotionCal:
                 self._toolhead().wait_moves()
             for i, t in enumerate(moving):
                 self._stop_point()
+                self._refuse_if_lost()          # 0.45.0 (M4)
                 meta.setdefault("phase_state", {})[t] = self._phase_state()
                 self.web.set_span(.97 * i / n, .97 * (i + 1) / n)
                 self.web.progress(0., t)
+                failing = False
                 try:
                     if t == "accel":
                         self._test_accel(gcmd, run_dir, center)
@@ -2538,9 +2745,29 @@ class MotionCal:
                             if on:
                                 eng.set_enabled(on, True)
                     meta["done"].append(t)
+                except BaseException:
+                    failing = True
+                    raise
                 finally:
-                    self._restore_limits(saved)
-                    self._save_meta(run_dir, meta)
+                    # 0.45.0: each put-back on its own; limits that could not
+                    # be put back end the run (no next test at the wrong
+                    # limits), without hiding an error already on its way
+                    back = self._each([("limits", lambda: self._restore_limits(
+                        saved))])
+                    if back:
+                        meta["errors"].append(
+                            "speed and acceleration limits not put back (%s); "
+                            "restart Klipper before printing" % back[0][1])
+                    try:
+                        self._save_meta(run_dir, meta)
+                    except Exception:
+                        logging.exception("MotionCal: run notes not saved")
+                    if back and not failing:
+                        raise FaultError(
+                            "the speed and acceleration limits could not be "
+                            "put back after %s (%s), so no further test was "
+                            "run; restart Klipper before printing"
+                            % (t, back[0][1]))
         except webapi.Stopped as e:
             meta["errors"].append("stopped: %s" % e)
             self._save_meta(run_dir, meta)
@@ -2554,16 +2781,43 @@ class MotionCal:
             self._msg(gcmd, "stopped: %s. Raw data recorded so far is kept in %s"
                       % (str(e).rstrip(". "), run_dir))
             if isinstance(e, MotionCalError):
-                raise gcmd.error("MotionCal: %s" % e)
+                raise self._as_error(gcmd, e)
             raise
         finally:
-            sensors.end_clients()
-            self._restore_limits(saved)
+            # 0.45.0: every put-back is tried, whatever happened to the others
+            # (an error in one used to skip the rest, input shaping included)
+            steps = [("sensors", sensors.end_clients),
+                     ("limits", lambda: self._restore_limits(saved))]
             if shaping_off:
-                self._toolhead().wait_moves()
-                shaper.enable_shaping()
-            self._resync_gcode()
+                steps += [("wait", lambda: self._toolhead().wait_moves()),
+                          ("input shaping", shaper.enable_shaping)]
+            steps.append(("G-code position", self._resync_gcode))
+            for what, why in self._each(steps):
+                if what in ("limits", "input shaping"):
+                    text = ("%s not put back (%s); restart Klipper before "
+                            "printing" % ("speed and acceleration limits"
+                                          if what == "limits" else
+                                          "input shaping", why))
+                    meta["errors"].append(text)
+                    try:
+                        self._msg(gcmd, "WARNING: " + text)
+                    except Exception:
+                        logging.exception("MotionCal: warning not sent")
         return False
+
+    @staticmethod
+    def _each(steps):
+        """Run each (name, function) of a clean-up on its own: an error in
+        one does not skip the others. Returns [(name, error text)] of those
+        that failed (each logged)."""
+        failed = []
+        for name, fn in steps:
+            try:
+                fn()
+            except Exception as e:
+                logging.exception("MotionCal: clean-up step %s failed", name)
+                failed.append((name, str(e) or type(e).__name__))
+        return failed
 
     def _resync_gcode(self):
         """0.44.1 (S1 2): a sweep ends with the toolhead's own moves, which
@@ -2865,6 +3119,7 @@ class MotionCal:
         chips = self._chips(gcmd)
         was_on = [n for n, m in eng.motors.items() if m.attached] if eng else []
         recs = []
+        fault, leaving = [None], False
         try:
             for arm in phase_arms:
                 if arm is not None:
@@ -2946,13 +3201,63 @@ class MotionCal:
                                      "segs": [x for x in segs if "cruise" in x]})
                     self._msg(gcmd, "vibrations: angle %g done%s"
                               % (ang, " (%s)" % arm if arm else ""))
+        except BaseException as e:
+            from motioncal import webapi
+            leaving = True
+            if not isinstance(e, webapi.Stopped):
+                fault[0] = str(e) or type(e).__name__
+            raise
         finally:
+            # 0.45.0 (M5): every put-back on its own; the travel back to the
+            # centre only when nothing went wrong (a Stop is not a fault: the
+            # position is known), as in the 0.44.1 rule for anything that
+            # moves
+            steps = []
             if eng is not None and phase_arms[0] is not None:
                 names = [n for n, m in eng.motors.items() if m.profile]
-                eng.set_enabled([n for n in names if n not in was_on], False)
-                eng.set_enabled([n for n in names if n in was_on], True)
-            self._set_limits(vmax, min(accel, 5000.))
-            self._move(center, self.travel_speed)
+                steps.append(("phase correction", lambda: (
+                    eng.set_enabled([n for n in names if n not in was_on],
+                                    False),
+                    eng.set_enabled([n for n in names if n in was_on], True))))
+            steps.append(("limits", lambda: self._set_limits(
+                vmax, min(accel, 5000.))))
+            failed = self._each(steps)
+            shut = self._is_shutdown()
+            if fault[0] is None and not failed and not shut \
+                    and not self.position_lost():
+                self._move(center, self.travel_speed)
+            else:
+                why = ("Klipper is shut down" if shut else
+                       "the test broke off (%s)" % fault[0] if fault[0] else
+                       "%s (%s)" % ({
+                           "phase correction": "the phase correction could "
+                           "not be put back",
+                           "limits": "the limits for the travel could not be "
+                           "set"}[failed[0][0]], failed[0][1]) if failed
+                       else self.position_lost_text())
+                try:
+                    self._msg(gcmd, "vibrations: MotionCal made no further "
+                              "move: %s. The toolhead was left where it is"
+                              % why)
+                except Exception:
+                    logging.exception("MotionCal: message not sent")
+            bad = [f[1] for f in failed if f[0] == "phase correction"]
+            if bad and leaving and fault[0] is not None:
+                # an error is on its way and is kept: the advice is said
+                try:
+                    self._msg(gcmd, "WARNING: vibrations: the phase correction "
+                              "could not be put back as it was (%s); restart "
+                              "Klipper" % bad[0])
+                except Exception:
+                    logging.exception("MotionCal: warning not sent")
+            elif bad:
+                # a setting that changes how the motors step: no next test.
+                # After a Stop too (R1-4): the run ends as an error with the
+                # advice, not as "stopped from the dashboard"
+                raise FaultError(
+                    "vibrations: the phase correction could not be put back "
+                    "as it was (%s), so no further test was run; restart "
+                    "Klipper" % bad[0])
         for i, r in enumerate(recs):
             self.offload(
                 runs.save_npz, os.path.join(run_dir, runs.RAW, "vib_%02d_%s.npz"
@@ -3143,6 +3448,16 @@ class MotionCal:
                 try:
                     second = self._sweep_take(*args, dict(summary), chips,
                                               label, again=True)
+                except FaultError:
+                    try:
+                        self._sweep_save(gcmd, run_dir, prefix, axis, repeat,
+                                         sp, center, first, None, "the test "
+                                         "ended after the second recording",
+                                         meta)
+                    except Exception:
+                        logging.exception("MotionCal: could not store the "
+                                          "first recording of the sweep")
+                    raise
                 except MotionCalError as e:
                     # the sensor gave nothing the second time: keep the first
                     # (said once, per sensor, when it is stored)
@@ -3273,6 +3588,7 @@ class MotionCal:
         th.wait_moves()
         paused = eng.pause_fine() if eng is not None else []
         put_back = lambda: None
+        leaving = False
         # 0.44.0 (finding 19): the sweep ends at its last move's acceleration
         # (8100 mm/s^2 by default in Pulse mode); the travel to the next point
         # of a bed map must run at the printer's own limits again
@@ -3365,12 +3681,32 @@ class MotionCal:
                               % (took, summary["duration_s"])))
             th.dwell(SETTLE)
             th.wait_moves()
+        except BaseException:
+            leaving = True
+            raise
         finally:
             self.recording = None
-            put_back()
-            self._restore_limits(limits)
-            if eng is not None:
-                eng.resume_fine(paused)
+            # 0.45.0: each put-back on its own; per-axis limits or speed
+            # limits that could not be put back end the test (the next
+            # travel would run at the sweep's), without hiding an error
+            # already on its way
+            failed = self._each([
+                ("axis limits", put_back),
+                ("limits", lambda: self._restore_limits(limits)),
+                ("fine step timing", lambda: eng.resume_fine(paused)
+                 if eng is not None else None)])
+            for what, why in failed:
+                text = "%s not put back after the sweep (%s); restart " \
+                    "Klipper before printing" % (what, why)
+                try:
+                    self._msg(gcmd, "WARNING: " + text)
+                except Exception:
+                    logging.exception("MotionCal: warning not sent")
+            if failed and not leaving:
+                raise FaultError(
+                    "%s could not be put back after the sweep (%s), so "
+                    "nothing more was moved; restart Klipper before printing"
+                    % failed[0])
         for _, c in clients:
             c.finish_measurements()
         take = []
@@ -3576,6 +3912,7 @@ class MotionCal:
         run.direct = direct
         results = {}
         outcome = "finished"
+        limits_lost = None
         try:
             center = self._center(gcmd)
             meta["center"] = center
@@ -3599,12 +3936,19 @@ class MotionCal:
             results = run.partial or results
             if not isinstance(e, (phase_runner.RunError, MotionCalError)):
                 raise
-            raise gcmd.error("MotionCal: %s" % e)
+            raise self._as_error(gcmd, e)
         finally:
-            sensors.end_clients()
-            self.web.end(outcome, meta["run_id"])
-            self._restore_limits(saved)
-            self._resync_gcode()
+            # 0.45.0: each on its own (an error in one skipped the others)
+            for what, why in self._each([
+                    ("sensors", sensors.end_clients),
+                    ("status", lambda: self.web.end(outcome, meta["run_id"])),
+                    ("limits", lambda: self._restore_limits(saved)),
+                    ("G-code position", self._resync_gcode)]):
+                if what == "limits":
+                    limits_lost = why
+                    meta["errors"].append(
+                        "speed and acceleration limits not put back (%s); "
+                        "restart Klipper before printing" % why)
             meta["finished"] = time.time()
             self._watch_stop(gcmd, meta)
             reports = os.path.join(self.data_dir, "reports")
@@ -3630,6 +3974,12 @@ class MotionCal:
             self._memory_back()
             self._msg(gcmd, "Report: %s\nShare this file (all raw data): %s"
                       % (rep, z))
+        if limits_lost:
+            # 0.45.0: no next part of a sequence at the wrong limits
+            raise self._as_error(gcmd, FaultError(
+                "the speed and acceleration limits could not be put back "
+                "after the phase %s (%s), so nothing more was moved; restart "
+                "Klipper before printing" % (kind, limits_lost)))
         return meta["run_id"], results
 
     def _phase_state(self):
@@ -3731,6 +4081,10 @@ class MotionCal:
         lines.append("Data folder: %s" % self.data_dir)
         if getattr(self, "install_notice", None):
             lines.append(self.install_notice[1])
+        lost = self.position_lost_text()
+        if lost:
+            # 0.45.0 (M4)
+            lines.append("Tests that move are refused: %s" % lost)
         gcmd.respond_info("\n".join(lines))
 
     help_MOTIONCAL_DRIVER_SNAPSHOT = "Record every TMC driver's settings (no motion)"
@@ -4120,8 +4474,9 @@ class MotionCal:
                     warnings.append(w)
                     self._msg(gcmd, "warning: " + w)
             except Exception as e:
-                if not isinstance(e, self.printer.command_error):
-                    raise
+                if not isinstance(e, self.printer.command_error) or \
+                        getattr(e, "motioncal_fault", False):
+                    raise       # 0.45.0: a fault ends the sequence
                 w = ("phase calibration failed (%s); the measurements use the "
                      "correction tables that were already stored" % (e,))
                 warnings.append(w)
@@ -4145,7 +4500,8 @@ class MotionCal:
                             warnings.append(w)
                             self._msg(gcmd, "WARNING: " + w)
                 except Exception as e:
-                    if not isinstance(e, self.printer.command_error):
+                    if not isinstance(e, self.printer.command_error) or \
+                            getattr(e, "motioncal_fault", False):
                         raise
                     w = "phase verification failed: %s" % (e,)
                     warnings.append(w)

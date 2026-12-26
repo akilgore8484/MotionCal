@@ -2158,14 +2158,29 @@ def _cap(text):
     return text[:1].upper() + text[1:]
 
 
-def _unhome(ml, axes):
+# 0.45.0 (M4): why the position may be lost, for MotionCal's note
+LOST_STOP = ("the sensorless homing test was stopped after a trial move")
+LOST_BROKE = ("the sensorless homing test broke off")
+LOST_FIELD = (
+    "the sensorless homing test could not put the stall threshold back")
+LOST_CURRENT = (
+    "the sensorless homing test could not put the motor current back")
+LOST_REHOME = ("homing again after the sensorless homing test failed")
+LOST_NO_STOP = ("the stall signal never stopped the axis at the end of travel")
+
+
+def _unhome(ml, axes, why=None):
     """Mark axes ("x", "xy") as not homed: their position is no longer known
     for certain. Klipper's and Kalico's kinematics have clear_homing_state.
     Where it is missing or fails, NOTHING else is done (0.44.1, review
     R1-8): switching the motors off (M84) would let a belted Z (Voron 2.4)
     sink. The words then say that the axes still show as homed although
     their position is lost; the callers make no further move either way.
-    Returns what was done, in words."""
+    0.45.0 (M4): in both cases MotionCal also notes that the position may
+    be lost (mark_position_lost), so that every MotionCal command that moves
+    refuses until the axes are homed again, even where Klipper still shows
+    them as homed. why: a short reason in words for that note ("a possible
+    stall in the rail drag map"). Returns what was done, in words."""
     th = ml._toolhead()
     try:
         th.wait_moves()
@@ -2173,6 +2188,7 @@ def _unhome(ml, axes):
         pass
     names = " and ".join(axes.upper())
     one = len(axes) == 1
+    cleared = False
     try:
         kin = th.get_kinematics()
         fn = getattr(kin, "clear_homing_state", None)
@@ -2182,6 +2198,7 @@ def _unhome(ml, axes):
         left = th.get_status(ml._now()).get("homed_axes", "")
         if any(c in left for c in axes):
             raise ValueError("still homed")
+        cleared = True
         return "%s %s no longer marked as homed" % (names, "is" if one else "are")
     except Exception:
         logging.exception("MotionCal: clearing the homed state failed")
@@ -2189,6 +2206,25 @@ def _unhome(ml, axes):
                 "but %s position is lost: home %s (G28) before anything moves"
                 % (names, "shows" if one else "show", "its" if one else "their",
                    "it" if one else "them"))
+    finally:
+        mark_position_lost(ml, axes, why, cleared)
+
+
+def mark_position_lost(ml, axes, why=None, cleared=False):
+    """0.45.0 (M4): note on MotionCal (ml.position_lost_set) that the
+    position of `axes` may be lost; every MotionCal command that moves then
+    refuses until Klipper reports those axes homed or restarts. Use it
+    where the position is lost but _unhome is not called (cleared: whether
+    Klipper's homed state was cleared). Never raises; True when noted."""
+    fn = getattr(ml, "position_lost_set", None)
+    if not callable(fn):
+        return False
+    try:
+        fn(axes, why, cleared=cleared)
+        return True
+    except Exception:
+        logging.exception("MotionCal: noting the lost position failed")
+        return False
 
 
 def tune(ml, gcmd, run_dir, center, meta):
@@ -2413,7 +2449,7 @@ def tune(ml, gcmd, run_dir, center, meta):
         elif plan.get("corexy"):
             # the motors may have skipped against the end, which on CoreXY
             # shifts the other axis too: neither position is certain
-            res["unhomed"] = _unhome(ml, both)
+            res["unhomed"] = _unhome(ml, both, LOST_STOP)
             by_hand = "away from the end by hand" if park is None else \
                 "to the middle of both axes by hand"
             res["after"] = (
@@ -2425,7 +2461,7 @@ def tune(ml, gcmd, run_dir, center, meta):
         else:
             # 0.44.1 (audit S2 S4): the position was inferred from the last
             # stop, never measured by a home: not kept as homed
-            res["unhomed"] = _unhome(ml, both)
+            res["unhomed"] = _unhome(ml, both, LOST_STOP)
             res["after"] = (
                 "%s. The carriage may be resting against the end of travel "
                 "with the motors on: move it away from the end, wait a few "
@@ -2438,7 +2474,7 @@ def tune(ml, gcmd, run_dir, center, meta):
         res["error"] = "the test broke off: %s" % e
         if touched[0]:
             # no guessing where the axis is after a failed move
-            res["unhomed"] = _unhome(ml, both)
+            res["unhomed"] = _unhome(ml, both, LOST_BROKE)
             res["after"] = ("%s: the printer must be homed again before "
                             "anything else moves" % _cap(res["unhomed"]))
         else:
@@ -2450,9 +2486,14 @@ def tune(ml, gcmd, run_dir, center, meta):
     finally:
         restored = False
         for attempt in range(2):
-            # 0.44.0 (finding 18): one more try when the write fails
+            # 0.44.0 (finding 18): one more try when the write fails.
+            # 0.45.0: a failed wait no longer skips the write itself
             try:
                 th.wait_moves()
+            except Exception:
+                logging.exception("MotionCal: waiting before restoring %s "
+                                  "failed", plan["field_name"])
+            try:
                 _set_field(ml, plan, original)
                 if int(fields.get_field(plan["field"])) != original:
                     raise HomingError("read back another value")
@@ -2471,7 +2512,7 @@ def tune(ml, gcmd, run_dir, center, meta):
             unhomed = None
             if touched[0]:
                 try:
-                    unhomed = res["unhomed"] = _unhome(ml, both)
+                    unhomed = res["unhomed"] = _unhome(ml, both, LOST_FIELD)
                 except Exception:
                     logging.exception("MotionCal: marking the axes not homed failed")
             res["after"] = (
@@ -2497,7 +2538,7 @@ def tune(ml, gcmd, run_dir, center, meta):
         # the wrong place for the end: no closing home, no move
         res["rehomed"] = False
         res["restored_current"] = False
-        unhomed = _unhome(ml, both) if touched[0] else None
+        unhomed = _unhome(ml, both, LOST_CURRENT) if touched[0] else None
         if unhomed:
             res["unhomed"] = unhomed
         res["after"] = (
@@ -2552,7 +2593,7 @@ def tune(ml, gcmd, run_dir, center, meta):
         raise
     except Exception as e:
         res["rehomed"] = False
-        res["unhomed"] = _unhome(ml, both)
+        res["unhomed"] = _unhome(ml, both, LOST_REHOME)
         res["after"] = ("Homing again after the test failed (%s). %s: move the "
                         "carriage away from the end and home before anything "
                         "else moves" % (e, _cap(res["unhomed"])))
@@ -2611,7 +2652,7 @@ def _no_closing_home(ml, gcmd, res, meta, kinds, both, plan, original,
         logging.exception("MotionCal: backing off after the search failed")
         moved = "not moved (%s)" % e
     res["rehomed"] = False
-    res["unhomed"] = _unhome(ml, both)
+    res["unhomed"] = _unhome(ml, both, LOST_NO_STOP)
     res["no_stall_stop"] = True
     res["after"] = NO_STALL_STOP % (what, why, _cap(res["unhomed"]) + ".",
                                     "carriage", moved)

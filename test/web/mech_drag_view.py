@@ -62,6 +62,12 @@ PILL = {"even": "Even", "rises": "Rises toward one end", "oneway": "Higher one w
         "belt": "Tight spot", "stall": "Possible stall", "tight": "Tight spot"}
 
 
+def LIMS(a):
+    """The limit as the page prints it (0.45.0: one decimal under 10 % for a result that has pass_counts)."""
+    v = float(a["limit_pct"])
+    return "%.1f" % v if v < 10 and (a.get("pass_counts") is not None or round(v) != v) else "%d" % round(v)
+
+
 def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + ("" if ok or detail == "" else "  | " + str(detail)[:600]))
     if not ok:
@@ -190,7 +196,7 @@ async def half(pg):
     await open_tab(pg)
     sub = await pg.inner_text(TILE)
     check("half: the tile says X's result and that Y was not measured",
-          "X: a tight spot at about 18" in sub and "Y: not measured" in sub and "Run 20270110-180000" in sub, sub)
+          "tight spot at about 18" in sub and "Y: not measured" in sub and "Run 20270110-180000" in sub, sub)
     await pg.click(TILE)
     await wait_run(pg, "20270110-180000")
     t = await text(pg, CARD + " [data-drag-axis=x]")
@@ -395,7 +401,7 @@ async def normal(pg):
     await pg.wait_for_timeout(200)
     sub = await pg.inner_text(TILE)
     check("back to all reports: the tile carries the result in one line and the run",
-          await pg.locator(CARD).count() == 0 and ("a tight spot at about 18" in sub or "a tight spot at about 17" in sub) and "Run " + (new[-1] if new else "?") in sub, sub)
+          await pg.locator(CARD).count() == 0 and ("tight spot at about 18" in sub or "tight spot at about 17" in sub) and "Run " + (new[-1] if new else "?") in sub, sub)
     await open_dialog(pg)
     kept = await pg.evaluate("[document.getElementById('dragAxis').value, document.getElementById('dragSpeed').value, document.getElementById('dragPasses').value, document.getElementById('dragCut').value]")
     check("start: the dialog remembers the last choice", kept == ["X", "80", "2", "40"], kept)
@@ -429,13 +435,14 @@ async def normal(pg):
     await open_tab(pg)
     sub = await pg.evaluate("s => [...document.querySelector(s).children].map(c => c.textContent.trim())", TILE)
     check("tile: the latest result in one line, both axes, and its run",
-          sub == ["Rail drag map", "X: a tight spot at about 180 mm · Y: even", "Run " + RUNS[-1][0]]
-          or (len(sub) == 3 and __import__("re").match(r"^X: a tight spot at about 1[78]\d mm · Y: even$", sub[1])), sub)
+          # (0.45.0: the size of the spot and in how many strokes it reached the limit)
+          len(sub) == 3 and sub[0] == "Rail drag map" and sub[2] == "Run " + RUNS[-1][0]
+          and __import__("re").match(r"^X: a (clear |small )?tight spot at about 1[78]\d mm(, \d of \d strokes)? · Y: even$", sub[1]), sub)
     lines = await pg.evaluate("ds => Object.fromEntries(Object.entries(ds).map(([k, d]) => [k, dragSub(d)]))", made)
     want = {"even": r"X: even · Y: even", "rises": r"X: even · Y: rises toward the high end",
-            "oneway": r"X: higher one way at about (9|10)\d mm · Y: even", "dirs": r"X: the two directions differ · Y: even",
+            "oneway": r"X: (slightly )?higher one way at about (9|10)\d mm(, \d of \d strokes)? · Y: even", "dirs": r"X: the two directions differ · Y: even",
             "unsure": r"X: no verdict · Y: even", "nomap": r"X: no map · Y: even",
-            "belt": r"X: a tight spot at about 1[78]\d mm · Y: even", "tight": r"X: a tight spot at about 1[78]\d mm · Y: even",
+            "belt": r"X: a (clear |small )?tight spot at about 1[78]\d mm( on stepper_x)?(, \d of \d strokes)? · Y: even", "tight": r"X: a (clear |small )?tight spot at about 1[78]\d mm(, \d of \d strokes)? · Y: even",
             "stall": r"X: possible stall at about 1[78]\d mm, home again · Y: even"}
     import re
     wrong = {k: lines.get(k) for k, w in want.items() if not re.match("^" + w + "$", lines.get(k) or "")}
@@ -484,16 +491,16 @@ async def normal(pg):
     t = await text(pg, x)
     res = made["tight"]["axes"]["x"]
     check("tight spot: the pill and the sentence with the place, the passes and both directions",
-          (await pg.inner_text(x + " .pill")) == "Tight spot" and res["text"][0] in t
+          (await pg.inner_text(x + " .pill")) in ("Tight spot", "Tight spot (clear)", "Tight spot (small)") and res["text"][0] in t
           and "X = 18" in t and "in all 3 passes and in both directions" in t, t[:300])
     svg = await pg.inner_html(x + " .chartbox")
     legend = await pg.inner_text(x + " .chartbox .legend")
     check("tight spot: the chart has one line per direction, the limit, and the spot marked",
           "moving toward +X" in legend and "moving toward -X" in legend and "limit for a finding" in legend
-          and ">tight spot<" in svg and svg.count("<path") >= 3 and "X position (mm)" in svg, legend)
+          and __import__("re").search(r">(clear |small )?tight spot<", svg) is not None and svg.count("<path") >= 3 and "X position (mm)" in svg, legend)
     check("tight spot: up means harder is said, with speed, passes, scatter and the limit as a rule of thumb",
           "Up means the motors work harder" in t and "100 mm/s, 3 passes, motor current 25 % lower (stepper_x 0.80 → 0.60 A, stepper_y 0.80 → 0.60 A)" in t and "scatter between passes" in t
-          and "limit for a finding 8 % (a rule of thumb)" in t, t[-400:])
+          and __import__("re").search(r"limit for a finding \d+(\.\d)? % \((4 × the scatter, never under 3 %, )?a rule of thumb\)", t) is not None, t[-400:])
     check("tight spot: what to check (by hand, the rail, alignment, the belt)",
           "What to check" in t and "by hand" in t and "parallel" in t and "belt that rubs" in t)
     check("tight spot: Y is even, with its own chart and 'Next'",
@@ -532,7 +539,7 @@ async def normal(pg):
 
     words = {"even": "The load is even along X", "rises": "rises toward the high end of Y",
              "oneway": "only while moving toward -X", "dirs": "The two directions differ",
-             "unsure": "The passes do not agree", "nomap": "No drag map for X", "belt": "mainly on stepper_x",
+             "unsure": "The passes do not agree", "nomap": "No drag map for X", "belt": "stepper_x",
              "stall": "fell to zero at about X = 1"}
     for rid, kind in RUNS[:-1]:
         await pg.click('#dragEarlier [data-drag-show="%s"]' % rid)
@@ -543,11 +550,11 @@ async def normal(pg):
         charts = await pg.locator(sel + " > .chartbox").count()
         check("%s: shown as an earlier result with its pill, its sentence and %s" % (
             kind, "no chart" if kind == "nomap" else "its chart"),
-            "An earlier result" in await text(pg, "#dragResult") and (await pg.inner_text(sel + " .pill")) == PILL[kind]
+            "An earlier result" in await text(pg, "#dragResult") and (await pg.inner_text(sel + " .pill")) in (PILL[kind], PILL[kind] + " (clear)", PILL[kind] + " (small)")
             and words[kind] in tt and charts == (0 if kind == "nomap" else 1), tt[:300])
         if kind == "oneway":
             check("oneway: the place is marked and the advice is about something that pushes one way",
-                  ">one way only<" in await pg.inner_html(sel + " .chartbox") and "cable chain" in tt)
+                  "one way only<" in await pg.inner_html(sel + " .chartbox") and "cable chain" in tt)
         if kind == "unsure":
             # (0.44.1: the words of the result itself; the line under the chart now names the narrow tight spot as a kind)
             said = " ".join(await pg.locator(sel + " .mech-drag-text, " + sel + " .mech-drag-check").all_inner_texts())
@@ -585,7 +592,7 @@ async def normal(pg):
     await pg.click("nav button[data-tab=history]")
     await pg.wait_for_timeout(1500)
     ht = await pg.inner_text("#t-history")
-    check("History: the run is listed with its drag lines", RUNS[-1][0] in ht and "Rail drag X: a tight spot" in ht, ht[:300])
+    check("History: the run is listed with its drag lines", RUNS[-1][0] in ht and __import__("re").search(r"Rail drag X: a (clear |small )?tight spot", ht) is not None, ht[:300])
 
     # ---- themes and phone width --------------------------------------------
     for theme in THEMES:
@@ -648,12 +655,14 @@ async def new_0441(pg):
     lines = await pg.evaluate("ds => Object.fromEntries(Object.entries(ds).map(([k, d]) => [k, dragSub(d)]))",
                               {k: v for k, v in made.items() if k not in unanalysed})
     import re
-    want = {"asym": r"X: a tight spot at about 15\d mm · Y: even",
-            "motoronly": r"X: a tight spot at about 15\d mm \(stepper_x only\) · Y: even",
-            "narrow": r"X: a narrow tight spot at about 20\d mm · Y: even",
+    S = r"(, \d of \d strokes)?"
+    want = {"asym": r"X: a (clear |small )?tight spot at about 15\d mm" + S + " · Y: even",
+            # (0.45.0: with the limit of 3 % the average of the two motors finds it too; its sentence names stepper_x)
+            "motoronly": r"X: a (clear |small )?tight spot at about 15\d mm( \(stepper_x only\)| on stepper_x)?" + S + " · Y: even",
+            "narrow": r"X: a (clear |small )?narrow tight spot at about 20\d mm" + S + " · Y: even",
             "lowsens": r"X: nothing found above \d\d % · Y: even",
             "onepass": r"X: nothing (found|seen) above 12 %(, not confirmed)? · Y: nothing (found|seen) above 12 %(, not confirmed)?",
-            "twopass": r"X: seen in 2 passes, not confirmed: a tight spot at about 1[78]\d mm · Y: (seen in 2 passes, not confirmed: even|nothing (found|seen) above \d+ %(, not confirmed)?)",
+            "twopass": r"X: seen in 2 passes, not confirmed: a (clear |small )?tight spot at about 1[78]\d mm" + S + " · Y: (seen in 2 passes, not confirmed: even|nothing (found|seen) above \d+(\.\d)? %(, not confirmed)?)",
             "stallanalysed": r"X: possible stall at about 100 mm, home again"}
     wrong = {k: lines.get(k) for k, w in want.items() if not re.match("^" + w + "$", lines.get(k) or "")}
     check("0.44.1 tile: each new kind of result has its one line", not wrong, wrong)
@@ -703,20 +712,23 @@ async def new_0441(pg):
         check("%s: the resolution line under the chart, as the analysis gives it" % name,
               cap == 1 and a["resolution"]["caption"] in tt, tt[-500:])
         check("%s: each motor's own line on the chart, thin, in the legend, and said under the chart" % name,
-              thin == 4 and "stepper_x toward +X" in legend and "stepper_y toward -X" in legend
+              # (0.45.0: two more thin lines, the difference between the motors, where it repeats or is drawn but not judged)
+              (thin == 4 or (thin == 6 and "difference between the motors" in legend)) and "stepper_x toward +X" in legend and "stepper_y toward -X" in legend
               and ("The thin lines are each motor on its own (dashed: toward −X)." in tt
                    or "The thin lines are each motor on its own (dashed: toward −X); they are drawn but not judged" in tt), (thin, legend))
         if name == "asym":
             check("asym: a tight spot in both directions, the weaker one named (RDM-03), never 'even'",
-                  pill == "Tight spot" and re.search(r"less (while moving )?toward -X", tt) is not None and ">tight spot<" in await pg.inner_html(x + " > .chartbox"), tt[:400])
+                  pill.startswith("Tight spot") and re.search(r"less (while moving )?toward -X", tt) is not None and re.search(r">(clear |small )?tight spot<", await pg.inner_html(x + " > .chartbox")) is not None, tt[:400])
         if name == "motoronly":
             check("motoronly: a spot on stepper_x's own line is found and named, with what the average shows (RDM-02)",
-                  pill == "Tight spot" and "on stepper_x only" in tt and "average of the motors shows only about" in tt
-                  and ">tight spot (stepper_x)<" in await pg.inner_html(x + " > .chartbox"), tt[:500])
+                  pill.startswith("Tight spot") and (("on stepper_x only" in tt and "average of the motors shows only about" in tt
+                  and re.search(r">(clear |small )?tight spot \(stepper_x\)<", await pg.inner_html(x + " > .chartbox")) is not None)
+                  or "It shows mainly on stepper_x" in tt
+                  or ("on stepper_x: the load of stepper_x is about" in tt and "The average of the motors shows about" in tt)), tt[:500])
         if name == "narrow":
             check("narrow: a narrow tight spot with how many strokes show it, marked in the chart (RDM-01)",
-                  pill == "Tight spot" and "A narrow tight spot at about X = 20" in tt and "6 of 6 strokes" in tt
-                  and ">narrow tight spot<" in await pg.inner_html(x + " > .chartbox"), tt[:500])
+                  pill.startswith("Tight spot") and re.search(r"A (clear |small )?narrow tight spot at about X = 20", tt) is not None and "6 of 6 strokes" in tt
+                  and re.search(r">(clear |small )?narrow tight spot<", await pg.inner_html(x + " > .chartbox")) is not None, tt[:500])
         if name in ("lowsens", "onepass"):
             check("%s: 'Nothing found' with the limit, not 'Even'; the advice is how to see smaller changes, never 'Nothing to do' (RDM-06)" % name,
                   pill == "Nothing found" and "smaller changes cannot be seen in this run" in tt.lower() and "To see smaller changes" in tt
@@ -724,7 +736,7 @@ async def new_0441(pg):
                   and ("No repeatable variation above %d %%" % a.get("limit_pct", round(a["threshold"])) in tt if name == "lowsens" else "12 %" in tt and "one pass" in tt), tt[:600])
         if a.get("limit_pct") is not None:
             check("%s: the page shows the limit as the result's text rounds it (limit_pct %s), in the line under the chart and the legend" % (name, a["limit_pct"]),
-                  "limit for a finding %d %% (a rule of thumb)" % a["limit_pct"] in tt and "limit for a finding (%d %%)" % a["limit_pct"] in legend, (tt[-600:], legend))
+                  re.search(r"limit for a finding %s %% \(([^()]*, )?a rule of thumb\)" % re.escape(LIMS(a)), tt) is not None and "limit for a finding (%s %%)" % LIMS(a) in legend, (tt[-600:], legend))
         if name == "twopass":
             check("twopass: the thin lines are said to be drawn but not judged", a.get("motor_lines_judged") is not False
                   or "drawn but not judged (that needs 3 passes or more)" in tt, tt[-500:])
@@ -748,7 +760,8 @@ async def new_0441(pg):
           "fell to near zero (under 15 % of its usual reading)" in low[0] and "fell to zero" not in low[0] and low[1] == 0 and "<B>X</B>" in low[2], low)
     check("fault line: a whole-stroke stall says so and names no place; limit_pct is used before the rounded threshold",
           "fell to zero for the whole stroke" in low[3] and "at about" not in low[3]
-          and low[4] == [12, 13, "nothing seen above 12 %, not confirmed"], low[3:])
+          # (0.45.0: dragLimit gives the text as printed: one decimal under 10 % for a result of 0.45.0)
+          and low[4] == ["12", "13", "nothing seen above 12 %, not confirmed"], low[3:])
     # R4-9: the dialog says where the strokes run, and that one was kept shorter
     st = await pg.evaluate("""()=>{const i={axes:{x:{ok:true,lo:10,hi:290},y:{ok:true,lo:60,hi:340,shortened:{by_mm:100,full:[10,390],axis:'X'}}}};
         const d=document.createElement('div');d.innerHTML=dragStrokeText(i);return d.textContent}""")

@@ -283,7 +283,7 @@ iframe.rep{width:100%;height:75vh;border:1px solid var(--line);border-radius:8px
 .mech-drag-intro{margin:0 0 8px;white-space:normal}.mech-drag-axes{margin:6px 0 10px}.mech-drag-axes td,.mech-drag-axes th{white-space:normal;text-align:left;vertical-align:top}.mech-drag-axes td:nth-child(-n+3){white-space:nowrap}.mech-drag-go{margin:6px 0 12px;align-items:center}
 .mech-drag-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}.mech-drag-axes [data-drag-cur]{color:var(--ink2)}.mech-drag-slow{color:var(--warn)}
 .mech-drag-axis{margin:14px 0 6px;padding-top:10px;border-top:1px solid var(--line)}.mech-drag-axis h3{margin:0 0 6px}.mech-drag-axis h3 .pill{vertical-align:middle;margin-left:6px}
-.mech-drag-text{margin:0 0 6px;white-space:normal}.mech-drag-how{margin:-8px 0 8px;white-space:normal}.mech-drag-check ul,.mech-drag-notes{margin:4px 0 8px;padding-left:20px;white-space:normal}
+.mech-drag-text{margin:0 0 6px;white-space:normal}.mech-drag-diff{border-left:3px solid var(--s5);padding-left:8px}.mech-drag-warm{margin:6px 0 10px}.mech-drag-warm ul{margin:4px 0 6px;padding-left:20px}.mech-drag-how{margin:-8px 0 8px;white-space:normal}.mech-drag-check ul,.mech-drag-notes{margin:4px 0 8px;padding-left:20px;white-space:normal}
 .mech-drag-runs td,.mech-drag-runs th{text-align:left}.mech-drag-runs td:nth-child(2),.mech-drag-runs td:nth-child(3){white-space:normal}.mech-drag-motors td:last-child,.mech-drag-motors th:last-child{white-space:normal;text-align:left;min-width:180px}
 .mech-drag-motors{margin:6px 0}.mech-drag-motors summary{cursor:pointer;font-size:13px;color:var(--ink2)}.mech-drag-head{margin:14px 0 0}.mech-drag-head .b{margin-left:8px}
 .mech-zlash-intro{margin:0 0 8px;white-space:normal}.mech-zlash-go{margin:6px 0 12px;align-items:flex-start}.mech-zlash-go .b{flex:none}
@@ -675,6 +675,7 @@ function cannotStart(act){if(!fresh())return "the connection to the printer was 
   if(!ready())return "Klipper is not ready.";
   if(printing())return "a print is running.";
   if(busy())return "another MotionCal task is running.";
+  if(act&&act.moves&&!act.nohome&&posLost())return posLostText();
   if(act&&act.moves&&!act.nohome&&!homed())return homedSeen?"the printer is not homed any more.":"the printer is not homed.";
   return ""}
 /* Whether what the page shows about the printer is current. Everything that starts something on
@@ -689,6 +690,15 @@ function wentOffline(why){online=false;offWhy=why||"";$("conn").textContent="no 
 function refuseOffline(){if(fresh())return false;flash("No connection to the printer: nothing was sent.",true);return true}
 let homedSeen=false;   // whether this page has seen the printer homed (for the wording of "not homed")
 function homed(){const h=homedNow();if(h)homedSeen=true;return h}
+/* 0.45.0 (interfaces-A): MotionCal's own "the position may be lost" (status.position_lost; null or missing when all is well,
+   and on every plugin before 0.45.0). After a possible stall the plugin keeps it until the printer has homed (G28) or Klipper
+   restarts, even where Klipper still shows the axes as homed (homed_shown): every test that moves is refused meanwhile, so
+   the page greys out those buttons with the plugin's own sentence. Home stays usable. */
+function posLost(){const p=S&&S.position_lost;return p&&typeof p==="object"?p:null}
+function posLostText(){const p=posLost();if(!p)return "";let s=String(p.text||"").replace(/^MotionCal:\s*/,"").trim();
+  if(!s){const ax=String(p.axes||"").toUpperCase().split("").filter(c=>/[XYZ]/.test(c)),w=(Array.isArray(p.whys)?p.whys:[]).map(String).filter(Boolean);
+    s=`the position of ${ax.length?ax.join(ax.length>2?", ":" and ").replace(/, (\w)$/," and $1"):"the axes"} may be lost${w.length?" ("+w.join("; ")+")":""}. Home the printer (G28) first`}
+  return s.replace(/[.\s]*$/,".")}
 function homedNow(){return printer.toolhead&&/x/.test(printer.toolhead.homed_axes||"")&&/y/.test(printer.toolhead.homed_axes||"")&&/z/.test(printer.toolhead.homed_axes||"")}
 function printing(){const st=printer.print_stats&&printer.print_stats.state;return st==="printing"||st==="paused"}
 async function poll(){const my=++pollSeq;pollBusy=true;
@@ -719,7 +729,7 @@ let flashUntil=0;
    version is it loaded: by itself while nothing is open or typed in, otherwise with the button.
    Klipper names its version while it still starts, and MotionCal copies the page only once Klipper is
    ready: so nothing is asked before that, and one old answer is not reported yet. No answer says nothing. */
-const PAGE_VERSION="0.44.1";
+const PAGE_VERSION="0.45.0";
 let pageTouched=false,pageAsked=0,pageAsking=false,pageServer="",pageMiss=0,pageFor="";
 ["input","change"].forEach(n=>document.addEventListener(n,()=>{pageTouched=true},true));
 const pageUrl=()=>location.pathname+location.search;
@@ -936,6 +946,7 @@ function stBuild(box){if(box.querySelector("#stState"))return;
    <div class="row small muted hidden" id="stRow" style="margin-top:4px"><span id="stPct"></span><span id="stEl"></span><span class="grow"></span>
      <button class="b danger" type="button" id="stopBtn">Stop after this pass</button><span class="small muted hidden" id="stStopNote">sent if the printer can be reached</span></div>
    <div class="muted small hidden" id="stLast"></div>
+   <div class="bad hidden" id="stLost" data-pos-lost style="padding:8px 12px;border-radius:8px;border:1px solid var(--bad);white-space:normal;margin:8px 0 0"><b>Home the printer before anything moves.</b> <span id="stLostMsg"></span> <span class="small">This clears itself when the printer has homed (G28) or Klipper restarts. Until then MotionCal refuses every test that moves.</span></div>
    <div class="muted small" id="stHome" style="margin-top:6px"></div>
    <div class="muted small hidden" id="stDisk"></div>
    <div class="log hidden" id="log"></div>`;
@@ -957,7 +968,7 @@ function renderStatus(){statDock();const box=$("st");if(!box)return;
   if(!fresh()){stBuild(box);const was=S?(busy()?"running "+(S.task||S.pending||"a test"):printing()?"printing":"idle"):"";
     const st=$("stState");stText("stState","Connection lost");st.className="bad";
     stText("stOffMsg","The printer is not answering, so its state is unknown."+(lastGood?" Last heard at "+new Date(lastGood).toLocaleTimeString()+(was?", when it was "+was:"")+".":""));
-    stShow("stOff",true);stShow("stRun",false);stShow("stLast",false);stShow("stHome",false);stShow("log",false);
+    stShow("stOff",true);stShow("stRun",false);stShow("stLast",false);stShow("stHome",false);stShow("stLost",false);stShow("log",false);
     const on=!!(S&&S.busy);stShow("stRow",on);if(on){stText("stPct","");stText("stEl","");stShow("stStopNote",true);$("stopBtn").disabled=false}
     document.querySelectorAll("[data-act]").forEach(b=>b.disabled=true);expLive();mechLive();renderMotors();decorateHelp();return}
   if(!S)return;stBuild(box);
@@ -969,12 +980,13 @@ function renderStatus(){statDock();const box=$("st");if(!box)return;
     stText("stPct",p!=null&&isFinite(+p)?Math.round(100*p)+" %":"");stText("stEl",stElapsed());
     $("stopBtn").disabled=!!(S.stopping||!S.busy)}
   stShow("stLast",!run);if(!run)stText("stLast",S.last?"Last: "+(S.last.task||"")+" — "+(S.last.result||""):"Nothing run yet in this session.");
-  stText("stHome",homed()?"Homed.":sideTab()?"Not homed: press Home on the Overview first.":"Not homed: run Home first.");
+  {const pl=posLost(),pt=posLostText();stShow("stLost",!!pl);if(pl)stText("stLostMsg",pt.charAt(0).toUpperCase()+pt.slice(1));
+    stText("stHome",pl?(sideTab()?"Press Home on the Overview.":"Use Home below."):homed()?"Homed.":sideTab()?"Not homed: press Home on the Overview first.":"Not homed: run Home first.")}
   {const dt=diskText(),de=$("stDisk");stShow("stDisk",!!dt);if(dt){stText("stDisk",dt);de.className="small "+(diskLow()?"warn":"muted")}}
   const lines=(S.log||[]).slice(-40).map(l=>new Date(l[0]*1000).toLocaleTimeString()+"  "+l[1]).join("\n"),lg=$("log");
   lg.classList.toggle("hidden",!lines);if(lg.textContent!==lines){lg.textContent=lines;lg.scrollTop=lg.scrollHeight}
-  document.querySelectorAll("[data-act]").forEach(b=>{const a=ACTIONS.find(x=>x.k===b.dataset.act);
-    b.disabled=run||!ready()||printing()||(a.moves&&!a.nohome&&!homed())});
+  document.querySelectorAll("[data-act]").forEach(b=>{const a=ACTIONS.find(x=>x.k===b.dataset.act),lost=a.moves&&!a.nohome&&!!posLost();
+    b.disabled=run||!ready()||printing()||(a.moves&&!a.nohome&&!homed())||lost;const ti=lost&&!run?"Cannot start now: "+posLostText():"";if(b.title!==ti)b.title=ti});
   expLive();mechLive();renderMotors();decorateHelp()}
 /* The tiles of "Run an experimental test" follow the status as the Overview's buttons do (0.40.3, now that the
    Status card stands above them): greyed out while something runs, while printing, without a connection and when
@@ -1602,6 +1614,25 @@ function beltScoreText(r){if(beltRated(r)){const s=r.rating.score;return s!=null
 function beltTermVal(x){if(x.value==null||!isFinite(+x.value))return "–";const u=String(x.unit||"");
   if(x.name==="similarity"&&x.raw!=null&&x.aligned!=null&&isFinite(+x.raw)&&+x.aligned>+x.raw+0.05)return fmt(+x.value,1)+" % ("+fmt(+x.raw,1)+" % as measured)";
   return u==="%"?fmt(+x.value,1)+" %":u==="Hz"?fmt(+x.value,2)+" Hz":u==="x"?fmt(+x.value,2)+"×":fmt(+x.value,u?2:0)+(u?" "+esc(u):"")}
+/* 0.45.0 (interfaces-C B1, B2): under the figure of two rows, in the closed "How this rating is worked out" only, what it rests
+   on. Curve match: how far the curves were moved onto each other, by how many peak pairs, the spread of their gaps, and
+   "less sure" (one pair only, or pairs that point different ways); only when the moved match was credited (align_used).
+   Run-to-run change at one peak: the peak, the band compared, which run was stronger, and "less sure" at 1.5x or more.
+   A result without these fields (0.44.1 and earlier) shows nothing more. Nothing here changes a point. */
+const beltHz=v=>(+v>0?"+":+v<0?"−":"")+fmt(Math.abs(+v),1)+" Hz";
+function beltTermMore(x){const fin=v=>v!=null&&isFinite(+v),out=[];
+  if(x.name==="similarity"&&x.align_used===true&&fin(x.align_pairs)&&+x.align_pairs>0){const n=+x.align_pairs,g=Array.isArray(x.align_gaps_hz)&&x.align_gaps_hz.length===2&&fin(x.align_gaps_hz[0])&&fin(x.align_gaps_hz[1])?x.align_gaps_hz:null;
+    let s=(fin(x.shift_hz)?"moved "+fmt(Math.abs(+x.shift_hz),1)+" Hz onto each other, ":"")+(n===1?"by 1 peak pair":"by "+fmt(n,0)+" peak pairs");
+    if(g)s+=n===1||+g[0]===+g[1]?" (gap "+beltHz(g[0])+")":" (gaps "+beltHz(g[0])+" to "+beltHz(g[1])+(fin(x.align_spread_hz)?", spread "+fmt(+x.align_spread_hz,1)+" Hz":"")+")";
+    out.push(`<span data-rating-align>${esc(s)}</span>`);
+    if(x.align_low_confidence===true)out.push(`<span class="warn" data-rating-align-unsure>less sure: ${x.align_reason==="conflicting"?"the pairs point different ways":x.align_reason==="one_pair"?"one pair only":"few pairs"}</span>`)}
+  if(x.name==="repeatability"&&(fin(x.peak_hz)||Array.isArray(x.peak_band_hz)||Array.isArray(x.peak_runs))){const b=Array.isArray(x.peak_band_hz)&&x.peak_band_hz.length===2&&fin(x.peak_band_hz[0])&&fin(x.peak_band_hz[1])?x.peak_band_hz:null,
+      r=Array.isArray(x.peak_runs)&&x.peak_runs.length===2&&x.peak_runs[0]!=null&&x.peak_runs[1]!=null?x.peak_runs:null;
+    const s=[x.peak_belt?"belt "+String(x.peak_belt):"",fin(x.peak_hz)?"at "+fmt(+x.peak_hz,0)+" Hz":"",b?"("+fmt(+b[0],0)+"–"+fmt(+b[1],0)+" Hz compared)":""].filter(Boolean).join(" ");
+    if(s)out.push(`<span data-rating-peak>${esc(s)}</span>`);
+    if(r)out.push(`<span data-rating-peak-runs>run ${esc(String(r[0]))} stronger, run ${esc(String(r[1]))} weaker</span>`);
+    if(x.peak_unsure===true)out.push(`<span class="warn" data-rating-peak-unsure>less sure: a change this large at one peak</span>`)}
+  return out.length?`<div class="small muted" style="white-space:normal;max-width:260px" data-rating-more>${out.join("<br>")}</div>`:""}
 /* 0.44.1 (interfaces-C 1): the row marked is the one the sentence names first (rating.lead; null when the sentence says the belts
    match). A result without lead: main, and only below 100 (at 100 nothing cost a point, so nothing is marked). */
 function beltLead(g){if(!g)return null;if("lead" in g)return typeof g.lead==="string"&&g.lead?g.lead:null;
@@ -1610,7 +1641,7 @@ function beltRatingHtml(r){const g=r.rating,terms=Array.isArray(g.terms)?g.terms
   /* the sentence is what a user needs; the workings (terms and arithmetic) are in one closed toggle */
   return (g.text?`<p style="white-space:normal;margin:4px 0" data-rating-text>${esc(String(g.text).replace("RUN=<id>","RUN="+(beSel.run||"<id>")))}</p>`:"")+
     (terms.length?`<details data-rating-how style="margin:4px 0 8px"><summary class="small">How this rating is worked out</summary>`+
-      tbl(["What is rated","Measured","Points","In words"],terms.map(x=>[`<span${lead&&x.name===lead?' class="warn" data-rating-main':""}>${esc(x.label||x.name||"")}</span>`,beltTermVal(x),
+      tbl(["What is rated","Measured","Points","In words"],terms.map(x=>[`<span${lead&&x.name===lead?' class="warn" data-rating-main':""}>${esc(x.label||x.name||"")}</span>`,beltTermVal(x)+beltTermMore(x),
       x.shown_only?'<span class="muted">shown, not scored</span>':(+x.effect<0?`<b>−${fmt(-x.effect,1)}</b>`:"0"),
       `<span class="small" style="white-space:normal;display:inline-block;max-width:460px;text-align:left">${esc(x.text||"")}</span>`])).replace("<table>",'<table data-rating-terms>')+
       (g.sum?`<div class="small muted" data-rating-sum>${esc(g.sum)}</div>`:"")+`</details>`:"")}
@@ -2562,7 +2593,7 @@ tab_vib:{t:"Vibrations",h:`<p>A map of how much the toolhead vibrates at each sp
 tab_history:{t:"History",h:`<p>Every run MotionCal has made, newest first, with its report and a zip of all its raw data. The zip is what to share when asking for help: it lets someone else see exactly what you see.</p>
 <p><b>Compare</b> two measurement runs to get one report with both side by side, for example before and after tightening a belt. Compare only runs made with the same settings.</p>
 <p><b>Delete</b> removes a run from the printer for good: its folder with the recordings and results, its report and its zip file. It asks first, naming the run. Comparison reports made with it stay. The run of a test that is still running cannot be deleted. One full “Everything” run takes up to about 100 MB.</p>`},
-status:{t:"Status",h:`<p>Whether Klipper is ready, whether the printer is homed, and what MotionCal is doing now, with its progress. A test needs the printer homed and idle.</p><p><b>Stop</b> ends a MotionCal test at the next safe point and keeps what was recorded. For anything urgent use the red emergency stop: it halts motors and heaters at once, and the printer then needs a firmware restart. It stays in view: at the top of the page on a wide screen, in the bottom right corner on a narrow one, and in every dialog.</p><p>The line about MotionCal's data says how much room its runs, reports and zip files take on the printer's storage, and how much is free. Below 300 MB free a test is refused before anything moves; delete old runs in History to make room.</p>`},
+status:{t:"Status",h:`<p>Whether Klipper is ready, whether the printer is homed, and what MotionCal is doing now, with its progress. A test needs the printer homed and idle.</p><p><b>Home the printer before anything moves</b> (a red block): MotionCal suspects that the printer lost its position, for example after a possible stall in the rail drag map, and says why. Klipper may still show the axes as homed. Until the printer has homed (G28) or Klipper restarts, MotionCal refuses every test that moves, and their buttons are greyed out with that reason; Home stays usable. Nothing else clears it.</p><p><b>Stop</b> ends a MotionCal test at the next safe point and keeps what was recorded. For anything urgent use the red emergency stop: it halts motors and heaters at once, and the printer then needs a firmware restart. It stays in view: at the top of the page on a wide screen, in the bottom right corner on a narrow one, and in every dialog.</p><p>The line about MotionCal's data says how much room its runs, reports and zip files take on the printer's storage, and how much is free. Below 300 MB free a test is refused before anything moves; delete old runs in History to make room.</p>`},
 motors:{t:"Phase correction status",h:`<p>For each motor: whether phase correction is on, and the table it uses.</p><ul>
 <li><b>On</b>: the correction is applied to every move.</li><li><b>Off</b>: switched off, or there is no table yet (run Phase: calibrate). <b>Off (kept off after restart)</b>: you pressed Off or Clear. Off and Clear last until you press On or calibrate again, also after a Klipper restart. Clear also moves the stored table aside (phase-&lt;motor&gt;.cleared.json in the phase folder).</li>
 <li><b>Held back</b>: on, but paused for a reason shown next to it. Most often <i>electrical angle unknown</i> after a restart: the drivers do not yet know where in its pattern each motor stands. The first homing settles that, and the correction starts by itself.</li></ul>
@@ -2634,6 +2665,7 @@ be_result:{t:"Reading a belt result",h:`<p><b>The rating</b> says in one number,
 <li><b>Peaks without a partner</b>: peaks that only one belt shows, as far as the other belt's curve really lacks them. A tall one costs as much as a pair moved far apart.</li>
 <li>The number of resonances and the run-to-run agreement are shown but cost nothing. With repeat runs, each belt's runs must match in shape and in level, or no rating is given. The largest change of a single peak between a belt's runs is shown as well. It is shown only; the rating needs the whole curves to agree (93 %) and the level to hold (under 1.5x).</li></ul>
 <p>A rating of 100 can still list small differences under <i>How this rating is worked out</i>; together they cost less than half a point. The points are shown to one decimal; the line under the table adds them up and rounds the total to the rating.</p>
+<p>Two rows say what their figure rests on (from MotionCal 0.45.0; older runs do not have it). The curve match, when the curves were moved onto each other before comparing: by how far, how many peak pairs showed it and how far apart their gaps were. It is marked <i>less sure</i> when only one pair showed it or the pairs point different ways. The run-to-run change at one peak: which belt and peak, the band that was compared, and which run was the stronger. A change of 1.5 times or more at one peak is marked <i>less sure</i>: the level read there is less certain. These notes change no points.</p>
 <p>Below 55 it reads <i>Check tension</i> when the tallest peaks themselves are apart, otherwise <i>Check the belts</i>. The rating is a rule of thumb: it compares the two belts' responses, and tension is only one thing that can make them differ. These limits are MotionCal's own choice.</p>`},
 be_cross:{t:"Cross-belt comparison",h:`<p>Each point is one frequency: belt A's response across, belt B's up. Belts that respond alike stay on the dashed line; inside the shaded zone is good. Points far off the line are frequencies where one belt answers much more strongly. The marked points are the peak pairs.</p>`},
 be_calc:{t:"Belt tension calculator",h:`<p>A belt span vibrates like a guitar string: its note depends on the tension, the free length and the belt's weight per metre. Pluck the middle of a span, read the note with a phone app (any spectrum or guitar-tuner app), and enter the frequency and the free length between the two contact points. The calculator gives the tension, or the note to aim for at a tension you choose.</p>
@@ -2729,7 +2761,7 @@ mst_hop:"How far Z is lifted before X and Y home, so that the nozzle clears what
 md_axis:"Which axis to map. <b>X and Y</b> does X first, then Y. An axis whose motors have no load reading is not offered; the table above says why.",
 md_speed:"The steady speed of the strokes, in mm/s. Empty: 100 mm/s, or the printer's max_velocity if that is lower (the field shows the default for this printer). The reading needs a turning motor: below about one motor turn per second it says little (a rule of thumb), and the dialog says so when a speed is that low. Faster is fine up to max_velocity, but each stroke is then over sooner and fewer readings stand behind each point. Use the same speed for runs you want to compare.",
 md_cut:"How much lower than usual the motors' run current is while the test measures. <b>The default depends on the drivers</b> (0.44.0): <b>no reduction</b> when a motor of the chosen axes is read in StealthChop on a TMC2209, TMC2226 or TMC2240, <b>25 % less</b> on the other drivers. The line under the fields says which applies and why. A reduction you choose here is remembered and used the next time instead.<br><br><b>Why lower it.</b> Rail friction is a fixed load. With less current it is a larger share of what the motor can do, so it should stand out more in the driver's load reading. This is a rule of thumb: whether it shows your rail better, a run at two settings tells you.<br><br><b>It depends on how the driver is read.</b> For drivers read in SpreadCycle (StallGuard2: TMC5160, TMC2160, TMC2130, and a TMC2240 in SpreadCycle), Trinamic's application note AN-002 says the losses in the motor's resistance, which disturb the reading, grow with the square of the current, while the torque only grows in proportion: that speaks for less current. For a TMC2209 or TMC2226, and a TMC2240 in StealthChop (StallGuard4), the same note says the reading gets steadier with <i>more</i> current. On those, a run with <b>no reduction</b> is worth comparing and may well be the better one.<br><br><b>The catch.</b> With too little current a tight spot can stall the motor, and the printer loses its position. If the reading stays at zero for several readings in a row the result says so and asks you to home again; choose a smaller reduction then. MotionCal sets nothing below 45 % of the configured run current or below 0.25 A.<br><br>The table above shows the current of each motor for your choice. It is put back when the test ends, also when the test fails or is stopped. Compare only runs made at the same current.",
-md_passes:"How often the toolhead goes there and back while measuring (1 to 8). Three passes show whether a feature comes back every time, and the verdict rests on that. With one pass there is nothing to compare, and the result is called a first look. One stroke there and back comes first as a warm-up and is not measured.",
+md_passes:"How often the toolhead goes there and back while measuring (1 to 8). Three passes show whether a feature comes back every time, and the verdict rests on that: only passes whose stroke there and stroke back were both read count. With one pass there is nothing to compare, and the result is called a first look. One stroke there and back comes first as a warm-up and is not measured.",
 px:"Where the toolhead stands during the test. Empty: the first probe point in [resonance_tester], or the centre of the bed. The toolhead needs room around it: about 20 mm each way in Sweep mode.",
 py:"See Test point X.",
 pz:"The test height. The toolhead is raised to it if it sits lower; it is never lowered. Higher keeps the nozzle clear of the bed.",
@@ -4081,25 +4113,29 @@ mech_drag:{t:"Rail drag map",h:`<p><b>What it is for.</b> It shows how hard the 
 <li><b>SGT</b>, on the same drivers, only when the reading sits at the bottom or the top of its scale (next paragraph).</li></ul>
 <p>Nothing is written to printer.cfg. A TMC2209 or TMC2226 that was switched to StealthChop has not tuned itself in that mode yet, so the test first lets it stand, makes a short slow move, lets it stand again, and only then starts the warm-up. A motor that runs in StealthChop anyway is given the same standstill and short move again at the end, once its usual current is back.</p>
 <p>On TMC2130, TMC5160, TMC2160 and a TMC2240 in SpreadCycle, where the zero of the reading lies depends on the driver's SGT setting (the one sensorless homing uses). If the reading sits at the bottom or the top of its scale during the warm-up, the test shifts SGT for the measurement so that there is something to read, says so in the result, and puts SGT back. Two runs with a different SGT cannot be compared.</p>
+<p>With these drivers (StallGuard2) the reading also falls as the speed rises. So when SGT has to be shifted, the test first runs a few slower strokes and raises SGT step by step on the way up to the test speed, so that the reading stays clear of zero; the result lists those speeds. Every stroke is checked for a stall, the slow ones too. Then comes the warm-up at the test speed with the SGT found. If the reading still sits at zero at the test speed with the highest SGT tried, the test stops: at that speed and motor current the reading is too low to show a stall. Run it again at a lower speed or with a smaller current reduction. Do not change driver_SGT in printer.cfg for this test: sensorless homing uses it too.</p>
+<p>The warm-up strokes are not part of the map, but what they read is kept with the run. When a test stopped, the report shows it under <i>What the warm-up strokes read</i>: per stroke the speed, the direction, each motor's usual reading, how many readings were at 0, and the SGT used.</p>
 <p><b>Speed and motor current.</b> The strokes run at 100 mm/s unless you give another speed (never above the printer's max_velocity). Unless you choose otherwise, the current stays as it is when a motor of the axes is read in StealthChop (TMC2209, TMC2226, and a TMC2240 in StealthChop), and the motors are measured at 25 % less current than they print with on the other drivers (TMC2130, TMC5160, TMC2160, and a TMC2240 in SpreadCycle). The line under the fields of the start dialog says which applies and why, and a reduction you choose there is remembered and used instead. The thought behind a reduction: rail friction is a fixed load, and with less current it is a larger share of what the motor can do, so it should stand out more in the reading. That is a rule of thumb, not a measured fact for your printer.</p>
 <p>What Trinamic's application note AN-002 says depends on how the driver is read. For drivers read in SpreadCycle (StallGuard2: TMC5160, TMC2160, TMC2130, and a TMC2240 in SpreadCycle) it says that the losses in the motor's resistance, which disturb the reading, grow with the square of the current while the torque only grows in proportion. That speaks for less current. For a TMC2209 or TMC2226, and a TMC2240 in StealthChop (StallGuard4), the same note says the reading gets steadier with <i>more</i> current. So on those drivers a run with “no reduction” is worth comparing, and it may well be the better one. The table in the start dialog shows how each motor is read.</p>
-<p>The catch with less current: a tight spot can stall the motor, and steps are lost. MotionCal therefore sets nothing below 45 % of the configured run current or below 0.25 A. It watches the readings while the toolhead moves, the warm-up included: when the reading stays at zero for several readings in a row, which is where the driver sees a stall, the test stops at once, moves nothing more and marks X and Y as not homed. Home the printer again then, and use a smaller reduction.</p>
+<p>The catch with less current: a tight spot can stall the motor, and steps are lost. MotionCal therefore sets nothing below 45 % of the configured run current or below 0.25 A. It checks the readings of every stroke, the warm-up included, as soon as that stroke ends. When the reading stayed at zero for several readings in a row, which is where the driver sees a stall, no next stroke starts and nothing more moves (no move back either), and X and Y are marked as not homed. The stroke that was under way when it happened is finished first: a stroke cannot be cut short. Home the printer again then, and use a smaller reduction.</p>
 <p><b>How to read the result.</b> One line per direction.</p>
-<ul><li><b>Even</b>: no part of the travel stands out by the usual limit of 8 %.</li>
-<li><b>Nothing found</b>: nothing stood out, but the limit of this run was above the usual 8 % (the passes scattered, or only one pass was made), so smaller changes could not be seen. The sentence gives the limit. Run it again with more passes, at a steadier speed, or once the printer is warm.</li>
-<li><b>Tight spot</b>: a rise at the same place in every pass and in both directions. The place is marked in the chart. When one direction shows it much less (but at least half the limit), it still counts as a tight spot, and the sentence names the weaker direction.</li>
+<ul><li><b>Even</b>: no part of the travel stands out by the limit of this run (see <i>How sure it is</i>).</li>
+<li><b>Nothing found</b>: nothing stood out, but the limit of this run was above 8 % (the passes scattered, or fewer than 3 passes were made), so smaller changes could not be seen. The sentence gives the limit. Run it again with more passes, at a steadier speed, or once the printer is warm.</li>
+<li><b>Tight spot</b>, marked <b>small</b> or <b>clear</b>: a rise at the same place in every pass and in both directions. The place is marked in the chart. When one direction shows it much less (but at least half the limit), it still counts as a tight spot, and the sentence names the weaker direction.</li>
 <li><b>Narrow tight spot</b> (counted as a tight spot): a place narrower than one point of the chart where the hardest reading of each stroke stands out, in most strokes. The line shows it smaller or not at all, so it is marked in the chart. A dent, a flat spot or dirt on the rail looks like this.</li>
 <li><b>Higher one way</b>: a rise at one place in one direction only. Something pushes one way there.</li>
 <li><b>Rises toward one end</b>: the effort grows steadily along the travel.</li>
+<li><b>Repeats</b>: the load rises and falls again at equal distances (25 to 80 mm apart, at least 3 places), in place of so many tight spots. When the distance is one turn of the motor pulley the result says so: something that turns once in that distance, a pulley or an idler that runs a little out of round, fits that better than the rail.</li>
 <li><b>Directions differ</b>: one direction is harder over the whole travel.</li>
 <li><b>No verdict</b>: the passes did not agree with each other, so nothing is claimed.</li>
-<li><b>Not confirmed</b>: what one or two passes showed (named in the sentence); with fewer than 3 passes nothing can be confirmed, and the single motors' lines are drawn but not judged. Run 3 passes or more.</li>
-<li><b>Possible stall</b>: the reading stayed at zero for several readings in a row. The motor may have lost steps there. The test stopped at once and moved nothing more (no next pass, no next axis, no move back to the middle), and X and Y are marked as not homed: home again before you move or print.</li></ul>
-<p>A finding that shows on one motor's own line only is named with that motor (“stepper_x only”): look at that motor's belt path first.</p>
-<p>“Scatter” is how much the same place differed from one pass to the next.</p>
-<p><b>How sure it is.</b> The reading was made to detect a stall, not to weigh friction. A clearly tight spot shows; a rail that is only a little dry may not. A finding must stand out by 8 % or by four times the scatter, whichever is more, and more than 10 % scatter gives no verdict. The scatter is worked out after each stroke's own level is taken off, so a reading that drifts as the motors warm up does not raise the limit. When the limit is above 8 %, a run that finds nothing says “Nothing found” with its limit, not “Even”. These limits are MotionCal's own rules of thumb. Each point of the line is the median of a few readings over about 10 mm (the line under the chart says how many and how far apart), so anything narrower shows only as a narrow tight spot. The reading also changes with speed, motor current and temperature. So compare only runs made at the same speed and the same current, and do not compare the height of X with Y, or one printer with another.</p>
+<li><b>Not confirmed</b>: what one or two passes showed (named in the sentence); with fewer than 3 passes nothing can be confirmed, and the single motors' lines are drawn but not judged. Run 3 passes or more. A place is also not confirmed when fewer than 3 passes read it in both directions, or when the other direction has no reading there (that is never taken as “both directions”).</li>
+<li><b>Possible stall</b>: the reading stayed at zero for several readings in a row. The motor may have lost steps there. That stroke was finished, and then the test moved nothing more (no next stroke, no next axis, no move back to the middle), and X and Y are marked as not homed: home again before you move or print.</li></ul>
+<p>A finding that shows on one motor's own line only is named with that motor (“stepper_x only”); one that the average shows but one motor carries is named “on stepper_x”, with that motor's own size and the average's beside it. Look at that motor's belt path first.</p>
+<p>“Scatter” is how much the same place differed from one pass to the next. A <b>pass</b> is one stroke there and back; only passes whose two strokes were both read on every motor count (“2 of 3 passes usable” when fewer did). Each finding also says in how many single strokes it reached the limit on its own (“seen in 5 of 6 strokes”), so a place that one stroke shows strongly and the others not at all is not mistaken for one that comes back every time.</p>
+<p><b>The difference between the motors</b> (CoreXY and other axes with two motors). Besides their average, MotionCal looks at the difference between the two motors' lines, place by place, in each direction and pass. Where one motor works harder one way and the other motor harder the other way, at the same place in every pass, the result says so in a line set apart, and the chart draws the difference as a thin violet line (“difference between the motors”; up means the first motor named works harder). Their average does not change there, so this is information on how the two share the load, not a fault and not a verdict. It names the motors and the place, not a cause. It has its own scatter and limit, needs 3 passes to be judged, and is not worked out when one of the two motors has no reading.</p>
+<p><b>How sure it is.</b> The reading was made to detect a stall, not to weigh friction. A clearly tight spot shows; a rail that is only a little dry may not. From 3 passes on, the limit of a run is four times the scatter between its passes, and never under 3 % (with 2 passes at least 8 %, with one 12 %); more than 10 % scatter gives no verdict. A place that stands out by less than 8 % is called <b>small</b>, from 8 % on <b>clear</b>. Small is worth a look, not a fault found: run the test again to see whether it comes back. The scatter is worked out after each stroke's own level is taken off, so a reading that drifts as the motors warm up does not raise the limit. When the limit is above 8 %, a run that finds nothing says “Nothing found” with its limit, not “Even”. These limits are MotionCal's own rules of thumb. Each point of the line is the median of a few readings over about 10 mm (the line under the chart says how many and how far apart), so anything narrower shows only as a narrow tight spot. The reading also changes with speed, motor current and temperature. So compare only runs made at the same speed and the same current, and do not compare the height of X with Y, or one printer with another.</p>
 <p><b>What to do next.</b> Switch the motors off (M84) and move the toolhead through the place by hand: a real tight spot can usually be felt. Then look there: rail alignment (two rails that are not parallel bind toward one end), lubrication, a belt that rubs a pulley flange or a printed part, the cable chain or the filament tube pulling, debris on the rail or in the belt path. After a change, run the test again the same way and compare the two charts.</p>
-<p><b>Safety.</b> The toolhead travels from one end of each axis to the other. Home first, clear the bed, stay at the printer. “Stop after this pass” on the Status card ends the test at the end of a stroke. After a possible stall, a stroke whose readings could not be checked, or a driver value that could not be put back, MotionCal moves nothing more and says what is left to do. From the console: <code>MOTIONCAL_TEST_DRAG AXIS=XY SPEED=100 PASSES=3 CONFIRM=1</code>; add <code>CURRENT_CUT=25</code> (or another percentage, 0 for none) to choose the reduction yourself instead of the default for the drivers.</p>`},
+<p><b>Safety.</b> The toolhead travels from one end of each axis to the other. Home first, clear the bed, stay at the printer. “Stop after this pass” on the Status card ends the test at the end of a stroke. After a possible stall, a stroke whose readings could not be checked, a wait for the moves that failed, a move back that failed, or a driver value that could not be put back, MotionCal moves nothing more, runs no further axis and says what is left to do. Where the position may be lost, every MotionCal test that moves is refused until the printer has homed (G28), also on a Klipper that cannot mark the axes as not homed; the Status card says so. From the console: <code>MOTIONCAL_TEST_DRAG AXIS=XY SPEED=100 PASSES=3 CONFIRM=1</code>; add <code>CURRENT_CUT=25</code> (or another percentage, 0 for none) to choose the reduction yourself instead of the default for the drivers.</p>`},
 /* ---- help: rail drag map (end) ---- */
 /* ---- help: lost-steps check (begin) ---- */
 mech_steps:{t:"Lost-steps check",h:`<p><b>What it is for.</b> A print has a shifted layer, and you want to know whether the printer lost its position. This check answers that with a number.</p>
@@ -4158,7 +4194,7 @@ FH.md_about=HELP.mech_drag.h;FH.mst_about=HELP.mech_steps.h;
 let dragShow=null,dragWait=null;
 /* a drag map started from this tab: its report opens when it is there, unless the user has gone to another tab meanwhile */
 setInterval(()=>{if(dragWait&&tab!=="mech")dragWait=null},1000);
-const DRAG_PILL={stall:["bad","Possible stall"],even:["ok","Even"],tight_spot:["warn","Tight spot"],rises:["warn","Rises toward one end"],one_way:["warn","Higher one way"],directions_differ:["warn","Directions differ"],no_verdict:["","No verdict"],nothing_found:["","Nothing found"],unconfirmed:["warn","Not confirmed"],none:["","No map"]};
+const DRAG_PILL={stall:["bad","Possible stall"],even:["ok","Even"],tight_spot:["warn","Tight spot"],rises:["warn","Rises toward one end"],one_way:["warn","Higher one way"],directions_differ:["warn","Directions differ"],no_verdict:["","No verdict"],nothing_found:["","Nothing found"],unconfirmed:["warn","Not confirmed"],periodic:["warn","Repeats"],none:["","No map"]};
 const DRAG_DRV={tmc2209:"TMC2209/2226",tmc2130:"TMC2130",tmc5160:"TMC5160/2160",tmc2240:"TMC2240",tmc2208:"TMC2208/2224/2225",tmc2660:"TMC2660",tmc5262:"TMC5262"};
 /* 0.44.1 (R4-9): where each stroke runs (mech_info drag.axes[a].lo/hi), and when it is shorter than the travel allows
    (shortened: so that a motor that stalls for a whole stroke on a CoreXY cannot push the toolhead off its other axis) */
@@ -4258,26 +4294,49 @@ async function dragRuns(){const out=[];let seen=0;
         skipped:m.skipped&&typeof m.skipped==="object"?m.skipped:{},notes:Array.isArray(m.notes)?m.notes:[],restored:m.restored,
         current_cut:m.current_cut,passes_asked:m.passes,speed_asked:m.speed_asked}})}catch(e){}}
   return out}
-function dragPill(a){const p=DRAG_PILL[a.verdict]||DRAG_PILL.none;return `<span class="pill ${p[0]}" data-drag-verdict="${esc(a.verdict||"none")}">${p[1]}</span>`}
-function dragAxisEl(ax,a){const A=ax.toUpperCase(),box=el("div","mech-drag-axis");box.dataset.dragAxis=ax;
-  box.innerHTML=`<h3>${A} axis ${dragPill(a)}</h3>`+(a.text||[]).map(t=>`<p class="mech-drag-text">${esc(t)}</p>`).join("");
+/* 0.45.0 (interfaces-B 1, 2): the spot a verdict names first (the largest rise among the tight and narrow spots, or the one-way
+   spot), its size in words (size: "small" under 8 %, "clear" from 8 %; older results have none) and in how many strokes it
+   reached the limit on its own (strokes: [k, m]) */
+function dragLead(a){const f=(a&&a.findings)||[];
+  if(a&&a.verdict==="one_way")return f.find(x=>x.kind==="one_way")||null;
+  if(a&&a.verdict==="tight_spot")return f.filter(x=>x.kind==="tight"||x.kind==="narrow").sort((p,q)=>(+q.rise||0)-(+p.rise||0))[0]||null;
+  return null}
+const dragSize=f=>f&&(f.size==="small"||f.size==="clear")?f.size:"";
+const dragStrokes=f=>f&&Array.isArray(f.strokes)&&f.strokes.length===2&&isFinite(+f.strokes[0])&&isFinite(+f.strokes[1])&&+f.strokes[1]>0?`${fmt(+f.strokes[0],0)} of ${fmt(+f.strokes[1],0)} strokes`:"";
+function dragPill(a){const p=DRAG_PILL[a.verdict]||DRAG_PILL.none,sz=dragSize(dragLead(a));
+  return `<span class="pill ${p[0]}" data-drag-verdict="${esc(a.verdict||"none")}"${sz?` data-drag-size="${sz}"`:""}>${p[1]}${sz?" ("+sz+")":""}</span>`}
+function dragAxisEl(ax,a,d){const A=ax.toUpperCase(),box=el("div","mech-drag-axis");box.dataset.dragAxis=ax;
+  /* 0.45.0 (interfaces-B 4): the difference between the two motors of the axis, information only: its sentence (also the last
+     line of the axis text) is set apart from the verdict's */
+  const df=a.differential&&typeof a.differential==="object"?a.differential:null,dfText=df&&typeof df.text==="string"?df.text:"";
+  const dfLine=df&&(df.status==="ok"||df.status==="not_judged")&&df.line&&Array.isArray(df.line.fwd)&&Array.isArray(df.line.back)?df.line:null;
+  const dfMs=df&&Array.isArray(df.motors)&&df.motors.length===2?df.motors.map(String):null;
+  box.innerHTML=`<h3>${A} axis ${dragPill(a)}</h3>`+(a.text||[]).map(t=>dfText&&t===dfText?`<p class="mech-drag-text mech-drag-diff" data-drag-diff>${esc(t)}</p>`:`<p class="mech-drag-text">${esc(t)}</p>`).join("");
   const has=a.status!=="no_data"&&a.bins&&a.bins.length&&a.load&&a.load.fwd;
-  if(has){const vl=[];(a.findings||[]).forEach(f=>{const who=(typeof f.motor==="string"&&f.motor?` (${f.motor})`:"")+(f.confirmed===false?", not confirmed":"");
-      if(f.kind==="tight"&&f.wide){vl.push([f.from,"higher from here"+who]);vl.push([f.to,"to here"])}else if(f.kind==="tight")vl.push([f.at,"tight spot"+who]);
-      else if(f.kind==="narrow")vl.push([f.at,"narrow tight spot"+who]);else if(f.kind==="one_way")vl.push([f.at,"one way only"+who]);else if(f.kind==="stall"&&!f.wide&&f.at!=null)vl.push([f.at,f.low?"reading near zero":"reading at zero"])});
+  const dfName=(dir)=>`${df&&df.label?df.label:"difference between the motors"}${df&&df.status==="not_judged"?", not judged":""}, toward ${dir}${A}`;
+  if(has){const vl=[];(a.findings||[]).forEach(f=>{const who=(typeof f.motor==="string"&&f.motor?` (${f.motor})`:typeof f.mainly==="string"&&f.mainly?` (on ${f.mainly})`:"")+(f.confirmed===false?", not confirmed":""),sz=dragSize(f),s=sz?sz+" ":"";
+      if(f.kind==="tight"&&f.wide){vl.push([f.from,(sz==="small"?"slightly ":sz==="clear"?"clearly ":"")+"higher from here"+who]);vl.push([f.to,"to here"])}else if(f.kind==="tight")vl.push([f.at,s+"tight spot"+who]);
+      else if(f.kind==="narrow")vl.push([f.at,s+"narrow tight spot"+who]);else if(f.kind==="one_way")vl.push([f.at,(sz?sz+", ":"")+"one way only"+who]);
+      /* 0.45.0 (interfaces-B 9): equally spaced places, one mark each, the first named */
+      else if(f.kind==="periodic"&&Array.isArray(f.at))f.at.filter(v=>isFinite(+v)).forEach((v,i)=>vl.push([+v,i?"":`every ${fmt(+f.period,0)} mm`+(f.confirmed===false?", not confirmed":"")]));else if(f.kind==="stall"&&!f.wide&&f.at!=null)vl.push([f.at,f.low?"reading near zero":"reading at zero"])});
     const ser=[{name:"moving toward +"+A,x:a.bins,y:a.load.fwd,color:"--s1",nomark:true},{name:"moving toward -"+A,x:a.bins,y:a.load.back,color:"--s2",nomark:true}];
     /* 0.44.1 (RDM-02): each motor's own line, thin (its own % above its own usual reading), when two or more motors turn: on a
        CoreXY a spot in one belt path shows on one motor and is halved in the average */
     {const own=Object.keys(a.motors||{}).sort().filter(n=>{const m=a.motors[n];return m&&m.ok&&m.load&&Array.isArray(m.load.fwd)&&Array.isArray(m.load.back)});
       if(own.length>1)own.forEach((n,i)=>{const m=a.motors[n],col=["--s3","--s4","--s5","--s0"][i%4];
         ser.push({name:n+" toward +"+A,x:a.bins,y:m.load.fwd,color:col,thin:true,nomark:true});ser.push({name:n+" toward -"+A,x:a.bins,y:m.load.back,color:col,thin:true,dash:true,nomark:true})})}
+    /* 0.45.0 (interfaces-B 4; since B's R2-2 the line is first − second itself): the difference between the motors, thin, one trace per direction: on the main
+       chart only when it repeats (or with fewer than 3 passes, drawn but not judged); always under "Each motor" */
+    if(dfLine&&(df.repeatable===true||df.status==="not_judged")){ser.push({name:dfName("+"),x:a.bins,y:dfLine.fwd,color:"--s5",thin:true,nomark:true});ser.push({name:dfName("−"),x:a.bins,y:dfLine.back,color:"--s5",thin:true,dash:true,nomark:true})}
     /* the limit as a line: it shows how far a rise is from counting, and keeps the scale from blowing up plain noise */
     if(a.threshold!=null)ser.push({name:"limit for a finding"+(dragLimit(a)!=null?" ("+dragLimit(a)+" %)":""),x:[a.bins[0],a.bins[a.bins.length-1]],y:[a.threshold,a.threshold],color:"--ink2",dash:true,nomark:true});
     box.appendChild(lineChart(ser,
       {xlabel:A+" position (mm)",ylabel:"load (% above the usual reading)",yunit:"%",fit:true,height:240,vlines:vl,xmin:a.range&&a.range[0]!=null?a.range[0]:undefined,xmax:a.range&&a.range[1]!=null?a.range[1]:undefined}));
-    box.insertAdjacentHTML("beforeend",`<p class="small muted mech-drag-how">Up means the motors work harder. 0 % is the usual reading on this axis. ${a.speed!=null?fmt(a.speed,0)+" mm/s, ":""}${esc(a.passes||0)} ${a.passes===1?"pass":"passes"}${dragCurText(a)?", "+esc(dragCurText(a)):""}${a.scatter!=null?`, scatter between passes ${fmt(a.scatter,1)} %`:""}${dragLimit(a)!=null?`, limit for a finding ${dragLimit(a)} % (a rule of thumb)`:""}.${Object.keys(a.motors||{}).filter(n=>a.motors[n]&&a.motors[n].ok&&a.motors[n].load).length>1?" The thin lines are each motor on its own (dashed: toward −"+A+")"+(a.motor_lines_judged===false?"; they are drawn but not judged (that needs 3 passes or more).":"."):""}</p>`);
+    box.insertAdjacentHTML("beforeend",`<p class="small muted mech-drag-how">Up means the motors work harder. 0 % is the usual reading on this axis. ${a.speed!=null?fmt(a.speed,0)+" mm/s, ":""}${dragPassText(a)}${dragCurText(a)?", "+esc(dragCurText(a)):""}${a.scatter!=null?`, scatter between passes ${fmt(a.scatter,1)} %`:""}${dragLimit(a)!=null?`, limit for a finding ${dragLimit(a)} % (${dragLimitRule(d,a)}a rule of thumb)`:""}.${Object.keys(a.motors||{}).filter(n=>a.motors[n]&&a.motors[n].ok&&a.motors[n].load).length>1?" The thin lines are each motor on its own (dashed: toward −"+A+")"+(a.motor_lines_judged===false?"; they are drawn but not judged (that needs 3 passes or more).":"."):""}${dfLine&&(df.repeatable===true||df.status==="not_judged")?` The thin violet line is the difference between the motors${dfMs?", "+esc(dfMs[0])+" − "+esc(dfMs[1])+": up means "+esc(dfMs[0])+" works harder":""}${df.status==="not_judged"?"; it is drawn but not judged (that needs 3 passes or more)":""}.`:""}</p>`);
     /* 0.44.1: how fine the map is (resolution.caption, worked out by the analysis from the readings) */
     if(a.resolution&&typeof a.resolution.caption==="string"&&a.resolution.caption)box.insertAdjacentHTML("beforeend",`<p class="small muted mech-drag-res" data-drag-res>${esc(a.resolution.caption)}</p>`)}
+  /* 0.45.0 (interfaces-B 5): the slower strokes of the SGT search (StallGuard2 drivers), also on an axis that stopped in them */
+  if(Array.isArray(a.search_speeds)&&a.search_speeds.length)box.insertAdjacentHTML("beforeend",`<p class="small muted" data-drag-search style="white-space:normal">Before the warm-up at the test speed, SGT was set on slower strokes first (${esc(a.search_speeds.filter(v=>isFinite(+v)).map(v=>fmt(+v,0)).join(", "))} mm/s), each of them checked for a stall.</p>`);
   /* 0.44.1: an axis whose run ended in a fault (a driver value not put back, ...) gets no "Nothing to do": the red line at the top
      of the report says what is left to do */
   const quiet=a.fault&&typeof a.fault==="object"&&(a.verdict==="even"||a.verdict==="nothing_found");
@@ -4289,9 +4348,36 @@ function dragAxisEl(ax,a){const A=ax.toUpperCase(),box=el("div","mech-drag-axis"
         return [esc(n),esc(DRAG_DRV[m.driver]||m.driver||"–"),esc(m.reading||"–"),c?(c.cut&&c.test!==c.run?`${fmt(c.run,2)} A, ${fmt(c.test,2)} A for the measurement`:`${fmt(c.run,2)} A`):"–",m.median_raw!=null?fmt(m.median_raw,0):"–",m.min_raw!=null?fmt(m.min_raw,0)+" to "+fmt(m.max_raw,0):"–",m.samples!=null?fmt(m.samples,0):"–",esc([m.ok?"":m.why,m.switch,m.sgt!=null?(m.sgt_was!=null&&m.sgt!==m.sgt_was?`SGT ${m.sgt} while it measured (the printer's own: ${m.sgt_was})`:`SGT ${m.sgt}`):"",m.failed?m.failed+" readings failed":""].filter(Boolean).join("; "))]}))+
       `<p class="small muted" style="white-space:normal">The driver's number goes down when the motor works harder. The chart turns it around: load = (usual reading − reading) ÷ usual reading, in percent, for each motor; the lines above are the average of the motors that turn.</p>`;
     const ser=[];ms.forEach((n,i)=>{const m=a.motors[n];if(!m.ok||!m.load)return;ser.push({name:n+", toward +"+A,x:a.bins,y:m.load.fwd,color:["--s1","--s2","--s3","--s4"][i%4],nomark:true});ser.push({name:n+", toward -"+A,x:a.bins,y:m.load.back,color:["--s1","--s2","--s3","--s4"][i%4],dash:true,nomark:true})});
+    if(dfLine&&a.bins){ser.push({name:dfName("+"),x:a.bins,y:dfLine.fwd,color:"--s5",thin:true,nomark:true});ser.push({name:dfName("−"),x:a.bins,y:dfLine.back,color:"--s5",thin:true,dash:true,nomark:true})}
     if(ser.length>2)det.appendChild(lineChart(ser,{xlabel:A+" position (mm)",ylabel:"load per motor (%)",yunit:"%",fit:true,height:220}));
+    if(df&&df.status&&df.status!=="ok"&&df.why)det.insertAdjacentHTML("beforeend",`<p class="small muted" data-drag-diff-why style="white-space:normal">Difference between the motors: ${df.status==="not_judged"?"drawn, not judged":"not worked out"}: ${esc(df.why)}.</p>`);
+    else if(df&&df.status==="ok"&&df.repeatable===false&&dfLine)det.insertAdjacentHTML("beforeend",`<p class="small muted" data-drag-diff-none style="white-space:normal">The difference between the motors (violet) shows no place that repeats in every pass.</p>`);
     box.appendChild(det)}
+  /* 0.45.0 (interfaces-B 5): what the warm-up strokes read, for an axis that stopped or has no map (warmup_strokes; older results
+     have none): one line per stroke and the driver's own numbers along it */
+  const ws=Array.isArray(a.warmup_strokes)?a.warmup_strokes.filter(w=>w&&typeof w==="object"&&w.motors&&typeof w.motors==="object"):[];
+  if(ws.length&&(a.fault||a.status==="no_data"||a.verdict==="stall"||a.verdict==="none"||!has))box.appendChild(dragWarmEl(ax,ws));
   return box}
+/* the passes of a result: "3 passes", or "2 of 3 passes usable" when fewer were usable on every motor (pass_counts, 0.45.0) */
+function dragPassText(a){const pc=a&&a.pass_counts&&typeof a.pass_counts==="object"?a.pass_counts:null,n=+a.passes||0;
+  if(pc&&isFinite(+pc.requested)&&isFinite(+pc.usable)&&+pc.usable<+pc.requested)return `${fmt(+pc.usable,0)} of ${fmt(+pc.requested,0)} passes usable`+(isFinite(+pc.completed)&&+pc.completed!==+pc.usable?` (${fmt(+pc.completed,0)} completed)`:"");
+  return `${esc(n)} ${n===1?"pass":"passes"}`}
+/* the rule behind the limit (limits.floor, 0.45.0): "4 × the scatter, never under 3 %, " */
+function dragLimitRule(d,a){const f=d&&d.limits&&d.limits.floor,n=+(a&&a.passes)||0;if(f==null||!isFinite(+f))return "";
+  return n>=3?`4 × the scatter, never under ${fmt(+f,0)} %, `:n===2?"at least 8 % with 2 passes, ":n===1?"12 % with one pass, ":""}
+function dragWarmEl(ax,ws){const A=ax.toUpperCase(),det=el("details","mech-drag-warm");det.dataset.dragWarm=ax;det.open=true;
+  const dirW=d=>d==="fwd"?"toward +"+A:d==="back"?"toward −"+A:"";
+  const lines=ws.map(w=>{const ms=Object.keys(w.motors).sort().map(n=>{const m=w.motors[n]||{},sg=w.sgt&&w.sgt[n]!=null?`, SGT ${esc(w.sgt[n])}`:"";
+      if(!isFinite(+m.readings)||!+m.readings)return `${esc(n)}: no reading${m.failed?` (${fmt(+m.failed,0)} failed)`:""}${sg}`;
+      return `${esc(n)} median ${fmt(+m.median,0)} (${fmt(+m.lowest,0)} to ${fmt(+m.highest,0)}), ${fmt(+m.zeros||0,0)} of ${fmt(+m.readings,0)} at 0${m.failed?`, ${fmt(+m.failed,0)} failed`:""}${sg}`});
+    const lab=w.label?String(w.label):"warm-up"+(w.speed!=null&&isFinite(+w.speed)?` at ${fmt(+w.speed,0)} mm/s`:"");
+    return `<li>${esc(lab)}${dirW(w.dir)?", "+dirW(w.dir):""}: ${ms.join("; ")}</li>`});
+  det.innerHTML=`<summary>What the warm-up strokes read</summary><ul class="small" data-drag-warm-lines style="white-space:normal">${lines.join("")}</ul>`;
+  const ser=[];ws.forEach((w,i)=>Object.keys(w.motors).sort().forEach((n,j)=>{const tr=Array.isArray(w.motors[n].trace)?w.motors[n].trace.filter(p=>Array.isArray(p)&&isFinite(+p[0])&&isFinite(+p[1])):[];
+    if(tr.length>1)ser.push({name:`${n}, ${w.label||"warm-up"}${dirW(w.dir)?", "+dirW(w.dir):""}`,x:tr.map(p=>+p[0]),y:tr.map(p=>+p[1]),color:["--s1","--s2","--s3","--s4"][j%4],dash:w.dir==="back",nomark:true})}));
+  if(ser.length)det.appendChild(lineChart(ser,{xlabel:A+" position (mm)",ylabel:"driver's reading (lower = harder)",fit:true,height:200}));
+  det.insertAdjacentHTML("beforeend",`<p class="small muted" style="white-space:normal">The warm-up is not part of the map. These are the driver's own numbers: they go down when the motor works harder, and a reading that stays at 0 is where the driver sees a stall, or where the reading is too low at this speed and current to tell.</p>`);
+  return det}
 /* the motor current of a result in words: "motor current 25 % lower (stepper_x 0.80 → 0.60 A, …)"; "" for a result that does not say */
 function dragCurText(a){if(!a||a.current_cut==null)return "";const ms=Object.keys(a.motors||{}).sort().filter(n=>a.motors[n].current);
   if(!+a.current_cut)return "motor current as usual"+(ms.length?" ("+ms.map(n=>`${n} ${fmt(a.motors[n].current.run,2)} A`).join(", ")+")":"");
@@ -4300,29 +4386,37 @@ function dragCutCell(d){return d.current_cut==null?"–":+d.current_cut?fmt(d.cu
 function dragLine(d,ax){const a=d.axes&&d.axes[ax];return a?esc(a.headline||"no map"):(d.skipped&&d.skipped[ax]?`<span class="muted">not measured</span>`:"–")}
 /* one axis of a result in a few words, for the report tile */
 /* the limit for a finding as every text of the result rounds it (limit_pct, 0.44.1 R3-10); older runs: threshold rounded */
-function dragLimit(a){return a&&a.limit_pct!=null&&isFinite(+a.limit_pct)?Math.round(+a.limit_pct):a&&a.threshold!=null&&isFinite(+a.threshold)?Math.round(+a.threshold):null}
+/* 0.45.0 (interfaces-B 9): limit_pct has one decimal under 10 % (3.4), as every text of the result prints it */
+function dragLimit(a){const v=a&&a.limit_pct!=null&&isFinite(+a.limit_pct)?+a.limit_pct:a&&a.threshold!=null&&isFinite(+a.threshold)?Math.round(+a.threshold):null;
+  /* (a result of 0.45.0 or later, which has pass_counts, prints "3.0 %"; an older one whole numbers) */
+  return v==null?null:v<10&&(a.pass_counts!=null||Math.round(v)!==v)?fmt(v,1):fmt(v,0)}
 function dragShort(d,ax){const a=d.axes&&d.axes[ax];if(!a)return d.skipped&&d.skipped[ax]?"not measured":"";
   const f=a.findings||[],mm=v=>fmt(v,0)+" mm",o=f.find(x=>x.kind==="one_way"),r=f.find(x=>x.kind==="rises");
   const st=f.find(x=>x.kind==="stall");if(a.verdict==="stall"&&st)return st.wide?"possible stall, home again":`possible stall at about ${mm(st.at)}, home again`;
   /* 0.44.1: what fewer than 3 passes showed (verdict_seen), not confirmed */
   if(a.verdict==="unconfirmed"){const inner=a.verdict_seen&&a.verdict_seen!=="unconfirmed"?dragShort({axes:{[ax]:Object.assign({},a,{verdict:a.verdict_seen})}},ax):"";
-    const n=+a.passes===1?"1 pass":(a.passes?a.passes+" passes":"fewer than 3 passes");return `seen in ${n}, not confirmed`+(inner&&inner!=="no map"?": "+inner:"")}
+    /* 0.45.0: with 3 passes or more a spot is unconfirmed where too few passes read both directions there */
+    const n=+a.passes===1?"1 pass":(a.passes?a.passes+" passes":"fewer than 3 passes");return (+a.passes>=3?"seen":`seen in ${n}`)+", not confirmed"+(inner&&inner!=="no map"?": "+inner:"")}
   if(a.verdict==="even")return "even";
   /* 0.44.1: nothing found, but the limit of this run was above the usual 8 % (low_sensitivity) */
   if(a.verdict==="nothing_found")return dragLimit(a)!=null?`nothing ${a.confirmed===false?"seen":"found"} above ${dragLimit(a)} %${a.confirmed===false?", not confirmed":""}`:"nothing found";
-  const only=x=>typeof x.motor==="string"&&x.motor?` (${x.motor} only)`:"";
+  const only=x=>typeof x.motor==="string"&&x.motor?` (${x.motor} only)`:typeof x.mainly==="string"&&x.mainly?` on ${x.mainly}`:"";
   /* a narrow tight spot (0.44.1, RDM-01) counts with the tight spots; the largest rise first */
   const tn=f.filter(x=>x.kind==="tight"||x.kind==="narrow").sort((p,q)=>(+q.rise||0)-(+p.rise||0));
-  if(a.verdict==="tight_spot"&&tn.length){const z=tn[0];return (z.kind==="narrow"?`a narrow tight spot at about ${mm(z.at)}`:z.wide?`higher from ${fmt(z.from,0)} to ${mm(z.to)}`:`a tight spot at about ${mm(z.at)}`)+only(z)+(tn.length>1?` and ${tn.length-1} more`:"")}
+  const sk=x=>{const s=dragStrokes(x);return s?", "+s:""};
+  if(a.verdict==="tight_spot"&&tn.length){const z=tn[0],sz=dragSize(z),s=sz?sz+" ":"";return (z.kind==="narrow"?`a ${s}narrow tight spot at about ${mm(z.at)}`:z.wide?`${sz==="small"?"slightly ":sz==="clear"?"clearly ":""}higher from ${fmt(z.from,0)} to ${mm(z.to)}`:`a ${s}tight spot at about ${mm(z.at)}`)+only(z)+sk(z)+(tn.length>1?` and ${tn.length-1} more`:"")}
   if(a.verdict==="rises"&&r)return `rises toward the ${r.toward==="max"?"high":"low"} end`;
-  if(a.verdict==="one_way"&&o)return `higher one way at about ${mm(o.at)}`+only(o);
+  if(a.verdict==="one_way"&&o)return `${dragSize(o)==="small"?"slightly ":""}higher one way at about ${mm(o.at)}`+only(o)+sk(o);
   if(a.verdict==="directions_differ")return "the two directions differ";
+  {const pf=f.find(x=>x.kind==="periodic");if(a.verdict==="periodic"&&pf)return `repeats every ${fmt(+pf.period,0)} mm`+(pf.pulley_turn?" (one pulley turn)":"")}
   if(a.verdict==="no_verdict")return "no verdict";
   return "no map"}
 const dragCap=t=>t.charAt(0).toUpperCase()+t.slice(1);
 function dragSub(d){const fl=dragFault(d),anyStall=Object.values(d.axes||{}).some(a=>a&&a.verdict==="stall");
   const pre=!fl?"":fl.kind==="restore"?"A driver value was not put back: restart Klipper · ":fl.kind==="stall"?(anyStall?"":"Stopped: possible stall, home (G28) first · "):
-    fl.kind==="unchecked"?"Stopped: a stroke could not be checked, home (G28) first · ":fl.kind==="shutdown"?"Klipper shut down during the test · ":"Stopped · ";
+    fl.kind==="unchecked"?"Stopped: a stroke could not be checked, home (G28) first · ":fl.kind==="shutdown"?"Klipper shut down during the test · ":
+    fl.kind==="wait"?"Stopped: waiting for the moves failed, home (G28) first · ":fl.kind==="return"?(fl.lost===false?"The move back after the test failed · ":"The move back after the test failed, home (G28) first · "):
+    fl.kind==="nudge"?"Stopped: the short tuning move failed · ":"Stopped · ";
   return [pre.replace(/ · $/,"")].concat(["x","y"].map(ax=>{const t=dragShort(d,ax);return t?ax.toUpperCase()+": "+t:""})).filter(Boolean).join(" · ")}
 /* 0.44.1 (RDM-07): what stopped a drag map (experimental.drag.fault, or an axis's own fault), in one line for the top of the
    report: after a suspected stall or an unchecked stroke MotionCal moves nothing more and marks X and Y as not homed; a driver
@@ -4330,13 +4424,19 @@ function dragSub(d){const fl=dragFault(d),anyStall=Object.values(d.axes||{}).som
 function dragFault(d){if(!d||typeof d!=="object")return null;if(d.fault&&typeof d.fault==="object")return d.fault;
   for(const ax of Object.keys(d.axes||{}).sort()){const f=d.axes[ax]&&d.axes[ax].fault;if(f&&typeof f==="object")return Object.assign({axis:ax},f)}return null}
 function dragFaultHtml(d){const f=dragFault(d);if(!f)return "";const A=esc(String(f.axis||"").toUpperCase()),on=A?" on "+A:"",dur=f.during?` (${esc(f.during)})`:"";
-  const un=d.unhomed||f.unhomed,home=un?` ${esc(String(un).replace(/\.$/,""))}: home the printer (G28) before you move or print.`:"",still=f.moved_after===false?" MotionCal moved nothing after that: the toolhead was left where the test stopped.":"";
+  /* 0.45.0: a sentence that already says to home (where Klipper cannot clear its homed state) is shown as it is */
+  const un=(f.kind==="return"||f.kind==="nudge")&&f.lost===false?"":d.unhomed||f.unhomed,home=!un?"":/G28/.test(String(un))?` ${esc(String(un).replace(/[.\s]*$/,""))}.`:` ${esc(String(un).replace(/\.$/,""))}: home the printer (G28) before you move or print.`,still=f.moved_after===false&&f.kind!=="return"&&f.kind!=="nudge"?" MotionCal moved nothing after that: the toolhead was left where the test stopped.":"";
   const failed=(Array.isArray(f.failed)?f.failed:[]).map(x=>esc(String(x).replace(/\.$/,""))),nb=failed.length?` Not put back: ${failed.join("; ")}. Restart Klipper (FIRMWARE_RESTART) to get the drivers back to their printer.cfg values before you move or print.`:"";
   let head;
-  if(f.kind==="stall")head=`<b>Possible stall${on}</b>${f.motor?": the load reading of "+esc(f.motor)+(f.low?" fell to near zero (under 15 % of its usual reading)":" fell to zero")+(f.whole?" for the whole stroke":f.at!=null&&isFinite(+f.at)?" at about "+A+" = "+fmt(+f.at,0)+" mm":""):""}${dur}, so the motor may have lost steps and the test was stopped.`;
+  if(f.kind==="stall")head=`<b>Possible stall${on}</b>${f.motor?": the load reading of "+esc(f.motor)+(f.low?" fell to near zero (under 15 % of its usual reading)":" fell to zero")+(f.whole?" for the whole stroke":f.at!=null&&isFinite(+f.at)?" at about "+A+" = "+fmt(+f.at,0)+" mm":""):""}${dur}, so the motor may have lost steps and the test was stopped.`+(f.seen_speed!=null&&f.speed!=null&&isFinite(+f.seen_speed)&&isFinite(+f.speed)?` The reading fell away as the speed rose to ${fmt(+f.speed,0)} mm/s, so it may only have been too low to show a stall (below: what to change).`:"");
   else if(f.kind==="unchecked")head=`<b>The test was stopped${on}</b>: a stroke ran whose readings could not be checked${dur}, so a stall there cannot be ruled out.`;
   else if(f.kind==="restore")head=`<b>Not everything was put back</b> after the drag map${A?" of "+A:""}.`;
   else if(f.kind==="shutdown")head=`<b>Klipper shut down during the drag map${A?" of "+A:""}</b>.`;
+  /* 0.45.0 (interfaces-B 6): a wait for the moves that failed, and a move back (or the short move after the test) that failed */
+  else if(f.kind==="wait")head=`<b>The test was stopped${on}</b>: waiting for the moves to finish failed${dur}, so what the printer did since is not known for certain.`;
+  /* (kind "nudge": the short tuning move before or after the strokes failed; B notes, not in interfaces-B) */
+  else if(f.kind==="return"||f.kind==="nudge"){const dv=String(f.during||(f.kind==="nudge"?"the short tuning move failed":"the move back after the test failed"));
+    head=`<b>The drag map${A?" of "+A:""} ended early</b>: ${esc(dv.replace(/\.$/,""))}. MotionCal moved nothing more and ran no further axis.`+(f.error?` Before that: ${esc(String(f.error).replace(/\.$/,""))}.`:"")+(f.lost===false?" The position is known: the move was refused before anything ran.":"")}
   else head=`<b>The test was stopped${on}</b>${dur}.`;
   return `<div class="banner bad mech-drag-fault" data-drag-fault="${esc(String(f.kind||""))}" style="border-color:var(--bad);white-space:normal;margin:6px 0 10px">${head}${still}${home}${nb}</div>`}
 /* the report page: the latest result (or the earlier one picked), then the other results. Drawn again only when what it shows
@@ -4347,7 +4447,7 @@ function dragDraw(host,list){const pick=(dragShow&&list.find(e=>e.run.id===dragS
   res.innerHTML=`<h3 class="mech-drag-head" data-drag-run="${esc(pick.run.id)}">${latest?"Latest result":"An earlier result"} <span class="muted small">Run ${esc(pick.run.id)}${pick.run.tag?" · tag "+esc(pick.run.tag):""}</span>${latest?"":` <button class="b" type="button" id="dragLatest">Back to the latest</button>`}</h3>`;
   res.insertAdjacentHTML("beforeend",dragFaultHtml(d));
   if(d.stopped&&!Object.keys(d.axes||{}).length)res.insertAdjacentHTML("beforeend",`<p class="mech-drag-text" data-drag-stopped style="white-space:normal">No drag map was drawn from this run: the test was stopped before it ended, and what it recorded was not analysed. The readings are kept with the run.</p>`);
-  Object.keys(d.axes).sort().forEach(ax=>res.appendChild(dragAxisEl(ax,d.axes[ax])));
+  Object.keys(d.axes).sort().forEach(ax=>res.appendChild(dragAxisEl(ax,d.axes[ax],d)));
   const extra=[];Object.keys(d.skipped||{}).sort().forEach(ax=>extra.push(`${ax.toUpperCase()} was not measured: ${d.skipped[ax]}`));(d.notes||[]).forEach(n=>extra.push(n));
   if(d.restored===false&&!((dragFault(d)||{}).failed||[]).length)extra.unshift("A driver value could not be put back after the test. Restart Klipper to get the drivers back to their printer.cfg values.");
   if(extra.length)res.insertAdjacentHTML("beforeend",`<ul class="small mech-drag-notes ${d.restored===false?"bad":"muted"}">${extra.map(n=>`<li>${esc(n)}</li>`).join("")}</ul>`);
@@ -4355,7 +4455,7 @@ function dragDraw(host,list){const pick=(dragShow&&list.find(e=>e.run.id===dragS
   const lb=$("dragLatest");if(lb)lb.onclick=()=>{dragShow=null;renderMech()};
   const rest=list.filter(e=>e!==pick);
   old.innerHTML=rest.length?`<h3>${latest?"Earlier results":"Other results"}</h3><div class="mech-drag-runs">`+tbl(["Run","X","Y","Speed","Current","Passes",""],rest.map(e=>{const a=e.d.axes.x||e.d.axes.y||{};
-      const fl=dragFault(e.d),fw=fl?(fl.kind==="stall"?"stopped: possible stall":fl.kind==="restore"?"not everything put back":fl.kind==="shutdown"?"Klipper shut down":"stopped"):"";
+      const fl=dragFault(e.d),fw=fl?(fl.kind==="stall"?"stopped: possible stall":fl.kind==="restore"?"not everything put back":fl.kind==="shutdown"?"Klipper shut down":fl.kind==="return"?"move back failed":fl.kind==="nudge"?"tuning move failed":"stopped"):"";
       return [esc(e.run.id)+(e.run.tag?` <span class="muted">· tag ${esc(e.run.tag)}</span>`:"")+(fw?` <span class="bad small" data-drag-run-fault>· ${fw}</span>`:""),dragLine(e.d,"x"),dragLine(e.d,"y"),a.speed!=null?fmt(a.speed,0)+" mm/s":"–",dragCutCell(e.d),e.d.passes_asked!=null?esc(e.d.passes_asked):a.passes?esc(a.passes):"–",
         `<button class="b" type="button" data-drag-show="${esc(e.run.id)}">Show</button>`]}))+`</div>`:"";
   old.querySelectorAll("[data-drag-show]").forEach(b=>b.onclick=()=>{dragShow=b.dataset.dragShow;renderMech().then(()=>window.scrollTo(0,0))})}

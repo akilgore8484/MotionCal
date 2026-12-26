@@ -48,6 +48,17 @@ def flat(p, d, s):
     return 0.0
 
 
+def setUpModule():
+    # These tests were written for the fixed 8 % floor of 0.44.1 and test the
+    # classifier against that limit; 0.45.0 (D4) lowered the floor to 3 % (the
+    # limit now follows the noise: tests/test_0450_B_analysis.py)
+    drag.LIMITS["floor"] = 8.0
+
+
+def tearDownModule():
+    drag.LIMITS["floor"] = 3.0
+
+
 def box(at, width, extra, dirs=(1, -1), strokes=None):
     def f(p, d, s):
         if strokes is not None and s not in strokes:
@@ -134,7 +145,7 @@ class PerMotor(unittest.TestCase):
         # finding, named after the motor that carries it)
         self.assertEqual((f["dir"], f.get("motor") or f.get("mainly")), ("back", "stepper_x"))
         self.assertTrue("of stepper_x alone" in out["text"][0] or
-                        "mainly on stepper_x" in out["text"][0], out["text"])
+                        "load of stepper_x is" in out["text"][0], out["text"])
         out = drag.analyze_axis("x", make({"stepper_x": box(100., 40., 0.12, dirs=(-1,)),
                                            "stepper_y": flat}))
         f = out["findings"][0]
@@ -351,9 +362,9 @@ class RoundedWording(unittest.TestCase):
             wob = lambda p, d, s, amp=amp: amp * (s // 2 - 1) * math.sin(p / 17.0 + s // 2)
             out = drag.analyze_axis("x", make(both(wob), noise=0.))
             t = " ".join(out["text"])
-            m = re.search(r"No repeatable variation above (\d+) %", t)
+            m = re.search(r"No repeatable variation above (\d+(?:\.\d)?) %", t)
             if out["verdict"] == "nothing_found":
-                self.assertGreater(int(m.group(1)), 8, t)
+                self.assertGreater(float(m.group(1)), 8, t)
             else:
                 self.assertNotIn("No repeatable", t)
         out = drag.analyze_axis("x", make({"stepper_x": box(150., 40., 0.2),
@@ -432,10 +443,11 @@ class ReviewR3(unittest.TestCase):
         for amp in (0.05, 0.07, 0.09, 0.11):
             wob = lambda p, d, s, amp=amp: amp * (s // 2 - 1) * math.sin(p / 17.0 + s // 2)
             out = drag.analyze_axis("x", make(both(wob), noise=0.))
-            self.assertEqual(out["limit_pct"], int(math.floor(out["threshold"] + 0.5)))
+            # (0.45.0, R2-8: the limit printed as used, one decimal under 10 %)
+            self.assertEqual(out["limit_pct"], float(drag._fmt_lim(out["threshold"])))
             if out["verdict"] == "nothing_found":
-                self.assertIn("above %d %%" % out["limit_pct"], out["text"][0])
-                self.assertIn("above %d %%" % out["limit_pct"], out["headline"])
+                self.assertIn("above %s %%" % drag._fmt_lim(out["threshold"]), out["text"][0])
+                self.assertIn("above %s %%" % drag._fmt_lim(out["threshold"]), out["headline"])
 
     def test_r3_12_ends_left_out_follow_the_speed(self):
         rec = make(both(flat), speed=300.)

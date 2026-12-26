@@ -1,0 +1,155 @@
+{
+ "run_id": "20261225-161656",
+ "analyzed": 1798237022.2202847,
+ "analysis_version": "0.44.1",
+ "accel": {},
+ "axes": {},
+ "shaper": {
+  "tests": [],
+  "error": null,
+  "agreement": {}
+ },
+ "belts": {},
+ "vibrations": {},
+ "motors": {},
+ "errors": [],
+ "belts_sensors": null,
+ "sweep_maps": {},
+ "experimental": {
+  "drag": {
+   "label": "",
+   "speed_asked": 200.0,
+   "current_cut": 50.0,
+   "passes_asked": 3,
+   "axes": {
+    "x": {
+     "axis": "x",
+     "status": "no_data",
+     "verdict": "none",
+     "headline": "no map",
+     "text": [
+      "The test broke off during a stroke (the load reading of stepper_x and stepper_y was at or near zero (or missing) for the whole stroke: either the driver gives no usable reading here, or the motor stalled from the start, and the two cannot be told apart. For a StallGuard2 driver a higher SGT lifts the reading: set driver_SGT for stepper_x and stepper_y in printer.cfg higher and run the test again). If a motor skipped, the printer's position is off: home the printer again before you print. The motor current was 50 % lower than usual for this test: run it again with a smaller reduction.",
+      "No drag map for X: stepper_x and stepper_y: the driver gave no reading during the move.",
+      "After it: X and Y are no longer marked as homed.",
+      "MotionCal moved nothing after that: the toolhead was left where the test stopped."
+     ],
+     "findings": [],
+     "check": [],
+     "scatter": null,
+     "threshold": null,
+     "bins": [],
+     "load": {},
+     "motors": {
+      "stepper_x": {
+       "driver": "tmc5160",
+       "source": "SpreadCycle",
+       "reading": "sg_result (SpreadCycle)",
+       "switch": "",
+       "samples": 0,
+       "failed": 0,
+       "ok": false,
+       "why": "the driver gave no reading during the move",
+       "median_raw": null,
+       "min_raw": null,
+       "max_raw": null,
+       "sgt": null,
+       "sgt_was": null,
+       "current": {
+        "run": 0.898,
+        "cut": 50.0,
+        "test": 0.455
+       }
+      },
+      "stepper_y": {
+       "driver": "tmc5160",
+       "source": "SpreadCycle",
+       "reading": "sg_result (SpreadCycle)",
+       "switch": "",
+       "samples": 0,
+       "failed": 0,
+       "ok": false,
+       "why": "the driver gave no reading during the move",
+       "median_raw": null,
+       "min_raw": null,
+       "max_raw": null,
+       "sgt": null,
+       "sgt_was": null,
+       "current": {
+        "run": 0.898,
+        "cut": 50.0,
+        "test": 0.455
+       }
+      }
+     },
+     "speed": 200.0,
+     "range": [
+      12.5,
+      377.5
+     ],
+     "passes": 0,
+     "notes": [
+      "the X stroke is 5 mm shorter than the travel allows (X 13 to 378 instead of 10 to 380): if one motor stalled for a whole stroke while the other turned on, the toolhead would move along Y by 50 % of the stroke, and it must stay 10 mm inside the Y travel"
+     ],
+     "label": "",
+     "current_cut": 50.0,
+     "fault": {
+      "kind": "unchecked",
+      "during": "warm-up",
+      "failed": [],
+      "moved_after": false,
+      "unhomed": "X and Y are no longer marked as homed"
+     },
+     "other": 192.5,
+     "warmup": true,
+     "shortened": {
+      "by_mm": 5.0,
+      "full": [
+       10.0,
+       380.0
+      ],
+      "axis": "Y",
+      "reach": 0.5,
+      "room_mm": 10.0
+     }
+    }
+   },
+   "skipped": {},
+   "notes": [],
+   "restored": true,
+   "limits": {
+    "rise": 8.0,
+    "noise": 4.0,
+    "scatter": 10.0,
+    "directions": 12.0,
+    "min_median": 10,
+    "pinned": 0.3,
+    "wide": 0.4
+   },
+   "fault": {
+    "kind": "unchecked",
+    "during": "warm-up",
+    "failed": [],
+    "moved_after": false,
+    "axis": "x"
+   },
+   "unhomed": "X and Y are no longer marked as homed",
+   "scale": "load = (median reading - reading) / median reading x 100, per motor, with the median over the whole axis; the lines are the average of the motors that turn"
+  },
+  "temps": {
+   "raspberry_pi": 33.6,
+   "beacon_coil": 21.3,
+   "heater_bed": 20.8,
+   "extruder": 23.6
+  }
+ },
+ "previous": {},
+ "tips": [],
+ "summary": [
+  "Driver stepper_x (tmc5160): run_current 0.90 A, toff=4 hstrt=7 hend=9 tbl=1 tpfd=3 mres=3",
+  "Driver stepper_y (tmc5160): run_current 0.90 A, toff=4 hstrt=7 hend=9 tbl=1 tpfd=3 mres=3",
+  "Driver stepper_z (tmc2209): run_current 0.80 A, toff=3 hstrt=5 hend=0 tbl=2 mres=3",
+  "Driver stepper_z1 (tmc2209): run_current 0.80 A, toff=3 hstrt=5 hend=0 tbl=2 mres=3",
+  "Driver stepper_z2 (tmc2209): run_current 0.80 A, toff=3 hstrt=5 hend=0 tbl=2 mres=3",
+  "Rail drag X: no map"
+ ]
+}

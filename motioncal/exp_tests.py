@@ -261,6 +261,7 @@ def ringing(ml, gcmd, run_dir, center, meta):
     if hasattr(shaper, "enable_shaping"):
         th.wait_moves()
         shaper.enable_shaping()           # the run turned shaping off
+    leaving = False
     try:
         for axis in axes:
             cfgs = _shaper_cfgs(ml, gcmd, axis)
@@ -317,9 +318,17 @@ def ringing(ml, gcmd, run_dir, center, meta):
                     ml._move(lo, ml.travel_speed)
             ml._msg(gcmd, "ringing %s: %d configurations x %d rounds recorded"
                     % (axis.upper(), len(cfgs), rounds))
+    except BaseException:
+        leaving = True
+        raise
     finally:
-        # back to exactly what the printer had
-        th.wait_moves()
+        # back to exactly what the printer had. 0.45.0 (M5): every step on
+        # its own; a failed wait used to skip every put-back below
+        try:
+            th.wait_moves()
+        except Exception:
+            logging.exception("MotionCal: waiting for the moves before the "
+                              "input shaper put-back failed")
         for axis in axes:
             was = original.get(axis)
             if not was:
@@ -334,6 +343,7 @@ def ringing(ml, gcmd, run_dir, center, meta):
         except Exception:
             logging.exception("MotionCal: reading the input shaper back failed")
             after = None
+        not_back = []
         for axis in axes:
             was = original.get(axis)
             if not was:
@@ -347,13 +357,26 @@ def ringing(ml, gcmd, run_dir, center, meta):
                                   "unknown" if after is None
                                   else _describe_shaper(now)))
             meta["errors"].append(text)
+            not_back.append(text)
             try:
                 gcmd.respond_info("MotionCal: WARNING: " + text)
             except Exception:
                 logging.exception("MotionCal: warning not sent")
-        th.dwell(SHAPER_SETTLE)
+        try:
+            th.dwell(SHAPER_SETTLE)
+        except Exception:
+            logging.exception("MotionCal: pause after the input shaper failed")
         if hasattr(shaper, "disable_shaping"):
-            shaper.disable_shaping()      # the run turns it back on at its end
+            try:
+                shaper.disable_shaping()  # the run turns it back on at its end
+            except Exception:
+                logging.exception("MotionCal: switching input shaping off "
+                                  "for the end of the run failed")
+        if not_back and not leaving:
+            # 0.45.0: a setting that changes motion is not as it was: the
+            # run ends here, no next test (an error already on its way is
+            # not hidden)
+            raise ExpError(not_back[0] + ". No further test was run")
 
 
 # ------------------------------------------------------------------ bed map
@@ -954,10 +977,24 @@ def excite(ml, gcmd):
             th.move([_num(x) for x in pos], _num(max(topv, 0.01)))
         th.wait_moves()
     finally:
-        put_back()
-        ml._restore_limits(saved)
+        # 0.45.0: each put-back on its own (an error in one used to skip the
+        # others, input shaping included)
+        steps = [("axis limits", put_back),
+                 ("limits", lambda: ml._restore_limits(saved))]
         if off:
-            shaper.enable_shaping()
+            steps.append(("input shaping", shaper.enable_shaping))
+        for what, fn in steps:
+            try:
+                fn()
+            except Exception:
+                logging.exception("MotionCal: excite: putting back %s failed",
+                                  what)
+                try:
+                    gcmd.respond_info("MotionCal: WARNING: %s not put back "
+                                      "after the shaking; restart Klipper "
+                                      "before printing" % what)
+                except Exception:
+                    logging.exception("MotionCal: warning not sent")
         # 0.44.1 (audit S1 #2): the shaking moves are toolhead moves, which
         # G-code's own position does not follow; without this the next
         # relative move would start from the point instead of from here

@@ -613,6 +613,141 @@ def _rating_peaks(f, p, lo, hi, step=None):
     return out
 
 
+# -- 0.45.0: what the shape term's alignment rests on (words and fields only:
+# nothing here feeds a number of the rating)
+ALIGN_CONFLICT_HZ = READ_FREE_HZ    # gaps this far either way point different ways
+ALIGN_SAY_HZ = 0.05     # a shift under this reads as 0.0 Hz: not worth naming
+
+
+def _align_evidence(gaps, used, weights=None, shift=None):
+    """The pairs behind the common shift: gaps = their signed gaps (belt B
+    minus belt A, Hz) of the pairs that steer it; used = the aligned match
+    was credited; weights = those pairs' weights and shift = the shift the
+    rating used (when given: the shift's median also reads between pairs of
+    no weight, so it can lie off the middle of the counted pairs; more than
+    the reading's own uncertainty off is flagged). Fields for the similarity
+    term."""
+    gaps = [float(g) for g in gaps]
+    reason = None
+    if len(gaps) == 1:
+        reason = "one_pair"
+    elif any(g >= ALIGN_CONFLICT_HZ for g in gaps) \
+            and any(g <= -ALIGN_CONFLICT_HZ for g in gaps):
+        reason = "conflicting"
+    elif gaps and weights is not None and shift is not None \
+            and abs(_weighted_median(gaps, weights) - float(shift)) \
+            > READ_FREE_HZ:
+        reason = "small_pairs"
+    return {"align_pairs": len(gaps),
+            "align_gaps_hz": [round(min(gaps), 2), round(max(gaps), 2)]
+            if gaps else None,
+            "align_spread_hz": round(max(gaps) - min(gaps), 2)
+            if gaps else None,
+            "align_low_confidence": reason is not None,
+            "align_reason": reason,
+            "align_used": bool(used and gaps)}
+
+
+def _align_words(shift, ev):
+    """The evidence for the shape term's text: '' when there is none."""
+    n = ev.get("align_pairs") or 0
+    gaps = ev.get("align_gaps_hz")
+    # (a move that reads 0.0 Hz is no move worth naming)
+    if not n or abs(shift) < ALIGN_SAY_HZ \
+            or not isinstance(gaps, (list, tuple)) or len(gaps) != 2:
+        return ""
+    lo, hi = float(gaps[0]), float(gaps[1])
+    if n == 1:
+        txt = ("; the curves were moved %.1f Hz onto each other, as one peak "
+               "pair shows (%+.1f Hz); one pair only, so the second figure is "
+               "less sure" % (abs(shift), lo))
+    else:
+        txt = ("; the curves were moved %.1f Hz onto each other, as %d peak "
+               "pairs show (%s)" % (
+                   abs(shift), n, "each %+.1f Hz" % lo
+                   if "%+.1f" % lo == "%+.1f" % hi else
+                   "gaps from %+.1f to %+.1f Hz" % (lo, hi)))
+        if ev.get("align_reason") == "conflicting":
+            txt += ("; the pairs disagree in direction, so the second figure "
+                    "is less sure")
+        elif ev.get("align_reason") == "small_pairs":
+            txt += ("; the move also leans on smaller peak pairs, so the "
+                    "second figure is less sure")
+    return txt
+
+
+def _term_named(rt, name):
+    for t in (rt or {}).get("terms") or []:
+        if isinstance(t, dict) and t.get("name") == name:
+            return t
+    return None
+
+
+def alignment_note(rt):
+    """0.45.0: the alignment evidence as one sentence (console), or None when
+    the aligned match was not credited (or not by a whole percent), or the
+    result predates 0.45.0."""
+    t = _term_named(rt, "similarity")
+    if not t or not t.get("align_used") or not t.get("align_pairs"):
+        return None
+    if round(float(t.get("aligned") or 0.)) <= round(float(t.get("raw") or 0.)):
+        return None     # the same whole percent: nothing worth a line
+    words = _align_words(float(t.get("shift_hz") or 0.), t)
+    if not words:
+        return None
+    return ("%.0f %% as measured, %.0f %% with the gap taken out%s" % (
+        float(t.get("raw") or 0.), float(t.get("aligned") or 0.), words))
+
+
+PEAK_UNSURE_RATIO = 1.5   # a single peak changing this much between a belt's
+                          # runs: the level read there is less sure (shown only)
+
+
+def peak_unsure(ratio):
+    """From the ratio as it is shown (two decimals): "1.50x" is less sure."""
+    return bool(round(float(ratio), 2) >= PEAK_UNSURE_RATIO)
+
+
+def _peak_words(p, belt):
+    """'1.65x between its runs (belt A at 61 Hz, 58-64 Hz: run 2 the
+    stronger, run 1 the weaker)' from a stored peak_ratio."""
+    where = ["belt %s at %.0f Hz" % (belt, float(p.get("hz") or 0.))]
+    band = p.get("band_hz")
+    runs = p.get("runs")
+    extra = []
+    if isinstance(band, (list, tuple)) and len(band) == 2:
+        extra.append("%.0f-%.0f Hz" % (float(band[0]), float(band[1])))
+    if isinstance(runs, (list, tuple)) and len(runs) == 2 \
+            and runs[0] != runs[1]:
+        extra.append("run %s the stronger, run %s the weaker" % (
+            runs[0], runs[1]))
+    if extra:
+        where[0] += ", " + extra[0]
+        if len(extra) > 1:
+            where[0] += ": " + extra[1]
+    return "%.2fx between its runs (%s)" % (float(p["ratio"]), where[0])
+
+
+def peak_stability_note(rt):
+    """0.45.0: the largest single-peak change between a belt's own runs as
+    one sentence (console), or None (one run per belt, or not stored)."""
+    t = _term_named(rt, "repeatability")
+    if not t or not t.get("peak_ratio"):
+        return None
+    if round(float(t["peak_ratio"]), 2) <= 1.:
+        return None     # no change at any peak: nothing worth a line
+    p = {"ratio": t["peak_ratio"], "hz": t.get("peak_hz"),
+         "band_hz": t.get("peak_band_hz"), "runs": t.get("peak_runs")}
+    # (a rating stored by 0.44.1 has no flag: worked out from the ratio)
+    unsure = t.get("peak_unsure")
+    if unsure is None:
+        unsure = peak_unsure(t["peak_ratio"])
+    return ("a belt's level changed at most %s%s" % (
+        _peak_words(p, t.get("peak_belt") or "?"),
+        "; a change that large at one place makes the level read there less "
+        "sure" if unsure else ""))
+
+
 def rating(axis, a, b, band, sim, rows, lone, raw=None):
     """The belt rating (version 2) of two curves on the common axis: band =
     the part inside the sweep, sim = their raw similarity (0..1). rows and
@@ -837,6 +972,10 @@ def rating(axis, a, b, band, sim, rows, lone, raw=None):
                                         _shifted(axis, b, 0.5 * shift)[band])
     sim_pct = max(raw_pct, aligned_pct)
     p_sim = _along(SIM_POINTS, sim_pct)
+    # 0.45.0 (words and fields only): what the shift above rests on
+    align = _align_evidence(
+        [q["fb"] - q["fa"] for q, w in zip(pairs, wts) if w > 0.],
+        aligned_pct > raw_pct + 0.05, [w for w in wts if w > 0.], shift)
 
     # -- level: the whole sweep, each pair around its own peaks, and each
     # peak's own band beyond what its pair's gap already costs
@@ -1003,7 +1142,7 @@ def rating(axis, a, b, band, sim, rows, lone, raw=None):
                        "" if p_sim else " (from %.0f %% up costs nothing)"
                        % SIM_FREE_PCT)),
              raw=round(raw_pct, 1), aligned=round(aligned_pct, 1),
-             shift_hz=round(shift, 2)),
+             shift_hz=round(shift, 2), **align),
         dict(_term("frequency_gap", "Frequency gap in a peak pair",
                    None if worst is None else round(worst["gap"], 2), "Hz",
                    p_gap, gap_text),
@@ -1124,6 +1263,12 @@ def rating(axis, a, b, band, sim, rows, lone, raw=None):
            "tallest_line_up": bool(lined_up)}
     out["lead"] = _lead(out)
     out["text"] = _rating_text(out)
+    # 0.45.0: the alignment's evidence goes into the shape term's own text
+    # (the breakdown) only, after the card's sentence above was made from it
+    words = _align_words(shift, align)
+    if words and aligned_pct > raw_pct + 0.05:
+        terms[0]["text"] = terms[0]["text"].replace(
+            "scored on its own)", "scored on its own%s)" % words, 1)
     return out
 
 
@@ -1296,11 +1441,25 @@ def set_repeatability(rat, ra, rb, n):
                 t["peak_ratio"] = round(float(p["ratio"]), 2)
                 t["peak_hz"] = p.get("hz")
                 t["peak_belt"] = name
+                # 0.45.0 (shown only): which runs, which band, and whether
+                # the change is large enough to make that peak's level less
+                # sure. Within one belt; the scored level term (between the
+                # belts) is left as it is.
+                runs = p.get("runs")
+                if isinstance(runs, (list, tuple)) and len(runs) == 2 \
+                        and runs[0] != runs[1]:
+                    t["peak_runs"] = list(runs)
+                band = p.get("band_hz")
+                if isinstance(band, (list, tuple)) and len(band) == 2:
+                    t["peak_band_hz"] = [float(band[0]), float(band[1])]
+                t["peak_unsure"] = peak_unsure(p["ratio"])
                 t["text"] = t["text"].replace(
                     "; shown, not scored",
-                    "; at a single peak a belt's level changed at most %.2fx "
-                    "between its runs (belt %s at %.0f Hz); shown, not scored"
-                    % (float(p["ratio"]), name, float(p.get("hz") or 0.)))
+                    "; at a single peak a belt's level changed at most %s%s; "
+                    "shown, not scored" % (
+                        _peak_words(p, name),
+                        "; a change that large at one place makes the level "
+                        "read there less sure" if t["peak_unsure"] else ""))
 
 
 def without_level_text(plain, health):
@@ -1414,8 +1573,8 @@ PEAK_RUNS_PHI = 0.5       # ... standing out this well get their own ratio
 def _peak_ratio(axis, curves, lo, hi, label):
     """0.44.1 (BELT-01, shown only): the largest change of one peak's power
     between a belt's runs: each clear peak of the runs' mean curve, its band
-    power run against run. {"ratio", "hz", "runs": [stronger, weaker]} or
-    None. The whole-sweep level and Pearson's match can both miss a
+    power run against run. {"ratio", "hz", "runs": [stronger, weaker],
+    "band_hz": [lo, hi], "unsure"} or None. The whole-sweep level and Pearson's match can both miss a
     smaller peak that changes while the tallest stays put."""
     if len(curves) < 2:
         return None
@@ -1434,9 +1593,15 @@ def _peak_ratio(axis, curves, lo, hi, label):
             continue
         r = max(pw) / min(pw)
         if best is None or r > best["ratio"]:
+            # 0.45.0: the band compared (as _band_power reads it), and
+            # whether a change this large makes the peak's level less sure
+            w = max(LEVEL_BAND_HZ, LEVEL_BAND_REL * x["fine"])
             best = {"ratio": float(r), "hz": round(float(x["fine"]), 1),
                     "runs": [label(int(np.argmax(pw))),
-                             label(int(np.argmin(pw)))]}
+                             label(int(np.argmin(pw)))],
+                    "band_hz": [round(max(x["fine"] - w, float(axis[0])), 1),
+                                round(min(x["fine"] + w, float(axis[-1])), 1)],
+                    "unsure": peak_unsure(r)}
     return best
 
 
@@ -1675,6 +1840,7 @@ def combine(runs_a, runs_b, fmin=5.0, fmax=None, ids_a=None, ids_b=None,
         out = compare(runs_a[k][0], runs_a[k][1], runs_b[k][1], fmin=fmin,
                       fmax=fmax, freqs_b=runs_b[k][0])
         out.update(repeats=n, rated=False)
+        out["flat_run"] = ids[k]        # 0.45.0: the run this result is from
         out["notes"] = ["run %d of belt %s is flat: dead or disconnected "
                         "sensor, or no motion" % (ids[k], name)]
         if out["rating"].get("score") is not None \

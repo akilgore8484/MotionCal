@@ -197,7 +197,18 @@ class Ringing(unittest.TestCase):
 
     def test_restore_checked(self):
         ml = ML(broken=True)
-        gcmd, meta = self.run_ring(ml)
+        gcmd = GCmd(AXIS="XY", SHAPERS="ei:55", ROUNDS=1, STROKES=3)
+        meta = {"errors": []}
+        orig = et._save_clients
+        et._save_clients = lambda *a, **k: None
+        try:
+            # 0.45.0: a shaper that is not put back also ends the run (a
+            # setting that changes motion: no next test)
+            with self.assertRaises(et.ExpError) as cm:
+                et.ringing(ml, gcmd, "/nonexistent", [150., 150., 20.], meta)
+        finally:
+            et._save_clients = orig
+        self.assertIn("NOT put back", str(cm.exception))
         self.assertTrue(any("NOT put back" in e for e in meta["errors"]))
         self.assertTrue(any("WARNING" in s and "NOT put back" in s for s in gcmd.said))
 

@@ -5,6 +5,66 @@ MotionCal's README up to 0.40.2. For what MotionCal is and how to install it
 see [README.md](../README.md), [install.md](install.md) and
 [commands.md](commands.md).
 
+# MotionCal 0.45.0
+
+0.45.0 makes the rail drag map see much smaller changes, adds a check for
+uneven load between the two motors, and closes the last paths where
+MotionCal could move after a fault. Belt ratings do not change. Update from
+the update manager in Mainsail or Fluidd, then reload the dashboard page.
+
+## Rail drag map
+
+* **The limit follows the run's own noise** (4 times the scatter between
+  passes, at least 3 %) instead of a fixed 8 %. A run whose passes agree
+  closely now shows tight spots of a few percent. Each finding is called
+  small (under 8 %) or clear, and says in how many strokes it was seen; a
+  small one must show in the strokes themselves, not only in their average.
+* **A tight spot on one motor** gets that motor's own size and limit, and is
+  named with that motor.
+* **The two motors compared:** where the two motors of an axis share the load
+  unevenly, and the other way round when travelling back, the report says
+  where and by how much, in one or two sentences.
+* A pattern that repeats every pulley turn (40 mm on a 20-tooth pulley) is
+  reported once as such, not as a row of tight spots.
+* More passes never make the test less sensitive.
+* **Faster test speeds work on StallGuard2 drivers** (TMC5160, TMC2130,
+  TMC2240 in SpreadCycle): the test starts on slow strokes and raises the
+  sensitivity on the way up to the test speed, so a run at 200 mm/s gives a
+  readable signal instead of stopping. Every stroke is still checked. This
+  adds about 20 s per axis.
+* Passes are counted as complete there-and-back pairs; a place is confirmed
+  only where 3 passes read both directions there.
+* A tight spot on one motor next to another finding is no longer hidden.
+* A stopped run keeps its warm-up readings, and the report says what was
+  read. It no longer suggests changing driver_SGT in printer.cfg.
+
+## Safety
+
+* **Position may be lost:** after a test that may have lost the position,
+  every MotionCal command that moves refuses until the axis is homed again,
+  also on Klipper versions that cannot clear the homed state. Homing an axis
+  clears it for that axis.
+* Rail drag map: each stroke is checked when it ends; a suspected stall
+  prevents the next stroke and any return travel (the stroke already under
+  way finishes). A failed wait, return move or tuning move now also ends the
+  run with nothing more moved, and after a Klipper shutdown nothing more is
+  written or moved.
+* Ringing and vibration tests: no return travel after an error; every
+  setting is put back on its own, so one that fails cannot skip the others
+  (until now a failed put-back in the limits test could leave input shaping
+  off).
+
+## Belts
+
+No rating changes. Inside "How this rating is worked out":
+
+* What the curve alignment rests on (how far, from how many peak pairs),
+  marked less sure when it rests on one pair or on pairs that disagree.
+* With repeat runs, the largest change at one peak names the runs and the
+  band, and says when it makes the level there less sure.
+* The diagonal belt comparison uses the same runs as the rating, on one
+  shared frequency grid.
+
 # MotionCal 0.44.1
 
 0.44.1 is a safety release. It closes every path found where MotionCal could

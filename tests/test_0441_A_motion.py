@@ -89,9 +89,10 @@ class GcodePosition(unittest.TestCase):
     def test_called_after_every_test_run_phase_run_and_excite(self):
         i = SRC.index("    def _execute_tests(")
         j = SRC.index("        return False\n", i)
-        self.assertIn("self._resync_gcode()", SRC[SRC.rindex("finally:", i, j):j])
+        # (0.45.0: called as one of the independent clean-up steps)
+        self.assertIn("self._resync_gcode", SRC[SRC.rindex("finally:", i, j):j])
         k = SRC.index("    def _phase_run_in(")
-        self.assertIn("self._resync_gcode()", SRC[k:SRC.index("def ", k + 30)])
+        self.assertIn("self._resync_gcode", SRC[k:SRC.index("def ", k + 30)])
         # (EXCITE: exp_tests.excite resets it in its own finally, helper E)
         ex = open(os.path.join(T.HERE, "..", "motioncal", "exp_tests.py")).read()
         self.assertIn("reset_last_position()", ex)

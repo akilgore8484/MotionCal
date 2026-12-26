@@ -83,7 +83,7 @@ class Base(unittest.TestCase):
 
     def first_strokes(self, run=None, **simkw):
         """The move numbers of the strokes at test speed, from a clean run."""
-        sim = self.make(**simkw)
+        sim = self.last_sim = self.make(**simkw)
         self.run_drag(sim, **dict({"AXIS": "X"}, **(run or {})))
         return stroke_moves(sim)
 
@@ -179,7 +179,9 @@ class StallStopsEverything(Base):
         with self.assertRaises(mech.MechError) as cm:
             self.run_drag(sim, AXIS="X")
         self.assertFalse([s for s in sim.scripts if s.startswith(("M84", "M18"))])
-        self.assertIn("cannot mark X and Y as not homed", str(cm.exception))
+        # (0.45.0: exp_homing's helper is called all the same; it says so and notes
+        # the lost position for MotionCal)
+        self.assertIn("X and Y still show as homed", str(cm.exception))
         self.assertEqual(len(sim.th.moves), k + 1)
 
     def test_the_stall_and_a_failed_put_back_are_both_said(self):
@@ -223,7 +225,8 @@ class NoUsableReadingStops(Base):
         text = str(cm.exception)
         self.assertIn("cannot be told apart", text)
         self.assertIn("X and Y are no longer marked as homed", text)
-        self.assertEqual(len(stroke_moves(sim)), 1)
+        # one stroke (0.45.0: at the test speed, or the first slow one of the SGT search)
+        self.assertEqual(len([m for m in sim.th.moves if abs(m["b"][0] - m["a"][0]) > 200.]), 1)
         self.assertEqual(sim.cleared, ["xy"])
         self.assertNotEqual(sim.th.pos[:2], CENTRE)
         self.assertEqual(self.meta["drag"]["fault"]["kind"], "unchecked")
@@ -245,7 +248,9 @@ class NoUsableReadingStops(Base):
     def test_stallguard2_at_the_bottom_gets_advice_not_a_search(self):
         sim = homing(T.Sim(kind="tmc5160", corexy=False, base=10., noise=4., tcoolthrs=40))
         text = self.check(sim)
-        self.assertIn("set driver_SGT for stepper_x in printer.cfg higher", text)
+        # 0.45.0 (D6): never driver_SGT in printer.cfg (sensorless homing uses it)
+        self.assertNotIn("driver_SGT", text)
+        self.assertIn("at a lower speed or with a smaller current reduction", text)
         self.assertFalse([s for s in sim.scripts if "FIELD=sgt" in s])
 
 
@@ -343,10 +348,13 @@ class Unchecked(Base):
         asked = []
         real = sim._move
         sim._move = lambda xyz, v: (asked.append(list(xyz[:2])), real(xyz, v))
-        with self.assertRaises(RuntimeError):
+        # (0.45.0, M3: the move back is refused too: the run ends with both errors)
+        with self.assertRaises(mech.MechError) as cm:
             self.run_drag(sim, AXIS="X")
         self.assertEqual(asked[-1], CENTRE)             # the way back was asked for
         self.assertEqual(sim.cleared, [])
+        self.assertIn("Move out of range", str(cm.exception))
+        self.assertEqual(self.meta["drag"]["fault"]["kind"], "return")
 
     def test_stop_from_the_dashboard_returns_to_the_centre(self):
         sim = self.make()
@@ -594,8 +602,11 @@ class ReviewR1(Base):
         return self.meta["drag"]["fault"]
 
     def test_r1_1_a_stall_from_the_first_acceleration_of_the_first_stroke(self):
-        for kw in ({}, {"near": True}, {"corexy": False}, {"kind": "tmc5160"}):
+        for kw in ({}, {"near": True}, {"corexy": False}):
             self.assertEqual(self.whole_stroke(0, **kw)["kind"], "unchecked", kw)
+        # 0.45.0 (D6): a StallGuard2 axis reads slow strokes first, so its first
+        # stroke at the test speed has a level read before: a stall
+        self.assertEqual(self.whole_stroke(0, kind="tmc5160")["kind"], "stall")
         for nth in (1, 2, 3):
             self.assertEqual(self.whole_stroke(nth)["kind"], "stall")
 
@@ -604,7 +615,9 @@ class ReviewR1(Base):
         # new SGT yet: zero all stroke there must stop, not be taken as "no reading"
         clean = Base()
         clean.setUp()
-        k = clean.first_strokes(kind="tmc5160", corexy=False, base=60., tcoolthrs=40)[1]
+        clean.first_strokes(kind="tmc5160", corexy=False, base=60., tcoolthrs=40)
+        k = [n for n, mv in enumerate(clean.last_sim.th.moves)
+             if abs(mv["b"][0] - mv["a"][0]) > 200.][1]     # (0.45.0: the 2nd slow stroke)
         sim = homing(T.Sim(kind="tmc5160", corexy=False, base=60., tcoolthrs=40))
         sim.drivers["stepper_x"].load = lambda ax, pos, d, t: 1.0 if len(sim.th.moves) - 1 == k else 0.0
         with self.assertRaises(mech.MechError) as cm:

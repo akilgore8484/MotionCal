@@ -696,6 +696,54 @@ def _analyze_shapers(run_dir, meta, kfit, out):
     return out
 
 
+def _directional(belts, r, runs_a, runs_b, fmin, fmax):
+    """0.45.0: the belts' match along each sweep's own diagonal, from the
+    same runs as the main comparison: its repeat_ids, the belts' mean curves
+    where it used them, else the first common pair (runs that disagree), or
+    the flat run a "No usable signal" result comes from.
+    Both belts are read on one grid (belt A's bins inside both recordings'
+    ranges and the sweep), so two recordings with different bins still
+    compare like for like. No common run: similarity None and a reason.
+    runs_a / runs_b: (freqs, total, along, info) as analyze_belts keeps
+    them. Shown only; nothing in the rating reads it."""
+    def none(why):
+        return {"similarity": None, "reason": why, "runs": [], "basis": None,
+                "freqs": [], "psd_a": [], "psd_b": [], "range_hz": None}
+    if "repeat_ids" not in r:
+        return none("the two belts were swept with different settings")
+    ids = [int(k) for k in r.get("repeat_ids") or []]
+    if not ids:
+        return none("no run of belt A has a partner run of belt B")
+    st = r.get("stability")
+    basis = "first_pair" if isinstance(st, dict) and not st.get("stable") \
+        else "mean"
+    if basis == "first_pair":
+        ids = ids[:1]
+    if r.get("flat_run") is not None:
+        # a flat run: the result (No usable signal) is that run's alone
+        ids, basis = [int(r["flat_run"])], "flat_run"
+    pick = lambda recs, k: next((x for x in recs if x[3].get("_repeat") == k),
+                                None)
+    ra = [pick(runs_a, k) for k in ids]
+    rb = [pick(runs_b, k) for k in ids]
+    if any(x is None for x in ra + rb):
+        return none("no run of belt A has a partner run of belt B")
+    fs = [np.asarray(x[0], float) for x in ra + rb]
+    lo = max([float(fmin)] + [float(f[0]) for f in fs])
+    hi = min([float(fmax)] + [float(f[-1]) for f in fs])
+    grid = fs[0][(fs[0] >= lo) & (fs[0] <= hi)]
+    if len(grid) < 3:
+        return none("the two belts' recordings share too little of the sweep")
+    on = lambda x: np.interp(grid, np.asarray(x[0], float),
+                             np.asarray(x[2], float))
+    pa = np.mean([on(x) for x in ra], axis=0)
+    pb = np.mean([on(x) for x in rb], axis=0)
+    return {"similarity": belts.similarity(pa, pb), "reason": None,
+            "runs": ids, "basis": basis, "freqs": grid, "psd_a": pa,
+            "psd_b": pb, "range_hz": [round(float(grid[0]), 2),
+                                      round(float(grid[-1]), 2)]}
+
+
 def analyze_belts(run_dir, meta, klipper_path=None):
     from .analysis import belts, spectrum
     from .analysis import shaper_fit
@@ -808,17 +856,7 @@ def analyze_belts(run_dir, meta, klipper_path=None):
         if not r["sweep"].get("point"):     # recordings before 0.23.0
             pt = meta.get("belt_center") or meta.get("center")
             r["sweep"]["point"] = [round(float(c), 1) for c in pt] if pt else None
-        # the first pair of runs that belong together (both lists are in
-        # repeat order; without a common number, each belt's first)
-        both = [k for k in (r.get("repeat_ids") or [])]
-        pick = lambda recs: next((x for x in recs if x[3]["_repeat"] in both),
-                                 recs[0]) if both else recs[0]
-        fa, _, la, _ = pick(runs_a)
-        fb, _, lb, _ = pick(runs_b)
-        n = min(len(fa), len(fb))
-        sel = (fa[:n] >= fmin) & (fa[:n] <= fmax)
-        r["directional"] = {"similarity": belts.similarity(la[:n][sel], lb[:n][sel]),
-                            "psd_a": la[:n][sel], "psd_b": lb[:n][sel]}
+        r["directional"] = _directional(belts, r, runs_a, runs_b, fmin, fmax)
         out[chip] = r
     _note_different_sweeps(out)     # 0.41.0: two sensors after a repeat
     return out
@@ -1226,6 +1264,16 @@ def summary_lines(meta, res):
             if rt.get("sum") and rt.get("score") is not None:
                 lines.append("Belts (%s), how the rating is worked out: %s"
                              % (chip, rt["sum"]))
+            # 0.45.0: what the shape term's alignment rests on, and the
+            # largest change at one peak between a belt's own runs
+            note = _belts.alignment_note(rt)
+            if note:
+                lines.append("Belts (%s), curve match with the gap taken out: "
+                             "%s" % (chip, note))
+            note = _belts.peak_stability_note(rt)
+            if note:
+                lines.append("Belts (%s), run against run at a single peak: %s"
+                             % (chip, note))
             continue
         if b.get("health") is None:       # the runs disagree: no rating
             lines.append("Belts (%s): %s%s" % (

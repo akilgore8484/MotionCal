@@ -644,9 +644,17 @@ class Verdicts(Whole, unittest.TestCase):
         self.assertAlmostEqual(m["median_raw"], 200., delta=8.)
 
     def test_a_small_bump_below_the_limit_is_not_called_a_tight_spot(self):
-        sim = Sim(load=spot("x", 180., 30., 0.04))
+        # (0.45.0, D4: the limit comes from the noise, at least 3 %: a 4 % bump on a
+        # quiet reading is found now, and called small; 2 % stays under the limit)
+        sim = Sim(load=spot("x", 180., 30., 0.02))
         res = self.go(sim)
         self.assertEqual(res["axes"]["x"]["verdict"], "even")
+        sim = Sim(load=spot("x", 180., 30., 0.06))
+        res = self.go(sim)
+        r = res["axes"]["x"]
+        self.assertEqual(r["verdict"], "tight_spot", r["text"])
+        self.assertEqual(r["findings"][0]["size"], "small")
+        self.assertIn("a small tight spot", r["headline"])
 
     def test_a_rail_that_binds_toward_one_end(self):
         sim = Sim(load=lambda ax, pos, d, t: 0.25 * (pos - 10.) / 280. if ax == "y" else 0.)
@@ -725,7 +733,12 @@ class Verdicts(Whole, unittest.TestCase):
         res = self.go(sim, AXIS="X")
         f = [f for f in res["axes"]["x"]["findings"] if f["kind"] == "tight"]
         self.assertEqual(f[0].get("mainly"), "stepper_x")
-        self.assertIn("mainly on stepper_x", res["axes"]["x"]["text"][0])
+        # (0.45.0, R2-1: told with that motor's own size, named in the headline)
+        t = res["axes"]["x"]["text"][0]
+        self.assertIn("on stepper_x: the load of stepper_x is about", t)
+        self.assertIn("look at stepper_x's belt path first", t)
+        self.assertIn("on stepper_x", res["axes"]["x"]["headline"])
+        self.assertGreater(f[0]["rise"], f[0]["mean_rise"] * 1.6)
 
 
 class Readings(Whole, unittest.TestCase):
@@ -767,26 +780,35 @@ class Readings(Whole, unittest.TestCase):
 
     def test_stallguard2_reading_at_zero_is_lifted_by_sgt_for_the_measurement(self):
         # 0.44.1 (R1-1): a reading AT zero cannot be told from a stall, so SGT is not
-        # searched from there: the test stops and says to set a higher SGT
+        # searched from there: the test stops. 0.45.0 (D6): it says what was read and
+        # suggests a lower speed or a smaller cut, never driver_SGT in printer.cfg
         sim = Sim(kind="tmc5160", corexy=False, base=-150., tcoolthrs=40)
         self.go(sim, expect=mech.MechError, AXIS="X")
-        self.assertIn("set driver_SGT for stepper_x in printer.cfg higher", " ".join(self.meta["errors"]) +
-                      self.meta["drag"]["axes"]["x"].get("broke_off", ""))
+        said = " ".join(self.meta["errors"]) + self.meta["drag"]["axes"]["x"].get("broke_off", "")
+        self.assertNotIn("driver_SGT", said)
+        self.assertIn("stepper_x read 0 in all", said)
+        self.assertIn("at a lower speed or with a smaller current reduction", said)
         self.assertFalse([h for h in sim.drivers["stepper_x"].history if h[1] == "sgt"])
-        # a reading low but clear of its noise is lifted: 60 -> 180 with SGT 2
+        # a reading low but clear of its noise is lifted: 60 -> 180 with SGT 2, and
+        # (0.45.0) on the slow strokes before the test speed to 300 with SGT 4, as the
+        # reading of a real driver falls as the speed rises
         sim = Sim(kind="tmc5160", corexy=False, base=60., tcoolthrs=40,
                   load=spot("x", 180., 30., 0.3))
         res = self.go(sim, AXIS="X")                 # (go() checks that SGT is back)
         r = res["axes"]["x"]
         self.assertEqual(r["verdict"], "tight_spot", r["text"])
         m = r["motors"]["stepper_x"]
-        self.assertEqual((m["sgt_was"], m["sgt"]), (0, 2))
+        self.assertEqual((m["sgt_was"], m["sgt"]), (0, 4))
         self.assertGreaterEqual(m["median_raw"], drag.SG_LOW)
-        self.assertTrue(any("SGT was set from 0 to 2" in n and "same SGT" in n for n in r["notes"]))
-        self.assertEqual([h[1:] for h in sim.drivers["stepper_x"].history], [("sgt", 2), ("sgt", 0)])
+        self.assertTrue(any("SGT was set from 0 to 4" in n and "same SGT" in n for n in r["notes"]))
+        self.assertEqual([h[1:] for h in sim.drivers["stepper_x"].history],
+                         [("sgt", 2), ("sgt", 4), ("sgt", 0)])
         self.assertEqual(sim.drivers["stepper_y"].history, [])
         strokes = [mv for mv in sim.th.moves if abs(mv["b"][0] - mv["a"][0]) > 200.]
-        self.assertEqual(len(strokes), 2 + 6)
+        # slow strokes 40 mm/s x 3 (two SGT changes) and 63 mm/s x 1, then the
+        # warm-up at 100 mm/s (2) and the 6 measured strokes
+        self.assertEqual([round(mv["v"]) for mv in strokes],
+                         [40, 40, 40, 63, 100, 100] + [100] * 6)
 
     def test_sgt_is_left_alone_when_the_reading_is_in_range(self):
         sim = Sim(kind="tmc5160", corexy=False, tcoolthrs=40, sgt=2)
@@ -804,7 +826,7 @@ class Readings(Whole, unittest.TestCase):
         self.assertEqual(sim.drivers["stepper_x"].fields.values["sgt"], 0)
         self.assertEqual(len([h for h in sim.drivers["stepper_x"].history if h[1] == "sgt"]),
                          drag.SGT_TRIES + 1)
-        self.assertTrue(any("SGT was set from 0 to 12" in n for n in res["axes"]["x"]["notes"]))
+        self.assertTrue(any("SGT was set from 0 to 20" in n for n in res["axes"]["x"]["notes"]))
 
     def test_sgt_search_can_be_switched_off(self):
         sim = Sim(kind="tmc5160", corexy=False, base=60., tcoolthrs=40)
@@ -978,7 +1000,8 @@ class Safety(Whole, unittest.TestCase):
         res = self.go(sim, expect=Stopped)
         r = res["axes"]["x"]
         self.assertEqual((r["status"], r["verdict"]), ("unsure", "no_verdict"))
-        self.assertIn("ended before X was measured in both directions", r["text"][0])
+        self.assertIn("ended before one whole pass of X, there and back, was measured",
+                      r["text"][0])
         self.assertEqual(r["findings"], [])
         self.assertTrue(any(v is not None and v > 15. for v in r["load"]["fwd"]))   # still charted
         self.assertTrue(all(v is None for v in r["load"]["back"]))
@@ -987,8 +1010,10 @@ class Safety(Whole, unittest.TestCase):
     def test_a_failing_move_puts_everything_back(self):
         sim = Sim(semin=3)
         sim.th.fail_at = 4
-        self.go(sim, expect=RuntimeError)
+        # (0.45.0, M3: the move back to the centre fails as well: that is said too)
+        self.go(sim, expect=mech.MechError)
         self.assertTrue(self.meta["drag"]["restored"])
+        self.assertEqual(self.meta["drag"]["fault"]["kind"], "return")
 
     def test_inside_the_limits_and_never_above_max_velocity(self):
         sim = Sim(vmax=45., x=(-5., 120.), y=(0., 130.))
@@ -1170,8 +1195,9 @@ class Current(Whole, unittest.TestCase):
         d = sim.drivers["stepper_x"]
         self.assertEqual([h[1:] for h in d.history],
                          [("en_pwm_mode", 0), ("tcoolthrs", 0xfffff), ("@current", 0.6), ("sgt", 2),
-                          ("sgt", 0), ("@current", 0.8), ("tcoolthrs", 0), ("en_pwm_mode", 1)])
-        self.assertEqual(res["axes"]["x"]["motors"]["stepper_x"]["sgt"], 2)
+                          ("sgt", 4), ("sgt", 0), ("@current", 0.8), ("tcoolthrs", 0),
+                          ("en_pwm_mode", 1)])
+        self.assertEqual(res["axes"]["x"]["motors"]["stepper_x"]["sgt"], 4)
         self.assertEqual(sim.drivers["stepper_y"].history, [])      # the other axis's motor is not touched
 
     def test_the_floor_refuses_before_anything_moves(self):
@@ -1210,7 +1236,7 @@ class Current(Whole, unittest.TestCase):
     def test_a_failing_move_puts_the_current_back_and_is_reported(self):
         sim = Sim()
         sim.th.fail_at = 6
-        res = self.go(sim, expect=RuntimeError, AXIS="X", CURRENT_CUT=40)
+        res = self.go(sim, expect=mech.MechError, AXIS="X", CURRENT_CUT=40)
         self.assertEqual([d.amps() for d in sim.drivers.values()], [0.8, 0.8])
         self.assertTrue(self.meta["drag"]["restored"])
         t = " ".join(res["axes"]["x"]["text"])

@@ -22,6 +22,7 @@ noise, a lower number for a higher load) go through drag.py's own analysis.
   stall    X: a spot so tight that the reading falls to zero there at a
            current cut by 50 %
   asym     X: a spot +30 % toward +X, +7 % toward -X (two-way, the weaker side named)
+  periodic X: six small spots 40 mm apart, one pulley turn (0.45.0)
   motoronly X: a spot of 14 % on stepper_x alone (7 % on the average of the two)
   narrow   X: a dip 4 mm wide at 200 mm (one or two readings per stroke)
   lowsens  X: passes that wobble against each other: nothing found, the limit above 8 %
@@ -161,6 +162,8 @@ KINDS = {
     # on the average of the two (RDM-02), a dip about one reading wide (RDM-01), passes that wobble against each other
     # so that the limit for a finding rises above 8 % (RDM-06)
     "asym": {"x": lambda pos, d, p, m: _spot(150., 0.30 if d > 0 else 0.05)(pos)},
+    # 0.45.0 (interfaces-B 9): six equal spots 40 mm apart (one turn of the mock's 40 mm pulley)
+    "periodic": {"x": lambda pos, d, p, m: sum(_spot(c, 0.08, width=15.)(pos) for c in range(30, 260, 40))},
     "motoronly": {"x": lambda pos, d, p, m: _spot(150., 0.10)(pos) if m == "stepper_x" else 0.},
     "narrow": {"x": lambda pos, d, p, m: 0.375 if abs(pos - 200.) < 2. else 0.},
     "lowsens": {"x": lambda pos, d, p, m: 0.08 * math.sin(pos / 9. + 2.3 * p + (0.7 if m == "stepper_y" else 0.))},
@@ -197,9 +200,37 @@ def _readings(plan, load, passes, rng, base=200., noise=3., gain=1.):
     return out
 
 
+def _warmup(plan, strokes, rng):
+    """0.45.0 (interfaces-B 5): warm-up strokes as raw/drag.json keeps them: each {dir, speed, level (the driver's usual
+    reading), noise, sgt, label} gives one stroke at constant speed over the stroke's length."""
+    out = []
+    lo, hi = plan["lo"], plan["hi"]
+    for n, w in enumerate(strokes):
+        d, v = w.get("dir", "fwd"), float(w.get("speed") or plan["speed"])
+        step = v * drag.PERIOD
+        motors = {}
+        for m in plan["motors"]:
+            if not m["ok"]:
+                continue
+            pos, vel, raw = [], [], []
+            for k in range(int((hi - lo) / step)):
+                along = (k + rng.random()) * step
+                pos.append(round(lo + along if d == "fwd" else hi - along, 3))
+                vel.append(round(v, 3))
+                raw.append(int(max(0, min(1023, round(w.get("level", 200.) + rng.gauss(0, w.get("noise", 3.)))))))
+            motors[m["stepper"]] = {"pos": pos, "v": vel, "raw": raw, "failed": 0}
+        out.append({"n": n, "dir": d, "speed": v, "label": w.get("label") or "warm-up at %g mm/s" % v,
+                    "sgt": dict(w.get("sgt") or {}), "motors": motors})
+    return out
+
+
 def make_run(data, run_id, kind="even", axes="xy", speed=None, passes=3, tag=None,
-             mode=None, restored=True, sgt=None, cut=25., fault=None, analysed=None):
-    """Write a drag map run (meta.json, raw/drag.json, results.json)."""
+             mode=None, restored=True, sgt=None, cut=25., fault=None, analysed=None,
+             warmup=None, search=None, measured=True, drop_strokes=0, unhomed=None):
+    """Write a drag map run (meta.json, raw/drag.json, results.json).
+    0.45.0: `warmup` (list, see _warmup) stores warm-up strokes for the first axis; `search` the slow strokes' speeds of the
+    SGT search; measured=False: the test stopped before a measured stroke (no readings); drop_strokes: the last strokes
+    of the first axis are missing (a pass not completed); `unhomed`: the sentence stored with a fault."""
     pr = _Printer(mode_of(data) if mode is None else mode)
     # 0.44.1: a seed that is the same in every process (hash() of a string changes from run to run), so that a
     # made-up run reads the same each time the test runs
@@ -232,12 +263,25 @@ def make_run(data, run_id, kind="even", axes="xy", speed=None, passes=3, tag=Non
                     p["notes"].append(drag.sgt_note(m["stepper"], sgt[0], sgt[1]))
         if fault and a == axes[0]:      # 0.44.1 (RDM-07): what stopped the test, as the run stores it for X
             p["fault"] = dict(fault)
-            p["unhomed"] = "X and Y are no longer marked as homed" if fault.get("kind") != "restore" else None
+            p["unhomed"] = (unhomed or "X and Y are no longer marked as homed") if fault.get("kind") not in ("restore", "return") or fault.get("lost") else None
             meta["drag"]["fault"] = dict(fault, axis=a)
             meta["drag"]["unhomed"] = p["unhomed"]
+        if search and a == axes[0]:
+            p["search_speeds"] = list(search)
         meta["drag"]["axes"][a] = p
         raw[a] = {"motors": _readings(p, KINDS[kind].get(a), passes, rng,
                                       gain=100. / (100. - cut))}
+        if a == axes[0] and not measured:
+            raw[a]["motors"] = {n: {"stroke": [], "pos": [], "v": [], "raw": [], "failed": 0, "stealth_seen": 0}
+                                for n in raw[a]["motors"]}
+        if a == axes[0] and drop_strokes:
+            for r in raw[a]["motors"].values():
+                last = 2 * passes - drop_strokes
+                keep = [i for i, s in enumerate(r["stroke"]) if s < last]
+                for k in ("stroke", "pos", "v", "raw"):
+                    r[k] = [r[k][i] for i in keep]
+        if a == axes[0] and warmup:
+            raw[a]["warmup"] = _warmup(p, warmup, rng)
     d = os.path.join(data, "runs", run_id)
     os.makedirs(os.path.join(d, "raw"), exist_ok=True)
     with open(os.path.join(d, "raw", drag.RAW_FILE), "w") as f:
@@ -259,6 +303,60 @@ def make_run(data, run_id, kind="even", axes="xy", speed=None, passes=3, tag=Non
         with open(os.path.join(d, name), "w") as f:
             json.dump(obj, f)
     return res
+
+
+# 0.45.0: Alan's own drag map runs of 25 Dec 2026 (helper B keeps them as test data in tests/data/real_0441/): run id -> what it
+# was. load_real() copies one into the mock's data folder and puts its stored readings through drag.py's analysis as it is
+# now, so the page shows real readings with the current analysis.
+REAL = {
+    "20261225-161112": "Mercury One.1 (limited_corexy, TMC5160), X and Y at 100 mm/s, 25 % less current",
+    "20261225-161758": "Mercury One.1, X and Y at 100 mm/s, 50 % less current",
+    "20261225-161656": "Mercury One.1, X and Y at 200 mm/s, 50 % less current: stopped in the first warm-up stroke",
+    "20261225-162849": "SecKit (CoreXY, TMC2240), X and Y at 100 mm/s, 50 % less current, a hand pressing on the carriage near Y 125",
+}
+REAL_DIRS = (os.environ.get("MOCK_REALDATA", ""),
+             os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tests", "data", "real_0441"))
+
+
+def real_dir(src):
+    for root in REAL_DIRS:
+        if root and os.path.isfile(os.path.join(root, src, "meta.json")):
+            return os.path.join(root, src)
+    return None
+
+
+def load_real(data, src, run_id=None, analyse=True):
+    """Copy Alan's run `src` (a key of REAL) into data/runs/<run_id or src>; with `analyse`, results.json is worked out again
+    from its raw readings by drag.py as it is now (a run without readings keeps the stored results.json). Returns the
+    results' experimental.drag, or None when the run is not there."""
+    import shutil
+    s = real_dir(src)
+    if s is None:
+        return None
+    run_id = run_id or src
+    d = os.path.join(data, "runs", run_id)
+    if os.path.isdir(d):
+        shutil.rmtree(d)
+    shutil.copytree(s, d, ignore=shutil.ignore_patterns("report.html"))
+    with open(os.path.join(d, "meta.json")) as f:
+        meta = json.load(f)
+    if run_id != src:
+        meta["run_id"] = run_id
+        with open(os.path.join(d, "meta.json"), "w") as f:
+            json.dump(meta, f)
+    rp = os.path.join(d, "results.json")
+    if analyse and os.path.isfile(os.path.join(d, "raw", drag.RAW_FILE)):
+        exp = {"drag": drag.analyze(d, meta)}
+        res = {"run_id": run_id, "analysis_version": meta.get("version", ""), "experimental": exp,
+               "errors": [], "summary": drag.summary_lines(exp["drag"])}
+        with open(rp, "w") as f:
+            json.dump(res, f)
+        return exp["drag"]
+    try:
+        with open(rp) as f:
+            return json.load(f)["experimental"]["drag"]
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def handle(script, data, applied):
