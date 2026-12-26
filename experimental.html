@@ -121,7 +121,7 @@
   </div>
 <div id="limits">
     <h3>Speed and acceleration limits</h3>
-    <p>Raises the acceleration stage by stage until the motors lose steps, found by homing again after every stage. A <code>max_accel</code> from the result can be put to use like any other setting. It pushes the printer to its mechanical limit on purpose: read its explanation on the page before you start it.</p>
+    <p>Raises the acceleration stage by stage until the motors lose steps, found by homing again every few strokes, often enough that lost steps cannot carry the carriage to the end of its travel. A <code>max_accel</code> from the result can be put to use like any other setting. It pushes the printer to its mechanical limit on purpose: read its explanation on the page before you start it.</p>
     <p class="cmd"><code>MOTIONCAL_TEST_LIMITS CONFIRM=1</code></p>
   </div>
 <div id="stealth">

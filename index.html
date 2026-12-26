@@ -52,6 +52,7 @@
   <h2>It lives where you already work.</h2>
   <p class="intro">The dashboard is one page that MotionCal places in Mainsail&rsquo;s side menu (and in Fluidd&rsquo;s folder). It shows the printer&rsquo;s status, your camera, the tests and the latest results, with the emergency stop always at the top.</p>
   <p class="intro" style="margin-top:14px"><b>Nothing leaves your printer.</b> Your measurements stay on the printer&rsquo;s own computer. MotionCal sends nothing anywhere, and the dashboard loads nothing from the internet.</p>
+  <p class="intro" style="margin-top:14px"><b>It stops when something goes wrong.</b> The rail drag map checks every stroke as it ends, and after a fault MotionCal moves nothing more. When a test may have lost the printer&rsquo;s position, every MotionCal command that moves refuses until the printer is homed again. Z is raised before the toolhead travels to a test point, the Z backlash check refuses a probe point outside the bed mesh, and every setting a test changed for its own run is put back, each one separately, so a failure with one cannot leave the others changed.</p>
   <figure class="shot" style="margin-top:36px">
     <div class="frame"><img src="assets/img/dashboard-overview.webp" width="1800" height="1173" alt="The MotionCal dashboard's Overview tab: status, camera view of the printer bed, the phase correction table and the test buttons." loading="lazy"></div>
     <figcaption>The Overview tab in the default Bench Instrument theme. The camera picture is a real frame from a printer camera.</figcaption>

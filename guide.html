@@ -38,6 +38,7 @@
   <li><b>EMERGENCY STOP</b> at the top of every page is Klipper&rsquo;s emergency stop (M112): all motors and heaters off at once. <b>Stop after this pass</b> on the Status card ends a test in an orderly way.</li>
   <li>Every moving test asks first, refuses during a print and before homing, stays inside the axis limits with a margin, and never exceeds <code>max_velocity</code>.</li>
   <li>Settings a test changes for its own run (input shaping, limits, driver settings) are put back when it ends, also when it stops with an error.</li>
+  <li>After a test that may have lost the printer&rsquo;s position (a possible stall), every MotionCal test that moves is refused until the printer has homed (<code>G28</code>). The Status card says so.</li>
   <li>Sensorless homing tuning and the limits test push the printer to its mechanical limits on purpose. Read their explanations before starting them.</li>
 </ul>
 
@@ -67,7 +68,7 @@
 <ol>
   <li><b>Use</b> puts the setting to work at once and adds it to the waiting list at the top of the page.</li>
   <li>Try it: print something, run another test.</li>
-  <li><b>Save all and restart Klipper</b> writes the whole list with Klipper&rsquo;s own <code>SAVE_CONFIG</code>, in one restart. <b>Put everything back</b> discards the list.</li>
+  <li><b>Save all and restart Klipper</b> writes the whole list with Klipper&rsquo;s own <code>SAVE_CONFIG</code>, in one restart. <b>Put everything back</b> discards the list. If the printer now runs another value than a waiting one (you tried something else after <b>Use</b>), the list shows both and <b>Save the waiting values and restart Klipper</b> saves the list as it stands.</li>
 </ol>
 <p>A setting that lives in an included file is written there only after you have seen the exact lines, and after a dated backup. A phase correction is not a line in the configuration: its table is stored in MotionCal&rsquo;s data folder and switched on and off on the Phase correction tab.</p>
 
@@ -91,7 +92,7 @@
 <h2 id="mechanics">Checking the mechanics</h2>
 <p>The <b>Mechanics</b> tab has four checks. None of them is part of a first calibration: use them when something looks or sounds wrong, or once in a while. Start a check from <b>Run a mechanics check</b>; its result appears as a tile under <b>Reports</b>, and a click on the tile opens the report.</p>
 <ul>
-  <li><b>Rail drag map</b>: when an axis feels stiff by hand, or the input shaper test says an axis has drag. Home, clear the bed, press <b>Rail drag map</b>, then <b>Start</b>. A rise in the line is a place where the motors work harder. The start dialog sets the speed (100 mm/s unless you change it) and how far the motor current is lowered for the measurement: by 25 % unless you change it, and not at all on a TMC2209/2226 or a TMC2240 in StealthChop. The dialog says which applies. Compare only runs made at the same speed and current.</li>
+  <li><b>Rail drag map</b>: when an axis feels stiff by hand, or the input shaper test says an axis has drag. Home, clear the bed, press <b>Rail drag map</b>, then <b>Start</b>. A rise in the line is a place where the motors work harder. Each finding says where it is, whether it is small or clear, and in how many strokes it was seen; a small one only just above the limit is worth a second run. A thin violet line shows the difference between the two motors. Keep 3 passes or more: with 1 or 2 nothing is confirmed. The start dialog sets the speed (100 mm/s unless you change it) and how far the motor current is lowered for the measurement: by 25 % unless you change it, and not at all on a TMC2209/2226 or a TMC2240 in StealthChop. The dialog says which applies. Compare only runs made at the same speed and current.</li>
   <li><b>Lost-steps check</b>: after a print with a layer shift, <i>before</i> anything homes the printer or switches the motors off. To have it after every print, copy its line from the report into your end G-code, with <code>TURN_OFF_HEATERS</code> before it.</li>
   <li><b>Skew and size</b>: when parts that should be square are not. Follow the six steps in its report. Even out the belts first on a CoreXY: unequal belt tension is the usual cause of skew there.</li>
   <li><b>Z backlash</b>: with a Beacon, Cartographer or another eddy current probe. Home, clear the bed under the probe, press <b>Z backlash</b>, then <b>Start</b>.</li>
@@ -111,7 +112,7 @@
   <tr><td><code>MOTIONCAL_TEST_BELTS</code></td><td>CoreXY belt comparison.</td></tr>
   <tr><td><code>MOTIONCAL_TEST_VIBRATIONS</code></td><td>Vibration across speeds and directions.</td></tr>
   <tr><td><code>MOTIONCAL_TUNE_HOMING</code></td><td>Sensorless homing sensitivity, <code>AXIS=X</code> or <code>Y</code>; <code>PARK=</code> is where the other axis stands.</td></tr>
-  <tr><td><code>MOTIONCAL_TEST_DRAG</code></td><td>Rail drag map, <code>AXIS=X</code>, <code>Y</code> or <code>XY</code>. <code>SPEED=</code> in mm/s; <code>CURRENT_CUT=</code> is how many percent the motor current is lowered for the measurement (0 leaves it alone).</td></tr>
+  <tr><td><code>MOTIONCAL_TEST_DRAG</code></td><td>Rail drag map, <code>AXIS=X</code>, <code>Y</code> or <code>XY</code>. <code>SPEED=</code> in mm/s; <code>PASSES=</code> 1 to 8 (3 unless you change it; with 1 or 2 nothing is confirmed); <code>CURRENT_CUT=</code> is how many percent the motor current is lowered for the measurement (0 leaves it alone).</td></tr>
   <tr><td><code>MOTIONCAL_STEP_CHECK</code></td><td>Lost-steps check. <code>IN_PRINT=1</code> for the line in the end G-code.</td></tr>
   <tr><td><code>MOTIONCAL_SQUARE_FILE</code></td><td>Writes the print file for the skew and size square.</td></tr>
   <tr><td><code>MOTIONCAL_TEST_Z_BACKLASH</code></td><td>Z backlash, with a probe that reads a distance.</td></tr>

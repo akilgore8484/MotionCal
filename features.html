@@ -192,7 +192,7 @@
       <li>None of the four needs an accelerometer.</li>
     </ul>
   </div>
-  <figure class="shot"><div class="frame"><img src="assets/img/mech-tab.webp" width="1800" height="1113" alt="The Mechanics tab: the Status card and the camera at the top, a card with a button for each of the four checks, and a card of four report tiles, each with its latest result in a line." loading="lazy"></div>
+  <figure class="shot"><div class="frame"><img src="assets/img/mech-tab.webp" width="1800" height="1137" alt="The Mechanics tab: the Status card and the camera at the top, a card with a button for each of the four checks, and a card of four report tiles, each with its latest result in a line." loading="lazy"></div>
   <figcaption><span class="tag ex">Example data</span>The four checks and, below them, the latest result of each.</figcaption></figure>
 </div>
 
@@ -202,15 +202,19 @@
     <p>The drag map shows how hard the motors work along the travel of X and of Y. A tight spot, a rail that binds toward one end, or something that pushes one way (a cable chain, a rubbing belt) shows as a rise in the line.</p>
     <ul>
       <li>The toolhead crosses each axis at one steady speed, there and back, while MotionCal reads each motor&rsquo;s load from its Trinamic driver. 100 mm/s unless you choose another speed. About a minute per axis.</li>
-      <li>One line per direction, a tight spot marked with its position, a verdict in words and a list of what to check.</li>
+      <li>How large a rise has to be to count is worked out from the run itself: four times the scatter between passes, and never less than 3 %. When the passes agree closely, a tight spot of a few percent shows.</li>
+      <li>Each finding says where it is, whether it is small (under 8 %) or clear, and in how many strokes it was seen. A pattern that repeats with every turn of the motor pulley is reported once, as such.</li>
+      <li>Each motor is also read on its own. A tight spot that only one motor feels is named with that motor. Where the two motors of an axis share the load unevenly, a thin line shows the difference between them and a short sentence says where and by how much.</li>
+      <li>A place counts as confirmed only where three passes read it in both directions; with one or two passes the result says &ldquo;not confirmed&rdquo;. More passes never make the test less sensitive.</li>
       <li>The motor current can be lowered for the measurement, so that rail friction is a larger share of what the motor can do. It is put back when the test ends, fails or is stopped. Unless you choose otherwise it is lowered by 25 %, except on a TMC2209/2226 and on a TMC2240 in StealthChop, where it is left as it is: Trinamic says the load reading there gets steadier with more current. The start dialog says which applies and why.</li>
-      <li>Works with TMC2209/2226, TMC2130, TMC5160/2160 and TMC2240. A driver that reports load in only one mode is switched to it for the measurement and switched back, also when the test is stopped.</li>
-      <li>The driver&rsquo;s load reading was made to notice a stalled motor. A clearly tight spot shows; a slightly dry rail may not. Compare only runs made at the same speed and current.</li>
+      <li>Works with TMC2209/2226, TMC2130, TMC5160/2160 and TMC2240. A driver that reports load in only one mode is switched to it for the measurement and switched back, also when the test is stopped. On a TMC2130, TMC5160/2160 or a TMC2240 in SpreadCycle the test starts with slow strokes and works up to the test speed, so a fast test still gives a readable signal. That adds about 20 seconds per axis.</li>
+      <li>Every stroke is checked when it ends. If a motor may have stalled, no further stroke and no return move follow.</li>
+      <li>The driver&rsquo;s load reading was made to notice a stalled motor, so a dry rail may not show. Compare only runs made at the same speed and current.</li>
     </ul>
     <p class="cmd"><code>MOTIONCAL_TEST_DRAG AXIS=XY CONFIRM=1</code></p>
   </div>
-  <figure class="shot"><div class="frame"><img src="assets/img/mech-drag.webp" width="1800" height="667" alt="The rail drag map of an X axis: load against position, one line per direction, level except for a rise of about 27 percent around 180 mm, marked as a tight spot. The line under the chart gives the speed, the passes and the motor current used." loading="lazy"></div>
-  <figcaption><span class="tag ex">Example data</span>An X axis with a tight spot at about 180 mm, seen in both directions. Up means the motors work harder.</figcaption></figure>
+  <figure class="shot"><div class="frame"><img src="assets/img/mech-drag.webp" width="1800" height="913" alt="The rail drag map of a Y axis from a real printer: a small tight spot at about 118 mm, about 5 percent above the rest of the travel, seen in 5 of 6 strokes, with the limit for a finding at 3.4 percent. A sentence below it says where the two motors share the load unevenly; the chart shows both directions, each motor on its own, and a thin violet line for the difference between the motors." loading="lazy"></div>
+  <figcaption><span class="tag">Real run</span>A Y axis with a hand pressed on the carriage between about 100 and 130 mm: found as a small tight spot of about 5 %, in 5 of 6 strokes. The thin violet line is the difference between the two motors.</figcaption></figure>
 </div>
 
 <div class="feat" id="mech-steps">
